@@ -1277,7 +1277,16 @@ impl ClientlessLink {
         );
         let (kind, name) = match record {
             Record::Player(player) => (EntityKind::Player, Some(player.name.clone())),
-            Record::Npc(npc) => (EntityKind::Npc, npc.name.clone()),
+            // The server's own NPCs carry no name: the key of their kind in
+            // the game's table stands for it.
+            Record::Npc(npc) => (
+                EntityKind::Npc,
+                npc.name.clone().or_else(|| {
+                    self.types
+                        .as_ref()
+                        .and_then(|types| types.object_key(npc.ref_id))
+                }),
+            ),
         };
         self.events
             .push_back(GameEvent::EntityAppeared { id, kind, position });

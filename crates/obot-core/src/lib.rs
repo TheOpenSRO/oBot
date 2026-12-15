@@ -41,7 +41,7 @@ pub use link::{Action, GameEvent, GameLink, LinkError, LinkKind, PickUpRefusal, 
 pub use loot::Loot;
 pub use protect::Protect;
 pub use revive::Revive;
-pub use route::{Route, Waypoint};
+pub use route::{Finder, Route, WayFinder, Waypoint};
 pub use town::{Stock, Town};
 pub use world::Buff;
 pub use world::{

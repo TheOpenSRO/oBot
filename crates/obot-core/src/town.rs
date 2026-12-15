@@ -2,8 +2,11 @@
 //! its bag fills up, it uses a return scroll, walks to an NPC, sells,
 //! repairs and buys, and then lets the other behaviours go on.
 //!
-//! It does not walk back by itself: a hunt that was given an area walks
-//! back to it when it finds nothing to fight where the character stands.
+//! It does not walk back by itself: a route does that, or a hunt that
+//! was given an area, in a straight line.
+//!
+//! The walk to the NPC goes by a found way when the behaviour was given
+//! a way-finder, and straight otherwise.
 //!
 //! What it needs to be told, because the game does not tell it: which
 //! items are return scrolls, and what to keep in stock. It goes only by
@@ -16,7 +19,12 @@ use std::time::Duration;
 
 use crate::behaviour::{Behaviour, Lane};
 use crate::link::{Action, GameEvent};
+use crate::route::{Finder, Leg, Trip, Waypoint};
 use crate::world::{EntityKind, Position, World};
+
+/// How long the walk to an NPC in view may take before the character
+/// trades where it stands.
+pub const WALK_PATIENCE: Duration = Duration::from_secs(120);
 
 /// How long an answer to one request is waited for.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(5);
@@ -108,6 +116,11 @@ pub struct Town {
     unsold: BTreeSet<i64>,
     /// When the walk to the NPC was last asked.
     walked_at: Option<Duration>,
+    finder: Option<Finder>,
+    /// The found way to the NPC being walked, and whether one was looked
+    /// for in this visit.
+    trip: Option<Trip>,
+    way_asked: bool,
     /// No visit starts before this.
     rest_until: Option<Duration>,
     visits: u32,
@@ -147,6 +160,9 @@ impl Town {
             bought: BTreeSet::new(),
             unsold: BTreeSet::new(),
             walked_at: None,
+            finder: None,
+            trip: None,
+            way_asked: false,
             rest_until: None,
             visits: 0,
             just_visited: false,
@@ -189,6 +205,12 @@ impl Town {
         self
     }
 
+    /// Walks to the NPC by the ways this finder finds.
+    pub fn finding(mut self, finder: Finder) -> Self {
+        self.finder = Some(finder);
+        self
+    }
+
     /// What it is doing.
     pub fn stage(&self) -> Stage {
         self.stage
@@ -223,6 +245,8 @@ impl Town {
         self.since = now;
         self.waiting = None;
         self.walked_at = None;
+        self.trip = None;
+        self.way_asked = false;
     }
 
     fn rest(&mut self, how_long: Duration, now: Duration) {
@@ -319,9 +343,28 @@ impl Town {
             }
             return None;
         };
-        if flat_distance(me, npc.position) <= NPC_NEAR {
+        if flat_distance(me, npc.position) <= NPC_NEAR
+            || now.saturating_sub(self.since) >= WALK_PATIENCE
+        {
             self.enter(Stage::Trading, now);
             return None;
+        }
+        if let (Some(finder), false) = (&self.finder, self.way_asked) {
+            self.way_asked = true;
+            let to = Waypoint {
+                x: npc.position.x,
+                z: npc.position.z,
+            };
+            self.trip = finder.way(world.frame(), me, to).map(Trip::found);
+        }
+        if let Some(trip) = &mut self.trip {
+            match trip.step(world, me, now) {
+                Leg::Walk(action) => return Some(action),
+                Leg::Wait => return None,
+                // At the NPC's own place, or stopped on the way: the
+                // straight walk below takes over.
+                Leg::Done | Leg::Stuck => self.trip = None,
+            }
         }
         let shown = world
             .destination()
@@ -778,5 +821,69 @@ mod tests {
             town.decide(&world, secs(701.0)),
             Some(Action::UseItem { slot: 1 })
         );
+    }
+
+    /// A finder that gives one way, once.
+    struct OneWay(Option<Vec<Waypoint>>);
+
+    impl crate::route::WayFinder for OneWay {
+        fn way(&mut self, _frame: &str, _from: Position, _to: Waypoint) -> Option<Vec<Waypoint>> {
+            self.0.take()
+        }
+    }
+
+    #[test]
+    fn walks_to_the_npc_by_a_found_way() {
+        let (mut world, town) = start(&[(0, POTION, 0), (1, SCROLL, 1)]);
+        let way = vec![Waypoint { x: 40.0, z: 40.0 }, Waypoint { x: 80.0, z: 0.0 }];
+        let mut town = town.at_npc("Smith").finding(Finder::new(OneWay(Some(way))));
+        town.decide(&world, secs(0.0));
+        tell(&mut world, &mut town, GameEvent::ItemUsed { slot: Some(1) });
+        tell(&mut world, &mut town, entered(0.0, 0.0));
+        assert_eq!(town.decide(&world, secs(30.0)), None);
+        assert_eq!(town.stage(), Stage::Walking);
+        let npc = EntityId::object(77);
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::EntityAppeared {
+                id: npc,
+                kind: EntityKind::Npc,
+                position: at(80.0, 0.0),
+            },
+        );
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::EntityNamed {
+                id: npc,
+                name: "Smith".to_owned(),
+            },
+        );
+        // The way's first point, not the NPC itself.
+        assert_eq!(
+            town.decide(&world, secs(31.0)),
+            Some(Action::MoveTo(at(40.0, 40.0)))
+        );
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::SelfMoved {
+                position: at(40.0, 40.0),
+            },
+        );
+        assert_eq!(
+            town.decide(&world, secs(35.0)),
+            Some(Action::MoveTo(at(80.0, 0.0)))
+        );
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::SelfMoved {
+                position: at(74.0, 0.0),
+            },
+        );
+        assert_eq!(town.decide(&world, secs(39.0)), None);
+        assert_eq!(town.stage(), Stage::Trading);
     }
 }

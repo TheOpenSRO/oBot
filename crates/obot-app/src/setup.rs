@@ -3,10 +3,12 @@
 use std::time::Duration;
 
 use obot_core::{
-    Behaviour, Bot, Buffs, Hunt, Loot, Position, Protect, Revive, Route, Stock, Town, Waypoint,
+    Behaviour, Bot, Buffs, Finder, Hunt, Loot, Position, Protect, Revive, Route, Stock, Town,
+    Waypoint,
 };
 use obot_link_clientless::{ClientlessLink, Session};
 
+use crate::map::{MapFiles, Pathfinder};
 use crate::profile::Profile;
 use crate::tables::Tables;
 
@@ -23,7 +25,7 @@ pub struct Setup {
 /// Builds the behaviours of a profile. `tables` are the player's game
 /// files, when the profile names them: reuse times, mana costs and which
 /// items are potions come from there.
-pub fn behaviours(profile: &Profile, tables: Option<&Tables>) -> Setup {
+pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Finder>) -> Setup {
     let mut out: Vec<Box<dyn Behaviour>> = Vec::new();
     let mut notes = Vec::new();
     let skill_table = tables.and_then(|t| t.skills.as_ref());
@@ -86,6 +88,12 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>) -> Setup {
                 z: area.z,
             };
             hunt = hunt.within(centre, area.radius);
+            if let Some(finder) = &finder {
+                hunt = hunt.finding(finder.clone());
+                notes.push(
+                    "the way back to the hunting area is found over your game's own map".to_owned(),
+                );
+            }
         }
         out.push(Box::new(hunt));
     }
@@ -147,6 +155,9 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>) -> Setup {
                 if let Some(npc) = &wanted.npc {
                     town = town.at_npc(npc);
                 }
+                if let Some(finder) = &finder {
+                    town = town.finding(finder.clone());
+                }
                 out.push(Box::new(town));
             }
             None => notes.push(
@@ -205,7 +216,23 @@ pub fn enter(
         }
         None => None,
     };
-    let setup = behaviours(profile, tables.as_ref());
+    let finder = match &profile.game.data {
+        Some(data) => match MapFiles::open(data, profile.game.map.as_deref()) {
+            Ok(files) => {
+                notes.push(format!(
+                    "your game files list {} kind(s) of object on the map",
+                    files.object_kinds()
+                ));
+                Some(Finder::new(Pathfinder::new(files)))
+            }
+            Err(why) => {
+                notes.push(format!("no ways are found: {why}"));
+                None
+            }
+        },
+        None => None,
+    };
+    let setup = behaviours(profile, tables.as_ref(), finder);
     notes.extend(setup.notes);
 
     let server = &profile.server;
@@ -242,13 +269,13 @@ mod tests {
              [hunt]\nskills = [{ id = 3 }]\n[buffs]\nskills = [113]\n[loot]\n[revive]\n",
         )
         .unwrap();
-        let setup = behaviours(&profile, None);
+        let setup = behaviours(&profile, None, None);
         let names: Vec<&str> = setup.behaviours.iter().map(|b| b.name()).collect();
         assert_eq!(names, ["buffs", "hunt", "loot", "revive"]);
         // Without the game files there is nothing to say of the skills.
         assert!(setup.notes.is_empty());
 
         let bare = Profile::parse("[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n").unwrap();
-        assert!(behaviours(&bare, None).behaviours.is_empty());
+        assert!(behaviours(&bare, None, None).behaviours.is_empty());
     }
 }

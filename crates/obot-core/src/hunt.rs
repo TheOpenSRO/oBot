@@ -44,6 +44,7 @@ use std::time::Duration;
 
 use crate::behaviour::{Behaviour, Lane};
 use crate::link::{Action, GameEvent};
+use crate::route::{Finder, Leg, Trip, Waypoint};
 use crate::world::{Entity, EntityId, EntityKind, Position, World};
 
 /// How long to wait between two attack requests that got no blow.
@@ -61,6 +62,9 @@ pub const ARRIVAL_GUARD: Duration = Duration::from_secs(6);
 
 /// How close to its area's centre the character is taken to be home.
 const HOME_NEAR: f32 = 10.0;
+
+/// How long to wait before looking for a way home again.
+const HOME_WAY_RETRY: Duration = Duration::from_secs(20);
 
 /// How long to wait before asking the walk home again when the world does
 /// not show it.
@@ -143,6 +147,11 @@ pub struct Hunt {
     area: Option<(Position, f32)>,
     /// When the walk back to the centre was last asked.
     home_asked_at: Option<Duration>,
+    /// What finds the way back, when there is a map.
+    finder: Option<Finder>,
+    /// The found way back being walked, and when one was last looked for.
+    home_trip: Option<Trip>,
+    home_way_at: Option<Duration>,
 }
 
 impl Hunt {
@@ -190,12 +199,42 @@ impl Hunt {
         self
     }
 
+    /// Walks back to the area by the ways this finder finds, and straight
+    /// only when it finds none.
+    pub fn finding(mut self, finder: Finder) -> Self {
+        self.finder = Some(finder);
+        self
+    }
+
     /// The walk back to the area's centre, when the character is away from
     /// it and the walk is not under way.
     fn go_home(&mut self, world: &World, me: Position, now: Duration) -> Option<Action> {
         let (centre, _) = self.area?;
         if flat_distance(me, centre) <= HOME_NEAR {
+            self.home_trip = None;
             return None;
+        }
+        if let Some(finder) = &self.finder {
+            let due = self
+                .home_way_at
+                .is_none_or(|at| now.saturating_sub(at) >= HOME_WAY_RETRY);
+            if self.home_trip.is_none() && due {
+                self.home_way_at = Some(now);
+                let to = Waypoint {
+                    x: centre.x,
+                    z: centre.z,
+                };
+                self.home_trip = finder.way(world.frame(), me, to).map(Trip::found);
+            }
+            if let Some(trip) = &mut self.home_trip {
+                match trip.step(world, me, now) {
+                    Leg::Walk(action) => return Some(action),
+                    Leg::Wait => return None,
+                    // Stopped on the way: another is looked for when it is
+                    // due, and until then the straight walk is asked.
+                    Leg::Done | Leg::Stuck => self.home_trip = None,
+                }
+            }
         }
         let shown = world
             .destination()
@@ -334,6 +373,11 @@ impl Behaviour for Hunt {
             GameEvent::EnteredWorld { .. } => {
                 self.forget_target();
                 self.arrived = true;
+                // Put somewhere else: a way home found before leads from
+                // where the character no longer is.
+                self.home_trip = None;
+                self.home_way_at = None;
+                self.home_asked_at = None;
             }
             GameEvent::LeftWorld | GameEvent::Disconnected => {
                 self.forget_target();
@@ -357,6 +401,10 @@ impl Behaviour for Hunt {
                 Some(id) => {
                     self.target = Some(id);
                     self.home_asked_at = None;
+                    // A way home is from where it was found: after a fight
+                    // it is found again.
+                    self.home_trip = None;
+                    self.home_way_at = None;
                 }
                 None => return self.go_home(world, me, now),
             }
@@ -889,5 +937,69 @@ mod tests {
         hunt.on_event(&world, &entry);
         assert_eq!(hunt.target(), None);
         assert_eq!(hunt.decide(&world, secs(1.0)), None);
+    }
+
+    /// A finder that gives the same way every time and counts the asks.
+    struct SameWay(Vec<Waypoint>, std::rc::Rc<std::cell::Cell<u32>>);
+
+    impl crate::route::WayFinder for SameWay {
+        fn way(&mut self, _frame: &str, _from: Position, _to: Waypoint) -> Option<Vec<Waypoint>> {
+            self.1.set(self.1.get() + 1);
+            Some(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn walks_home_by_a_found_way() {
+        let asks = std::rc::Rc::new(std::cell::Cell::new(0));
+        let way = vec![Waypoint { x: 300.0, z: 80.0 }, Waypoint { x: 0.0, z: 0.0 }];
+        let centre = Position {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let mut hunt = Hunt::any()
+            .within(centre, 50.0)
+            .finding(Finder::new(SameWay(way, std::rc::Rc::clone(&asks))));
+        let mut world = World::new();
+        let here = |x: f32, z: f32| Position { x, y: 0.0, z };
+        for event in [
+            GameEvent::Connected,
+            GameEvent::EnteredWorld {
+                zone: "field".to_owned(),
+                frame: "1/2".to_owned(),
+                position: here(400.0, 0.0),
+            },
+        ] {
+            world.apply(&event);
+            hunt.on_event(&world, &event);
+        }
+        let walk = |x: f32, z: f32| Some(Action::MoveTo(here(x, z)));
+        let after = ARRIVAL_GUARD + Duration::from_secs(1);
+        // The way's first point, not the centre.
+        assert_eq!(hunt.decide(&world, after), walk(300.0, 80.0));
+        assert_eq!(hunt.decide(&world, after + Duration::from_secs(1)), None);
+        let moved = GameEvent::SelfMoved {
+            position: here(300.0, 80.0),
+        };
+        world.apply(&moved);
+        hunt.on_event(&world, &moved);
+        assert_eq!(
+            hunt.decide(&world, after + Duration::from_secs(2)),
+            walk(0.0, 0.0)
+        );
+        // One way was looked for, not one a decision.
+        assert_eq!(asks.get(), 1);
+        // Put somewhere else, the way is looked for again from there.
+        let put = GameEvent::EnteredWorld {
+            zone: "field".to_owned(),
+            frame: "1/2".to_owned(),
+            position: here(500.0, 500.0),
+        };
+        world.apply(&put);
+        hunt.on_event(&world, &put);
+        let later = after + Duration::from_secs(3) + ARRIVAL_GUARD + Duration::from_secs(1);
+        assert_eq!(hunt.decide(&world, later), walk(300.0, 80.0));
+        assert_eq!(asks.get(), 2);
     }
 }

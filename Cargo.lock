@@ -572,6 +572,7 @@ dependencies = [
  "obot-core",
  "obot-data",
  "obot-link-clientless",
+ "obot-nav",
  "serde",
  "toml",
 ]
@@ -607,6 +608,10 @@ dependencies = [
  "obot-core",
  "obot-wire",
 ]
+
+[[package]]
+name = "obot-nav"
+version = "0.0.1"
 
 [[package]]
 name = "obot-wire"

@@ -139,12 +139,33 @@ client's own style, talking to the embedded engine through the same API.
 - OPEN: whether to offer a compatibility layer that lets plugins written for
   other bots' Python interfaces run with small changes.
 
-## Navigation (DECIDED in outline)
+## Navigation (BUILT within a zone; the rest DECIDED)
 
 Path finding is built on the game's own navmesh, read from the player's
 archives: region meshes, object meshes, and the edges between them, the same
-data OpenSRO's client walks on. Routes between towns and through teleports
-are a graph on top.
+data OpenSRO's client walks on.
+
+BUILT, in `obot-nav`, which does no I/O:
+
+- The region file and the object mesh file are read whole, by the layouts
+  in OpenSRO's server code (`server/internal/navmesh`).
+- `walk` is that code's rule for a character's walk, followed step for
+  step with its own distances: the ground's edges that stop a walker, an
+  object's outline that stops it or lets it on, the cells it walks on, the
+  heights, and the crossing from one region to the next. It was checked
+  against the server's own walk on real map files: the same end, to a
+  hundredth of a unit, for 230 of 230 walks.
+- `find_path` is oBot's own: a search over the middles of the 20-unit
+  tiles, a place being a tile and a height, each step judged by `walk`;
+  then the points a straight walk can skip are dropped, and the whole way
+  is walked once more before it is given.
+
+The engine has no map. It is handed a `WayFinder`, as it is handed a link;
+`obot-app` makes one over the player's files. The hunt uses it to come
+home and the town run to reach its NPC.
+
+DECIDED, not built: routes between towns and through teleports, a graph on
+top; dungeons, which the server does not walk either.
 
 The community's Silkroad-NavLink waypoint file is AGPL. It is not vendored,
 embedded or ported here. If it is used at all it would be as optional data
@@ -163,12 +184,12 @@ that.
 |---|---|---|
 | `obot-core` | engine | BUILT |
 | `obot-wire` | frame codec | BUILT |
-| `obot-cli` | `obot` | BUILT (`login`, `run`, `serve`, `ctl`, `data`, `version`) |
+| `obot-cli` | `obot` | BUILT (`login`, `run`, `serve`, `ctl`, `nav`, `data`, `version`) |
 | `obot-app` | what the programs share: profiles, game tables, setting a bot up | BUILT |
 | `obot-link-clientless` | login, lobby, world over the wire | BUILT as far as walking, seeing players, NPCs, monsters and ground items, fighting a monster with and without skills, picking items up and using an item |
 | `obot-api` | schema, server, client | BUILT: see The API |
 | `obot-data` | item, skill, monster tables from the player's archives | BUILT: the object, item and skill tables. The rest DECIDED |
-| `obot-nav` | navmesh path finding | DECIDED |
+| `obot-nav` | navmesh path finding | BUILT within one zone's regions: see Navigation |
 | `obot-gui` | desktop app | DECIDED |
 | `obot-plugin` | plugin host | DECIDED |
 | `obot-godot` | GDExtension for the embedded link | DECIDED |

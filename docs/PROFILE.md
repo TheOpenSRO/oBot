@@ -11,6 +11,8 @@ character = "Name"
 
 [game]
 media = "/path/to/Media.pk2"
+data = "/path/to/Data.pk2"
+map = "/path/to/Map.pk2"
 
 [hunt]
 monsters = "any"           # the default; or one monster's name
@@ -49,6 +51,8 @@ Only `[server]` is needed; a section that is left out turns that part off.
 | `server.addr` | The server. |
 | `server.user`, `server.character` | The account and the character to enter the world as. |
 | `game.media` | The `Media.pk2` of your own game files. With it oBot reads a skill's reuse time and mana cost, and which items are potions. oBot ships no game data. |
+| `game.data` | Their `Data.pk2`, which holds the map. With it the character finds its ways: back to `hunt.area`, and to `town.npc`. Each walk of a found way is one OpenSRO's server lets through, by its own rule, around what stands on the map and over what is walked on. |
+| `game.map` | Their `Map.pk2`, for its list of the map's objects. Without it the list inside `Data.pk2` is used. Needs `game.data`. |
 | `hunt.monsters` | One monster's name, or `any`. |
 | `hunt.area` | Fight only inside this circle, and walk back to its centre when it is empty. |
 | `hunt.skills` | Skills to use on the monster, the preferred first, by their id in the game's skill table. `reuse_seconds` goes before the reuse time in the game files. |
@@ -61,15 +65,24 @@ Only `[server]` is needed; a section that is left out turns that part off.
 | `town.sell` | Item ids to sell at each visit. |
 | `town.repair` | Have everything worn and carried repaired at each visit. |
 | `town.max_stacks` | Also go to town when the bag holds this many stacks. |
-| `town.npc` | Walk to the NPC of this name before trading. When it is not in view within 15 seconds of the arrival, the character trades where it stands. |
+| `town.npc` | Walk to this NPC before trading. An NPC of the server's own is told by the key of its kind in your game files, such as `NPC_CH_SMITH`, which needs `game.media`. It must be in view where the return scroll puts the character: when it is not within 15 seconds, the character trades where it stands. With `game.data` the walk goes by a found way, otherwise straight. |
 | `revive` | A dead character asks to be revived, at its return point, or with `at_present_point = true` where it lies. |
 
 | `route.points` | The way back, as points of x and z. After the character was put somewhere (at its arrival, after a return scroll, after a death) it joins the route at the nearest point, if one is within 150 units, and walks it to the end without stopping to fight. It gives up when it comes no nearer to a point for 30 seconds. |
 
-A character goes to town only by return scroll. The way back is the route
-you give it; without one, a hunt with `hunt.area` walks back to the area in
-a straight line. Finding a way by itself around what stands between is not
-built yet.
+A character goes to town only by return scroll. With `game.data` it finds
+its way back to `hunt.area` by itself; a way is looked for again after a
+fight, when the character was put somewhere else, and when it was stopped
+on one. Without `game.data` the way back is the route you give it, or with
+neither a straight line, which a wall ends.
+
+`obot nav --data Data.pk2 --map Map.pk2 --frame X/Y --from X,Z --to X,Z`
+prints a found way, for a look at it or for a `[route]`.
+
+Not found: a way through a teleport or between zones, and a way in a
+dungeon. The height the character stands at is what the server last told;
+where one surface lies over another and that height is stale, a way can
+start on the wrong one, and the character then stops and looks again.
 
 ## The password
 

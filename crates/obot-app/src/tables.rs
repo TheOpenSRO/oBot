@@ -74,4 +74,8 @@ impl RefTypes for Tables {
     fn item(&self, ref_id: u32) -> Option<[u8; 4]> {
         self.items.get(ref_id).map(|row| row.type_ids)
     }
+
+    fn object_key(&self, ref_id: u32) -> Option<String> {
+        self.objects.get(ref_id).map(|row| row.code_name.clone())
+    }
 }

@@ -53,6 +53,12 @@ pub trait RefTypes {
     fn object(&self, ref_id: u32) -> Option<[u8; 4]>;
     /// The type ids of an item, or `None` when the table has no such row.
     fn item(&self, ref_id: u32) -> Option<[u8; 4]>;
+    /// The key of an object in the game's table, its code name, when the
+    /// table is at hand. An NPC whose record carries no name is told by
+    /// this key.
+    fn object_key(&self, _ref_id: u32) -> Option<String> {
+        None
+    }
 }
 
 /// Which record a reference id's type ids mean.

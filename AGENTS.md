@@ -47,6 +47,7 @@ of them.
 | `crates/obot-data` | The game's tables, read at run time from the player's own archive. |
 | `crates/obot-link-clientless` | The link that speaks OpenSRO's wire itself. |
 | `crates/obot-data` | Reads the game's tables from the player's own files. |
+| `crates/obot-nav` | Path finding over the game's own map, sans-I/O. |
 | `crates/obot-app` | Profiles, and setting a bot up from one. |
 | `crates/obot-api` | The API `obot.v1`: schema, server, client. |
 | `crates/obot-cli` | The `obot` program. |

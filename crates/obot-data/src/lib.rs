@@ -214,6 +214,37 @@ pub fn index_names(file: &str, data: &[u8]) -> Result<Vec<String>, DataError> {
 }
 
 /// A player's `Media.pk2`, open for reading.
+/// One of the player's own archives, read file by file: the `Data.pk2`
+/// and the `Map.pk2` that hold the game's map.
+pub struct GameFiles {
+    archive: Archive,
+}
+
+impl GameFiles {
+    /// Opens the archive at `path`.
+    pub fn open(path: &str) -> Result<Self, DataError> {
+        Archive::open(path)
+            .map(|archive| GameFiles { archive })
+            .map_err(DataError::Open)
+    }
+
+    /// The bytes of the file at `path` inside the archive; `None` when
+    /// the archive has no such file.
+    pub fn file(&self, path: &str) -> Result<Option<Vec<u8>>, DataError> {
+        let Some(entry) = self.archive.find(path).filter(|entry| !entry.is_dir) else {
+            return Ok(None);
+        };
+        self.archive
+            .read(entry.offset, entry.size)
+            .map(Some)
+            .map_err(|e| DataError::Read {
+                file: path.to_owned(),
+                why: e.to_string(),
+            })
+    }
+}
+
+/// The game's tables, in the player's own `Media.pk2`.
 pub struct Media {
     archive: Archive,
 }

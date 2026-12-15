@@ -20,6 +20,7 @@ use obot_data::Media;
 use obot_link_clientless::{ClientError, Session};
 
 mod ctl;
+mod nav;
 mod run;
 mod serve;
 
@@ -66,6 +67,13 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("nav") => match nav::nav(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("obot: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Some("ctl") => match ctl::ctl(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -106,6 +114,7 @@ fn usage() -> String {
          run       run a bot from a profile file\n  \
          serve     run a bot from a profile file and serve its API\n  \
          ctl       ask something of a bot that serve runs\n  \
+         nav       find a way between two points over your game's own map\n  \
          data      check that the game's tables can be read from your own files\n  \
          version   print the version and the platform it was built for\n  \
          help      print this text\n\n\
@@ -166,6 +175,14 @@ fn usage() -> String {
          learn ID | use SLOT | pickup ITEM\n  \
          buy ITEM QUANTITY | sell SLOT QUANTITY | repair\n  \
          deposit SLOT QUANTITY | withdraw SLOT QUANTITY | revive [here]\n\n\
+         obot nav --data PATH [--map PATH] --frame X/Y --from X,Z [--height Y] --to X,Z [--straight]\n\n  \
+         --data       the Data.pk2 of your own game files\n  \
+         --map        their Map.pk2, for its list of the map's objects\n  \
+         --frame      the zone's frame, as obot login prints it at the arrival\n  \
+         --height     the height the character stands at, when you know it\n  \
+         --straight   only say where a straight walk between the two ends\n  \
+         Each walk from a point of the way to the next is one OpenSRO's server\n  \
+         lets through, by its own rule.\n\n\
          obot data --media PATH\n\n  \
          --media      the Media.pk2 of your own game files. oBot ships no game\n               \
          data: it reads yours, and prints how many object rows it found.\n\n\

@@ -23,6 +23,7 @@ obot-wire = { path = "crates/obot-wire" }
 obot-core = { path = "crates/obot-core" }
 obot-data = { path = "crates/obot-data" }
 obot-app = { path = "crates/obot-app" }
+obot-nav = { path = "crates/obot-nav" }
 obot-api = { path = "crates/obot-api" }
 obot-link-clientless = { path = "crates/obot-link-clientless" }
 

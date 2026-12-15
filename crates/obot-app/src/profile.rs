@@ -8,6 +8,8 @@
 //!
 //! [game]
 //! media = "/path/to/Media.pk2"
+//! data = "/path/to/Data.pk2"    # the map, for finding ways
+//! map = "/path/to/Map.pk2"      # its list of the map's objects
 //!
 //! [hunt]
 //! monsters = "any"           # the default; or one monster's name
@@ -102,6 +104,12 @@ pub struct Server {
 pub struct Game {
     /// The path of `Media.pk2`.
     pub media: Option<String>,
+    /// The path of `Data.pk2`, which holds the map: with it the bot
+    /// finds its ways.
+    pub data: Option<String>,
+    /// The path of `Map.pk2`, which lists the map's objects. Without it
+    /// the list inside `Data.pk2` is used.
+    pub map: Option<String>,
 }
 
 /// Hunting.
@@ -278,6 +286,11 @@ impl Profile {
             for item in &loot.skip {
                 id("loot.skip", *item)?;
             }
+        }
+        if self.game.map.is_some() && self.game.data.is_none() {
+            return Err(
+                "the profile: game.map needs game.data, which holds the map itself".to_owned(),
+            );
         }
         if let Some(route) = &self.route {
             let whole = route
@@ -462,6 +475,16 @@ mod tests {
         ] {
             assert!(Profile::parse(&format!("{base}{more}")).is_err(), "{more}");
         }
+    }
+
+    #[test]
+    fn reads_the_map_files() {
+        let base = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n[game]\n";
+        let profile =
+            Profile::parse(&format!("{base}data = \"d.pk2\"\nmap = \"m.pk2\"\n")).unwrap();
+        assert_eq!(profile.game.data.as_deref(), Some("d.pk2"));
+        assert_eq!(profile.game.map.as_deref(), Some("m.pk2"));
+        assert!(Profile::parse(&format!("{base}map = \"m.pk2\"\n")).is_err());
     }
 
     #[test]

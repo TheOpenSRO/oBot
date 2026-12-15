@@ -2,32 +2,56 @@
 //! other, from where the game put it to where it should be.
 //!
 //! The route is walked after the character was put somewhere: at its
-//! arrival in the world, after a return scroll, after a death. It is
-//! joined at the point nearest to the character, when that point is near
-//! enough, and followed to its end. While it is walked the behaviours
-//! below it do not act, so the character does not stop to fight.
+//! arrival in the world, after a return scroll, after a death. While it
+//! is walked the behaviours below it do not act, so the character does
+//! not stop to fight.
+//!
+//! A route is either given, point by point, and joined at the point
+//! nearest to the character when that point is near enough; or found, by
+//! a [`WayFinder`], from where the character stands to one place.
+//!
+//! The engine does not find ways itself: it has no map. A way-finder is
+//! handed to it, as a link is.
 //!
 //! The distances and waits here are oBot's own choices.
 
+use std::cell::RefCell;
+use std::fmt;
+use std::rc::Rc;
 use std::time::Duration;
 
 use crate::behaviour::{Behaviour, Lane};
 use crate::link::{Action, GameEvent};
 use crate::world::{Position, World};
 
-/// How near the character must be to a point of the route to join it.
+/// How near the character must be to a point of a given route to join it.
 pub const JOIN_WITHIN: f32 = 150.0;
 
-/// How near a point counts as reached.
+/// How near a point of a given route counts as reached.
 pub const REACHED: f32 = 8.0;
+
+/// How near a point of a found way counts as reached. A found way's next
+/// walk is free from the point itself, not from somewhere short of it.
+pub const FOUND_REACHED: f32 = 1.0;
 
 /// How long to wait before asking a walk again that the world does not
 /// show.
 const WALK_RETRY: Duration = Duration::from_secs(5);
 
-/// How long the character may come no nearer to a point before the route
-/// is given up.
+/// How long the character may come no nearer to a point of a given route
+/// before the route is given up.
 pub const STUCK_AFTER: Duration = Duration::from_secs(30);
+
+/// The same for a found way, after which another is looked for.
+pub const FOUND_STUCK_AFTER: Duration = Duration::from_secs(12);
+
+/// How many more ways are looked for after the character was stopped on
+/// one.
+pub const MORE_WAYS: u32 = 2;
+
+/// How near the place a found route leads to the character is taken to
+/// be there already.
+pub const THERE: f32 = 10.0;
 
 /// A point of a route, on the ground.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,38 +62,176 @@ pub struct Waypoint {
     pub z: f32,
 }
 
-/// The route behaviour. See the module text.
-#[derive(Debug, Default)]
-pub struct Route {
-    points: Vec<Waypoint>,
-    /// The character was put somewhere and the route was not looked at
-    /// since.
-    placed: bool,
-    /// The point being walked to.
-    next: Option<usize>,
-    asked_at: Option<Duration>,
-    /// The nearest the character came to the point, and when.
-    best: Option<(f32, Duration)>,
-    walked: u32,
-    given_up: u32,
+/// Something that finds ways over the game's map.
+pub trait WayFinder {
+    /// The points to walk to, in order, from `from` to `to`, in the zone
+    /// whose frame the game tells as `frame`; the last point is `to`.
+    /// `None` when no way is known.
+    fn way(&mut self, frame: &str, from: Position, to: Waypoint) -> Option<Vec<Waypoint>>;
+}
+
+/// A way-finder that several behaviours use.
+#[derive(Clone)]
+pub struct Finder(Rc<RefCell<dyn WayFinder>>);
+
+impl Finder {
+    /// Shares a way-finder.
+    pub fn new(finder: impl WayFinder + 'static) -> Self {
+        Finder(Rc::new(RefCell::new(finder)))
+    }
+
+    /// Asks for a way. See [`WayFinder::way`].
+    pub fn way(&self, frame: &str, from: Position, to: Waypoint) -> Option<Vec<Waypoint>> {
+        self.0.borrow_mut().way(frame, from, to)
+    }
+}
+
+impl fmt::Debug for Finder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Finder")
+    }
 }
 
 fn flat_distance(a: Position, to: Waypoint) -> f32 {
     ((a.x - to.x).powi(2) + (a.z - to.z).powi(2)).sqrt()
 }
 
+/// What a trip wants next.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Leg {
+    /// Ask this walk.
+    Walk(Action),
+    /// Nothing now: a walk is under way.
+    Wait,
+    /// The last point was reached.
+    Done,
+    /// The character came no nearer to a point for too long.
+    Stuck,
+}
+
+/// A walk along points, one after the other.
+#[derive(Debug)]
+pub(crate) struct Trip {
+    points: Vec<Waypoint>,
+    next: usize,
+    reached: f32,
+    patience: Duration,
+    asked_at: Option<Duration>,
+    /// The nearest the character came to the point, and when.
+    best: Option<(f32, Duration)>,
+}
+
+impl Trip {
+    /// A trip along `points` from the point at `first`.
+    pub(crate) fn new(
+        points: Vec<Waypoint>,
+        first: usize,
+        reached: f32,
+        patience: Duration,
+    ) -> Self {
+        Trip {
+            points,
+            next: first,
+            reached,
+            patience,
+            asked_at: None,
+            best: None,
+        }
+    }
+
+    /// A trip along a found way.
+    pub(crate) fn found(points: Vec<Waypoint>) -> Self {
+        Trip::new(points, 0, FOUND_REACHED, FOUND_STUCK_AFTER)
+    }
+
+    pub(crate) fn step(&mut self, world: &World, me: Position, now: Duration) -> Leg {
+        loop {
+            let Some(point) = self.points.get(self.next).copied() else {
+                return Leg::Done;
+            };
+            let distance = flat_distance(me, point);
+            if distance <= self.reached {
+                self.next += 1;
+                self.asked_at = None;
+                self.best = None;
+                continue;
+            }
+            match self.best {
+                Some((least, at)) if distance >= least - 1.0 => {
+                    if now.saturating_sub(at) >= self.patience {
+                        return Leg::Stuck;
+                    }
+                }
+                _ => self.best = Some((distance, now)),
+            }
+            let shown = world
+                .destination()
+                .is_some_and(|d| flat_distance(d, point) <= 1.0);
+            let due = self
+                .asked_at
+                .is_none_or(|at| !shown && now.saturating_sub(at) >= WALK_RETRY);
+            if !due {
+                return Leg::Wait;
+            }
+            self.asked_at = Some(now);
+            return Leg::Walk(Action::MoveTo(Position {
+                x: point.x,
+                y: me.y,
+                z: point.z,
+            }));
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Plan {
+    Given(Vec<Waypoint>),
+    Found { to: Waypoint, finder: Finder },
+}
+
+/// The route behaviour. See the module text.
+#[derive(Debug)]
+pub struct Route {
+    plan: Plan,
+    /// The character was put somewhere and the route was not looked at
+    /// since.
+    placed: bool,
+    trip: Option<Trip>,
+    /// Ways looked for since the character was put somewhere, after the
+    /// first.
+    more: u32,
+    walked: u32,
+    given_up: u32,
+    not_found: u32,
+}
+
 impl Route {
+    fn with(plan: Plan) -> Self {
+        Route {
+            plan,
+            placed: false,
+            trip: None,
+            more: 0,
+            walked: 0,
+            given_up: 0,
+            not_found: 0,
+        }
+    }
+
     /// A route through these points, in this order.
     pub fn new(points: impl IntoIterator<Item = Waypoint>) -> Self {
-        Route {
-            points: points.into_iter().collect(),
-            ..Route::default()
-        }
+        Route::with(Plan::Given(points.into_iter().collect()))
+    }
+
+    /// A route to one place, by whatever way the finder finds from where
+    /// the character was put.
+    pub fn to(place: Waypoint, finder: Finder) -> Self {
+        Route::with(Plan::Found { to: place, finder })
     }
 
     /// Whether the route is being walked.
     pub fn walking(&self) -> bool {
-        self.next.is_some()
+        self.trip.is_some()
     }
 
     /// How many times it was walked to its end.
@@ -82,10 +244,41 @@ impl Route {
         self.given_up
     }
 
-    fn stop(&mut self) {
-        self.next = None;
-        self.asked_at = None;
-        self.best = None;
+    /// How many times no way was found.
+    pub fn not_found(&self) -> u32 {
+        self.not_found
+    }
+
+    /// The trip from where the character stands, when there is one to
+    /// make.
+    fn plan_trip(&mut self, world: &World, me: Position) -> Option<Trip> {
+        match &self.plan {
+            Plan::Given(points) => {
+                // Join at the nearest point, the later one when two are as
+                // near.
+                let nearest = points
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (i, flat_distance(me, *p)))
+                    .fold(None, |best: Option<(usize, f32)>, (i, d)| match best {
+                        Some((_, least)) if d > least => best,
+                        _ => Some((i, d)),
+                    });
+                nearest
+                    .filter(|(_, distance)| *distance <= JOIN_WITHIN)
+                    .map(|(i, _)| Trip::new(points.clone(), i, REACHED, STUCK_AFTER))
+            }
+            Plan::Found { to, finder } => {
+                if flat_distance(me, *to) <= THERE {
+                    return None;
+                }
+                let way = finder.way(world.frame(), me, *to);
+                if way.is_none() {
+                    self.not_found += 1;
+                }
+                way.map(Trip::found)
+            }
+        }
     }
 }
 
@@ -105,75 +298,46 @@ impl Behaviour for Route {
     fn on_event(&mut self, _world: &World, event: &GameEvent) {
         if matches!(event, GameEvent::EnteredWorld { .. }) {
             self.placed = true;
-            self.stop();
+            self.trip = None;
         }
     }
 
     fn holds_lane(&self) -> bool {
-        self.next.is_some()
+        self.trip.is_some()
     }
 
     fn decide(&mut self, world: &World, now: Duration) -> Option<Action> {
         let me = world.position()?;
         if world.health().is_some_and(|h| h.current == 0) {
-            self.stop();
+            self.trip = None;
             return None;
         }
         if self.placed {
             self.placed = false;
-            // Join at the nearest point, the later one when two are as near.
-            let nearest = self
-                .points
-                .iter()
-                .enumerate()
-                .map(|(i, p)| (i, flat_distance(me, *p)))
-                .fold(None, |best: Option<(usize, f32)>, (i, d)| match best {
-                    Some((_, least)) if d > least => best,
-                    _ => Some((i, d)),
-                });
-            self.next = nearest
-                .filter(|(_, distance)| *distance <= JOIN_WITHIN)
-                .map(|(i, _)| i);
+            self.more = 0;
+            self.trip = self.plan_trip(world, me);
         }
         loop {
-            let index = self.next?;
-            let Some(point) = self.points.get(index).copied() else {
-                self.walked += 1;
-                self.stop();
-                return None;
-            };
-            let distance = flat_distance(me, point);
-            if distance <= REACHED {
-                self.next = Some(index + 1);
-                self.asked_at = None;
-                self.best = None;
-                continue;
-            }
-            match self.best {
-                Some((least, at)) if distance >= least - 1.0 => {
-                    if now.saturating_sub(at) >= STUCK_AFTER {
+            match self.trip.as_mut()?.step(world, me, now) {
+                Leg::Walk(action) => return Some(action),
+                Leg::Wait => return None,
+                Leg::Done => {
+                    self.walked += 1;
+                    self.trip = None;
+                }
+                Leg::Stuck => {
+                    // Stopped on a found way: look for another from here.
+                    let again = matches!(self.plan, Plan::Found { .. }) && self.more < MORE_WAYS;
+                    self.trip = None;
+                    if again {
+                        self.more += 1;
+                        self.trip = self.plan_trip(world, me);
+                    }
+                    if self.trip.is_none() {
                         self.given_up += 1;
-                        self.stop();
-                        return None;
                     }
                 }
-                _ => self.best = Some((distance, now)),
             }
-            let shown = world
-                .destination()
-                .is_some_and(|d| flat_distance(d, point) <= 1.0);
-            let due = self
-                .asked_at
-                .is_none_or(|at| !shown && now.saturating_sub(at) >= WALK_RETRY);
-            if !due {
-                return None;
-            }
-            self.asked_at = Some(now);
-            return Some(Action::MoveTo(Position {
-                x: point.x,
-                y: me.y,
-                z: point.z,
-            }));
         }
     }
 }
@@ -194,7 +358,7 @@ mod tests {
     fn entered(x: f32, z: f32) -> GameEvent {
         GameEvent::EnteredWorld {
             zone: "field".to_owned(),
-            frame: String::new(),
+            frame: "1/2".to_owned(),
             position: at(x, z),
         }
     }
@@ -202,6 +366,10 @@ mod tests {
     fn tell(world: &mut World, route: &mut Route, event: GameEvent) {
         world.apply(&event);
         route.on_event(world, &event);
+    }
+
+    fn moved(world: &mut World, route: &mut Route, x: f32, z: f32) {
+        tell(world, route, GameEvent::SelfMoved { position: at(x, z) });
     }
 
     fn route() -> Route {
@@ -216,6 +384,35 @@ mod tests {
         Some(Action::MoveTo(at(x, z)))
     }
 
+    /// A finder that gives the ways it was told to, one after the other,
+    /// and remembers what it was asked.
+    struct Told {
+        ways: Vec<Option<Vec<Waypoint>>>,
+        asked: Rc<RefCell<Vec<(String, Position, Waypoint)>>>,
+    }
+
+    impl WayFinder for Told {
+        fn way(&mut self, frame: &str, from: Position, to: Waypoint) -> Option<Vec<Waypoint>> {
+            self.asked.borrow_mut().push((frame.to_owned(), from, to));
+            if self.ways.is_empty() {
+                None
+            } else {
+                self.ways.remove(0)
+            }
+        }
+    }
+
+    type Asked = Rc<RefCell<Vec<(String, Position, Waypoint)>>>;
+
+    fn found(ways: Vec<Option<Vec<Waypoint>>>) -> (Route, Asked) {
+        let asked = Asked::default();
+        let finder = Finder::new(Told {
+            ways,
+            asked: Rc::clone(&asked),
+        });
+        (Route::to(Waypoint { x: 100.0, z: 100.0 }, finder), asked)
+    }
+
     #[test]
     fn walks_its_points_in_order_from_where_the_character_was_put() {
         let mut world = World::new();
@@ -227,21 +424,9 @@ mod tests {
         assert!(route.holds_lane());
         // Asked once while nothing says otherwise for a while.
         assert_eq!(route.decide(&world, secs(1.0)), None);
-        tell(
-            &mut world,
-            &mut route,
-            GameEvent::SelfMoved {
-                position: at(95.0, 0.0),
-            },
-        );
+        moved(&mut world, &mut route, 95.0, 0.0);
         assert_eq!(route.decide(&world, secs(2.0)), walk_to(100.0, 100.0));
-        tell(
-            &mut world,
-            &mut route,
-            GameEvent::SelfMoved {
-                position: at(100.0, 97.0),
-            },
-        );
+        moved(&mut world, &mut route, 100.0, 97.0);
         assert_eq!(route.decide(&world, secs(3.0)), None);
         assert!(!route.holds_lane());
         assert_eq!(route.walked(), 1);
@@ -299,5 +484,79 @@ mod tests {
         tell(&mut world, &mut route, dead);
         assert_eq!(route.decide(&world, secs(0.0)), None);
         assert!(!route.holds_lane());
+    }
+
+    #[test]
+    fn walks_the_way_a_finder_finds() {
+        let way = vec![
+            Waypoint { x: 50.0, z: -20.0 },
+            Waypoint { x: 100.0, z: 100.0 },
+        ];
+        let (mut route, asked) = found(vec![Some(way)]);
+        let mut world = World::new();
+        tell(&mut world, &mut route, GameEvent::Connected);
+        tell(&mut world, &mut route, entered(0.0, 0.0));
+        assert_eq!(route.decide(&world, secs(0.0)), walk_to(50.0, -20.0));
+        // Asked from where the character was put, in its zone's frame.
+        assert_eq!(
+            *asked.borrow(),
+            [(
+                "1/2".to_owned(),
+                at(0.0, 0.0),
+                Waypoint { x: 100.0, z: 100.0 }
+            )]
+        );
+        // Near the point is not at it: the next walk waits for the point.
+        moved(&mut world, &mut route, 46.0, -20.0);
+        assert_eq!(route.decide(&world, secs(1.0)), None);
+        moved(&mut world, &mut route, 50.0, -20.0);
+        assert_eq!(route.decide(&world, secs(2.0)), walk_to(100.0, 100.0));
+        moved(&mut world, &mut route, 100.0, 100.0);
+        assert_eq!(route.decide(&world, secs(3.0)), None);
+        assert_eq!((route.walked(), asked.borrow().len()), (1, 1));
+        assert!(!route.holds_lane());
+    }
+
+    #[test]
+    fn looks_for_another_way_when_stopped_on_one() {
+        let first = vec![
+            Waypoint { x: 50.0, z: 0.0 },
+            Waypoint { x: 100.0, z: 100.0 },
+        ];
+        let second = vec![
+            Waypoint { x: 0.0, z: 60.0 },
+            Waypoint { x: 100.0, z: 100.0 },
+        ];
+        let (mut route, asked) = found(vec![Some(first), Some(second), None]);
+        let mut world = World::new();
+        tell(&mut world, &mut route, GameEvent::Connected);
+        tell(&mut world, &mut route, entered(0.0, 0.0));
+        assert_eq!(route.decide(&world, secs(0.0)), walk_to(50.0, 0.0));
+        // Stopped at 20: no nearer for the patience of a found way.
+        moved(&mut world, &mut route, 20.0, 0.0);
+        assert_eq!(route.decide(&world, secs(1.0)), None);
+        assert_eq!(route.decide(&world, secs(13.0)), walk_to(0.0, 60.0));
+        assert_eq!(asked.borrow().len(), 2);
+        assert_eq!(asked.borrow()[1].1, at(20.0, 0.0));
+        // Stopped again, and no way is found any more: given up.
+        assert_eq!(route.decide(&world, secs(26.0)), None);
+        assert_eq!(asked.borrow().len(), 3);
+        assert_eq!((route.given_up(), route.not_found()), (1, 1));
+        assert!(!route.holds_lane());
+    }
+
+    #[test]
+    fn a_found_route_stays_out_of_the_way_without_a_way_or_when_there() {
+        let (mut route, asked) = found(vec![None]);
+        let mut world = World::new();
+        tell(&mut world, &mut route, GameEvent::Connected);
+        tell(&mut world, &mut route, entered(0.0, 0.0));
+        assert_eq!(route.decide(&world, secs(0.0)), None);
+        assert!(!route.holds_lane());
+        assert_eq!(route.not_found(), 1);
+        // Put where it should be: nothing is asked.
+        tell(&mut world, &mut route, entered(96.0, 104.0));
+        assert_eq!(route.decide(&world, secs(1.0)), None);
+        assert_eq!(asked.borrow().len(), 1);
     }
 }

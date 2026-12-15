@@ -43,7 +43,7 @@ out: OpenSRO supports the bot directly.
 - [ ] Switch training area by character level
 - [ ] Choose a level-appropriate monster area automatically
 - [ ] Walk script from town to the area; record a script by walking it
-- [ ] Path finding on the navmesh: around obstacles, to items behind obstacles, between towns through teleports
+- [ ] Path finding on the navmesh: around obstacles, to items behind obstacles, between towns through teleports. **Built:** around obstacles and over walkable objects within a zone, for the way home and the way to an NPC. Not built: to monsters and items, teleports
 - [ ] Stuck handling: step back, then return
 - [ ] Ride to the area; remount where riding is allowed
 - [ ] Equip better items as they drop
