@@ -54,6 +54,16 @@ impl Tables {
         };
         (of([1, 3]), of([2, 3]))
     }
+
+    /// The ids of the return scrolls: in OpenSRO's server code an item is
+    /// one when its type ids are 3, 3, 3 and 1.
+    pub fn return_scrolls(&self) -> Vec<i64> {
+        self.items
+            .iter()
+            .filter(|row| row.type_ids == [3, 3, 3, 1])
+            .map(|row| i64::from(row.id))
+            .collect()
+    }
 }
 
 impl RefTypes for Tables {

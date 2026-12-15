@@ -300,6 +300,25 @@ impl Behaviour for Narrator {
                 let slot = slot.map_or(String::new(), |s| format!(" in slot {s}"));
                 println!("the server refused using the item{slot}: {reason}");
             }
+            GameEvent::Bought { item, quantity } => println!("bought {quantity} of item {item}"),
+            GameEvent::BuyRefused { reason, .. } => {
+                println!("the server refused the buy: {reason}")
+            }
+            GameEvent::Sold { gold, .. } => match gold {
+                Some(gold) => println!("sold, for {gold} gold"),
+                None => println!("sold"),
+            },
+            GameEvent::SellRefused { reason, .. } => {
+                println!("the server refused the sale: {reason}");
+            }
+            GameEvent::Repaired { gold_spent } => println!("repaired, for {gold_spent} gold"),
+            GameEvent::RepairRefused { reason } => {
+                println!("the server refused the repair: {reason:?}");
+            }
+            GameEvent::Revived => println!("the character came back from death"),
+            GameEvent::ReviveRefused { reason } => {
+                println!("the server refused the revive: {reason}");
+            }
             _ => {}
         }
     }
@@ -321,6 +340,17 @@ fn action_words(action: &Action) -> String {
         }
         Action::CastSkill { skill } => format!("use skill {skill} on the character"),
         Action::LearnSkill { skill } => format!("learn skill {skill}"),
+        Action::Buy { item, quantity } => format!("buy {quantity} of item {item}"),
+        Action::Sell { slot, quantity } => format!("sell {quantity} from slot {slot}"),
+        Action::RepairAll => "have everything repaired".to_owned(),
+        Action::Deposit { slot, quantity } => format!("store {quantity} from bag slot {slot}"),
+        Action::Withdraw { slot, quantity } => {
+            format!("take {quantity} from storage slot {slot}")
+        }
+        Action::Revive {
+            at_present_point: true,
+        } => "revive here".to_owned(),
+        Action::Revive { .. } => "revive at the return point".to_owned(),
         other => format!("{other:?}"),
     }
 }

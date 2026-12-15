@@ -28,6 +28,8 @@ pub mod hunt;
 pub mod link;
 pub mod loot;
 pub mod protect;
+pub mod revive;
+pub mod town;
 pub mod world;
 
 pub use behaviour::{Behaviour, Lane};
@@ -37,6 +39,8 @@ pub use hunt::Hunt;
 pub use link::{Action, GameEvent, GameLink, LinkError, LinkKind, PickUpRefusal, RepairRefusal};
 pub use loot::Loot;
 pub use protect::Protect;
+pub use revive::Revive;
+pub use town::{Stock, Town};
 pub use world::Buff;
 pub use world::{
     Entity, EntityId, EntityKind, Gauge, GroundItem, IdSpace, ItemStack, Position, World,

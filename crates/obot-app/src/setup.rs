@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use obot_core::{Behaviour, Bot, Buffs, Hunt, Loot, Position, Protect};
+use obot_core::{Behaviour, Bot, Buffs, Hunt, Loot, Position, Protect, Revive, Stock, Town};
 use obot_link_clientless::{ClientlessLink, Session};
 
 use crate::profile::Profile;
@@ -118,6 +118,48 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>) -> Setup {
             ),
         }
     }
+    if let Some(wanted) = &profile.town {
+        match tables {
+            Some(tables) => {
+                let scrolls = tables.return_scrolls();
+                notes.push(format!(
+                    "your game files name {} return scroll(s)",
+                    scrolls.len()
+                ));
+                let mut town = Town::new()
+                    .with_scrolls(scrolls)
+                    .selling(wanted.sell.iter().copied());
+                for stock in &wanted.stock {
+                    town = town.with_stock(Stock {
+                        item: stock.item,
+                        at_least: stock.at_least,
+                        up_to: stock.up_to,
+                    });
+                }
+                if wanted.repair {
+                    town = town.repairing();
+                }
+                if let Some(stacks) = wanted.max_stacks {
+                    town = town.when_stacks(usize::try_from(stacks).unwrap_or(usize::MAX));
+                }
+                if let Some(npc) = &wanted.npc {
+                    town = town.at_npc(npc);
+                }
+                out.push(Box::new(town));
+            }
+            None => notes.push(
+                "no town runs: the game files, which say which items are return scrolls, were not read"
+                    .to_owned(),
+            ),
+        }
+    }
+    if let Some(wanted) = profile.revive {
+        let mut revive = Revive::new();
+        if wanted.at_present_point {
+            revive = revive.at_present_point();
+        }
+        out.push(Box::new(revive));
+    }
     Setup {
         behaviours: out,
         notes,
@@ -183,12 +225,12 @@ mod tests {
     fn builds_the_behaviours_a_profile_asks_for() {
         let profile = Profile::parse(
             "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n\
-             [hunt]\nskills = [{ id = 3 }]\n[buffs]\nskills = [113]\n[loot]\n",
+             [hunt]\nskills = [{ id = 3 }]\n[buffs]\nskills = [113]\n[loot]\n[revive]\n",
         )
         .unwrap();
         let setup = behaviours(&profile, None);
         let names: Vec<&str> = setup.behaviours.iter().map(|b| b.name()).collect();
-        assert_eq!(names, ["buffs", "hunt", "loot"]);
+        assert_eq!(names, ["buffs", "hunt", "loot", "revive"]);
         // Without the game files there is nothing to say of the skills.
         assert!(setup.notes.is_empty());
 

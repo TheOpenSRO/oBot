@@ -27,6 +27,16 @@ skip = [4]
 [potions]
 health_below = 70
 mana_below = 30
+
+[town]
+npc = "Name"
+repair = true
+stock = [{ item = 4, at_least = 5, up_to = 50 }]
+sell = [900, 901]
+max_stacks = 40
+
+[revive]
+at_present_point = false
 ```
 
 Only `[server]` is needed; a section that is left out turns that part off.
@@ -43,6 +53,17 @@ Only `[server]` is needed; a section that is left out turns that part off.
 | `loot.gold_only` | Pick up gold and leave every item. |
 | `loot.skip` | Item ids to leave lying. |
 | `potions.health_below`, `potions.mana_below` | Drink a potion under this percentage. Needs `game.media`. |
+
+| `town.stock` | Items to keep: with fewer than `at_least` the character uses a return scroll, and in town buys up to `up_to`. Put the return scroll itself in the stock, or the character has none for the next visit. Needs `game.media`, which says which items are return scrolls. |
+| `town.sell` | Item ids to sell at each visit. |
+| `town.repair` | Have everything worn and carried repaired at each visit. |
+| `town.max_stacks` | Also go to town when the bag holds this many stacks. |
+| `town.npc` | Walk to the NPC of this name before trading. When it is not in view within 15 seconds of the arrival, the character trades where it stands. |
+| `revive` | A dead character asks to be revived, at its return point, or with `at_present_point = true` where it lies. |
+
+A character goes to town only by return scroll, and does not walk back by
+itself: with `hunt.area` the hunt walks back to the area, in a straight line.
+Finding a way around what stands between is not built yet.
 
 ## The password
 

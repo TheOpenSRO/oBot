@@ -24,6 +24,16 @@
 //! [potions]
 //! health_below = 70
 //! mana_below = 30
+//!
+//! [town]
+//! npc = "Name"               # walk to this NPC before trading
+//! repair = true
+//! stock = [{ item = 4, at_least = 5, up_to = 50 }]
+//! sell = [900, 901]
+//! max_stacks = 40            # also go when the bag holds this many stacks
+//!
+//! [revive]
+//! at_present_point = false   # the default: at the return point
 //! ```
 //!
 //! Only `[server]` is needed. A profile holds no password: a key that is
@@ -61,6 +71,10 @@ pub struct Profile {
     pub loot: Option<LootProfile>,
     /// Potions; absent for none.
     pub potions: Option<PotionsProfile>,
+    /// Going to town; absent for none.
+    pub town: Option<TownProfile>,
+    /// Coming back from death; absent for none.
+    pub revive: Option<ReviveProfile>,
 }
 
 /// Where and as whom to play.
@@ -151,6 +165,46 @@ pub struct PotionsProfile {
     pub mana_below: Option<u32>,
 }
 
+/// Going to town.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct TownProfile {
+    /// The NPC to walk to before trading.
+    pub npc: Option<String>,
+    /// Have everything repaired at each visit.
+    #[serde(default)]
+    pub repair: bool,
+    /// What to keep in stock. Running short of one starts a visit.
+    #[serde(default)]
+    pub stock: Vec<StockProfile>,
+    /// The ids of the items to sell at each visit.
+    #[serde(default)]
+    pub sell: Vec<i64>,
+    /// Also go when the bag holds this many stacks or more.
+    pub max_stacks: Option<u32>,
+}
+
+/// One item to keep in stock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StockProfile {
+    /// The item's id in the game's item table.
+    pub item: i64,
+    /// Fewer than this starts a visit.
+    pub at_least: u32,
+    /// A visit buys up to this many.
+    pub up_to: u32,
+}
+
+/// Coming back from death.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ReviveProfile {
+    /// Where the character lies, and not at its return point.
+    #[serde(default)]
+    pub at_present_point: bool,
+}
+
 impl Profile {
     /// Reads a profile from a TOML text and checks it.
     pub fn parse(text: &str) -> Result<Profile, String> {
@@ -209,6 +263,32 @@ impl Profile {
         if let Some(loot) = &self.loot {
             for item in &loot.skip {
                 id("loot.skip", *item)?;
+            }
+        }
+        if let Some(town) = &self.town {
+            if let Some(npc) = &town.npc {
+                named("town.npc", npc)?;
+            }
+            for stock in &town.stock {
+                id("town.stock", stock.item)?;
+                if stock.up_to == 0 || stock.up_to < stock.at_least {
+                    return Err(format!(
+                        "the profile: the stock of item {} needs up_to above 0 and not under at_least",
+                        stock.item
+                    ));
+                }
+            }
+            for item in &town.sell {
+                id("town.sell", *item)?;
+            }
+            if town.max_stacks == Some(0) {
+                return Err("the profile: town.max_stacks is 1 or more".to_owned());
+            }
+            if self.game.media.is_none() {
+                return Err(
+                    "the profile: [town] needs game.media, which says which items are return scrolls"
+                        .to_owned(),
+                );
             }
         }
         if let Some(potions) = self.potions {
@@ -318,6 +398,44 @@ mod tests {
         let error = Profile::parse(text).unwrap_err();
         assert!(error.contains("password"), "{error}");
         assert!(!error.contains("hunter2secret"), "{error}");
+    }
+
+    #[test]
+    fn reads_the_town_and_the_revive() {
+        let text = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n[game]\nmedia = \"m.pk2\"\n\
+                    [town]\nnpc = \"Herbalist\"\nrepair = true\nsell = [900]\nmax_stacks = 40\n\
+                    stock = [{ item = 4, at_least = 5, up_to = 50 }]\n[revive]\n";
+        let profile = Profile::parse(text).unwrap();
+        let town = profile.town.unwrap();
+        assert_eq!(town.npc.as_deref(), Some("Herbalist"));
+        assert!(town.repair);
+        assert_eq!(
+            town.stock,
+            [StockProfile {
+                item: 4,
+                at_least: 5,
+                up_to: 50
+            }]
+        );
+        assert_eq!((town.sell, town.max_stacks), (vec![900], Some(40)));
+        assert_eq!(
+            profile.revive,
+            Some(ReviveProfile {
+                at_present_point: false
+            })
+        );
+        let base = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n";
+        for more in [
+            // Without the game files.
+            "[town]\n",
+            "[game]\nmedia = \"m.pk2\"\n[town]\nstock = [{ item = 4, at_least = 5, up_to = 4 }]\n",
+            "[game]\nmedia = \"m.pk2\"\n[town]\nstock = [{ item = 0, at_least = 0, up_to = 4 }]\n",
+            "[game]\nmedia = \"m.pk2\"\n[town]\nsell = [0]\n",
+            "[game]\nmedia = \"m.pk2\"\n[town]\nmax_stacks = 0\n",
+            "[game]\nmedia = \"m.pk2\"\n[town]\nnpc = \"\"\n",
+        ] {
+            assert!(Profile::parse(&format!("{base}{more}")).is_err(), "{more}");
+        }
     }
 
     #[test]
