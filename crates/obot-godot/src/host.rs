@@ -7,11 +7,13 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use obot_app::narrate::{action_words, Narrator};
-use obot_app::Profile;
+use obot_app::{GameFiles, Profile};
 use obot_core::{Bot, RunState};
 use obot_link_clientless::bridge::Arrival;
 use obot_link_clientless::{ClientlessLink, Pipe};
@@ -68,15 +70,34 @@ impl Lines {
     }
 }
 
+/// Where a bot is on its way to playing.
+enum Stage {
+    /// The player's game files are being read, on a thread of their own:
+    /// it takes a second or two, which the game must not stand still for.
+    /// Until it is done the link waits, and what is fed waits with it.
+    Reading {
+        link: Option<Box<ClientlessLink>>,
+        done: Receiver<Result<GameFiles, String>>,
+        profile: Box<Profile>,
+        /// Whether the behaviours are to act once there is a bot.
+        wanted: bool,
+    },
+    Ready(Box<Bot<ClientlessLink>>),
+}
+
 /// A bot in the client's own process.
 pub struct Embedded {
-    bot: Bot<ClientlessLink>,
+    stage: Stage,
     wires: Arc<Mutex<Wires>>,
     lines: Lines,
 }
 
 impl Embedded {
-    /// Makes the bot of the character the client plays, stopped.
+    /// Makes the bot of the character the client plays, stopped. It comes
+    /// back at once: the game files are read on a thread of their own, and
+    /// the steps until they are read only carry the link's first requests.
+    /// A profile that cannot be read is refused here; game files that
+    /// cannot be read fail a later step.
     ///
     /// `profile` is a profile's text without `[server]` and `[bridge]`:
     /// the client is logged in and says who plays. `arrival` is the
@@ -100,17 +121,72 @@ impl Embedded {
             game.data = data.map(str::to_owned);
         }
         let lines = Lines::default();
-        let mut prepared = obot_app::prepare(&profile)?;
-        for note in std::mem::take(&mut prepared.notes) {
-            lines.say(note);
-        }
         let wires = Arc::new(Mutex::new(Wires::default()));
         let link = ClientlessLink::embedded(&arrival, Box::new(MemoryPipe(Arc::clone(&wires))))
             .map_err(|e| e.to_string())?;
-        let mut bot = prepared.bot(link);
-        let narrated = lines.clone();
+        let reads_files = profile.game.media.is_some() || profile.game.data.is_some();
+        if reads_files {
+            lines.say("reading your game files".to_owned());
+        }
+        let (tell, done) = mpsc::channel();
+        let read = profile.clone();
+        thread::Builder::new()
+            .name("obot-game-files".to_owned())
+            .spawn(move || {
+                // Nobody waits any more when the bot was ended meanwhile.
+                let _ = tell.send(obot_app::read_game_files(&read));
+            })
+            .map_err(|e| format!("the game files cannot be read: {e}"))?;
+        Ok(Embedded {
+            stage: Stage::Reading {
+                link: Some(Box::new(link)),
+                done,
+                profile: Box::new(profile),
+                wanted: false,
+            },
+            wires,
+            lines,
+        })
+    }
+
+    /// Makes the bot once the game files are read. Nothing happens while
+    /// they are not.
+    fn make_ready(&mut self) -> Result<(), String> {
+        let Stage::Reading {
+            link,
+            done,
+            profile,
+            wanted,
+        } = &mut self.stage
+        else {
+            return Ok(());
+        };
+        let mut prepared = match done.try_recv() {
+            Ok(files) => obot_app::prepare_with(profile, files?)?,
+            Err(TryRecvError::Empty) => return Ok(()),
+            Err(TryRecvError::Disconnected) => {
+                return Err("reading the game files ended without a word".to_owned())
+            }
+        };
+        for note in std::mem::take(&mut prepared.notes) {
+            self.lines.say(note);
+        }
+        let Some(link) = link.take() else {
+            return Err("the bot was made twice".to_owned());
+        };
+        let mut bot = prepared.bot(*link);
+        let narrated = self.lines.clone();
         bot.add_behaviour(Box::new(Narrator::new(move |line| narrated.say(line))));
-        Ok(Embedded { bot, wires, lines })
+        if *wanted {
+            bot.start();
+        }
+        self.stage = Stage::Ready(Box::new(bot));
+        Ok(())
+    }
+
+    /// Whether the game files are read and the behaviours made.
+    pub fn ready(&self) -> bool {
+        matches!(self.stage, Stage::Ready(_))
     }
 
     /// Takes frames the client received, in the game's framing. They are
@@ -123,9 +199,12 @@ impl Embedded {
     /// requests for the client to carry out, in the game's framing. `now`
     /// is the time since the game started.
     pub fn step(&mut self, now: Duration) -> Result<Vec<u8>, String> {
-        let report = self.bot.step(now).map_err(|e| e.to_string())?;
-        for (name, action) in &report.sent {
-            self.lines.say(format!("{name}: {}", action_words(action)));
+        self.make_ready()?;
+        if let Stage::Ready(bot) = &mut self.stage {
+            let report = bot.step(now).map_err(|e| e.to_string())?;
+            for (name, action) in &report.sent {
+                self.lines.say(format!("{name}: {}", action_words(action)));
+            }
         }
         Ok(std::mem::take(&mut lock(&self.wires).from_bot))
     }
@@ -133,25 +212,32 @@ impl Embedded {
     /// Lets the behaviours act, or stops them. A stopped bot still reads
     /// what it is fed, so it knows the world when it is started.
     pub fn set_running(&mut self, on: bool) {
-        if on {
-            self.bot.start();
-        } else {
-            self.bot.stop();
+        match &mut self.stage {
+            Stage::Reading { wanted, .. } => *wanted = on,
+            Stage::Ready(bot) if on => bot.start(),
+            Stage::Ready(bot) => bot.stop(),
         }
     }
 
-    /// Whether the behaviours act.
+    /// Whether the behaviours act, or will once the game files are read.
     pub fn running(&self) -> bool {
-        self.bot.state() == RunState::Running
+        match &self.stage {
+            Stage::Reading { wanted, .. } => *wanted,
+            Stage::Ready(bot) => bot.state() == RunState::Running,
+        }
     }
 
-    /// The behaviours, in the order they are asked.
+    /// The behaviours, in the order they are asked; none while the game
+    /// files are read.
     pub fn behaviours(&self) -> Vec<String> {
-        self.bot
-            .behaviour_names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
+        match &self.stage {
+            Stage::Reading { .. } => Vec::new(),
+            Stage::Ready(bot) => bot
+                .behaviour_names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        }
     }
 
     /// The lines said since the last call.
@@ -199,11 +285,20 @@ mod tests {
         let mut bot = Embedded::start("[hunt]\n\n[loot]\n", &arrival("Bo"), None, None)
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(!bot.running());
-        assert!(bot.behaviours().iter().any(|b| b == "hunt"));
-
         // The lists a client asks for at an arrival, and nothing that
-        // attaches or declares: the client does both itself.
-        let asked = frames(&bot.step(Duration::ZERO).unwrap());
+        // attaches or declares: the client does both itself. They go out
+        // at the first step, read or not.
+        let mut asked = bot.step(Duration::ZERO).unwrap();
+        for _ in 0..5000 {
+            if bot.ready() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+            asked.extend(bot.step(Duration::ZERO).unwrap());
+        }
+        assert!(bot.ready());
+        assert!(bot.behaviours().iter().any(|b| b == "hunt"));
+        let asked = frames(&asked);
         assert_eq!(asked.len(), 5);
         assert!(asked.iter().all(|f| !(0x000c..=0x001c).contains(&f.opcode)));
         // Nothing more until something happens.
@@ -242,6 +337,29 @@ mod tests {
             panic!("started");
         };
         assert!(why.contains("could not be read"), "{why}");
+    }
+
+    #[test]
+    fn game_files_that_cannot_be_read_end_the_bot_at_a_step() {
+        let mut bot = Embedded::start("", &arrival("Bo"), Some("/no/such/Media.pk2"), None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        // Asked to run before it is ready, it remembers.
+        bot.set_running(true);
+        assert!(bot.running());
+        let mut failed = None;
+        for _ in 0..5000 {
+            if let Err(why) = bot.step(Duration::ZERO) {
+                failed = Some(why);
+                break;
+            }
+            assert!(!bot.ready());
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(failed.is_some());
+        assert!(bot
+            .take_lines()
+            .iter()
+            .any(|l| l == "reading your game files"));
     }
 
     #[test]

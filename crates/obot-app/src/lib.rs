@@ -17,5 +17,7 @@ pub mod setup;
 pub mod tables;
 
 pub use profile::Profile;
-pub use setup::{behaviours, enter, prepare, Prepared, Setup};
+pub use setup::{
+    behaviours, enter, prepare, prepare_with, read_game_files, GameFiles, Prepared, Setup,
+};
 pub use tables::Tables;

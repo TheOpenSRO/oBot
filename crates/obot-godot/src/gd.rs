@@ -34,7 +34,9 @@ impl OBotEmbedded {
     /// Makes the bot, stopped. `profile` is the profile's text, `arrival`
     /// the payload of the bridge's ARRIVAL message, `media` and `data` the
     /// paths of the client's `Media.pk2` and `Data.pk2` (empty for none).
-    /// False, with `last_error()` set, when it cannot be made.
+    /// False, with `last_error()` set, when it cannot be made. It does not
+    /// wait for the game files: they are read on a thread of the library's
+    /// own, and a failure there ends the bot at a later `step`.
     #[func]
     fn start(
         &mut self,
@@ -58,7 +60,7 @@ impl OBotEmbedded {
             }
             Err(why) => {
                 self.host = None;
-                self.error = why;
+                self.error = one_line(&why);
                 false
             }
         }
@@ -74,6 +76,14 @@ impl OBotEmbedded {
     #[func]
     fn is_started(&self) -> bool {
         self.host.is_some()
+    }
+
+    /// Whether the game files are read and the behaviours made. `start`
+    /// comes back before they are; a bot that is not ready yet takes
+    /// `feed`, `step` and `set_running` all the same.
+    #[func]
+    fn is_ready(&self) -> bool {
+        self.host.as_ref().is_some_and(Embedded::ready)
     }
 
     /// Takes frames the client received, in the game's framing.
@@ -97,7 +107,7 @@ impl OBotEmbedded {
             Ok(requests) => PackedByteArray::from(requests),
             Err(why) => {
                 self.host = None;
-                self.error = why;
+                self.error = one_line(&why);
                 PackedByteArray::new()
             }
         }
@@ -136,6 +146,11 @@ impl OBotEmbedded {
     fn stop(&mut self) {
         self.host = None;
     }
+}
+
+/// An error for a status line: a parser's words can run over lines.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn packed(lines: Vec<String>) -> PackedStringArray {

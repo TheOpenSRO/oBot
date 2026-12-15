@@ -238,8 +238,19 @@ pub struct Prepared {
     pub notes: Vec<String>,
 }
 
-/// Reads the profile's game files and makes its behaviours and plugins.
-pub fn prepare(profile: &Profile) -> Result<Prepared, String> {
+/// What is read from the player's game files for a profile. Reading takes
+/// a second or two, and what is read can be handed from one thread to
+/// another, so a program that must not stand still reads on a thread of
+/// its own ([`read_game_files`]) and makes the bot where it runs it
+/// ([`prepare_with`]).
+pub struct GameFiles {
+    tables: Option<Tables>,
+    map: Option<MapFiles>,
+    notes: Vec<String>,
+}
+
+/// Reads the game files a profile names.
+pub fn read_game_files(profile: &Profile) -> Result<GameFiles, String> {
     let mut notes = Vec::new();
     let tables = match &profile.game.media {
         Some(media) => {
@@ -256,14 +267,14 @@ pub fn prepare(profile: &Profile) -> Result<Prepared, String> {
         }
         None => None,
     };
-    let finder = match &profile.game.data {
+    let map = match &profile.game.data {
         Some(data) => match MapFiles::open(data, profile.game.map.as_deref()) {
             Ok(files) => {
                 notes.push(format!(
                     "your game files list {} kind(s) of object on the map",
                     files.object_kinds()
                 ));
-                Some(Finder::new(Pathfinder::new(files)))
+                Some(files)
             }
             Err(why) => {
                 notes.push(format!("no ways are found: {why}"));
@@ -272,6 +283,22 @@ pub fn prepare(profile: &Profile) -> Result<Prepared, String> {
         },
         None => None,
     };
+    Ok(GameFiles { tables, map, notes })
+}
+
+/// Reads the profile's game files and makes its behaviours and plugins.
+pub fn prepare(profile: &Profile) -> Result<Prepared, String> {
+    prepare_with(profile, read_game_files(profile)?)
+}
+
+/// Makes a profile's behaviours and plugins from game files already read.
+pub fn prepare_with(profile: &Profile, files: GameFiles) -> Result<Prepared, String> {
+    let GameFiles {
+        tables,
+        map,
+        mut notes,
+    } = files;
+    let finder = map.map(|files| Finder::new(Pathfinder::new(files)));
     let setup = behaviours(profile, tables.as_ref(), finder);
     notes.extend(setup.notes);
     // Before the login: a plugin that cannot be loaded should not cost one.
