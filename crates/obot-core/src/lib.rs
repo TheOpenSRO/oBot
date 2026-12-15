@@ -12,6 +12,7 @@
 //! - [`behaviour`]: one unit of decision making (drink a potion, pick a
 //!   target, walk the script).
 //! - [`hunt`]: the first built-in behaviour, which fights monsters.
+//! - [`loot`]: picks up what lies on the ground.
 //! - [`engine`]: the loop that feeds events to the world and the behaviours
 //!   and sends the actions they choose.
 //!
@@ -22,10 +23,12 @@ pub mod behaviour;
 pub mod engine;
 pub mod hunt;
 pub mod link;
+pub mod loot;
 pub mod world;
 
 pub use behaviour::{Behaviour, Lane};
 pub use engine::{Bot, RunState, StepReport};
 pub use hunt::Hunt;
-pub use link::{Action, GameEvent, GameLink, LinkError, LinkKind};
-pub use world::{Entity, EntityId, EntityKind, Gauge, IdSpace, Position, World};
+pub use link::{Action, GameEvent, GameLink, LinkError, LinkKind, PickUpRefusal};
+pub use loot::Loot;
+pub use world::{Entity, EntityId, EntityKind, Gauge, GroundItem, IdSpace, Position, World};

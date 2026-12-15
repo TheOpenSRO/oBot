@@ -1,0 +1,335 @@
+//! Looting: walk to what lies on the ground and pick it up.
+//!
+//! What this behaviour relies on, from OpenSRO's server code
+//! (`server/internal/grounditem`, `server/internal/session/grounditem.go`):
+//!
+//! - A drop is reserved for its owner for a time, and then anyone may pick
+//!   it. The server says when the reservation ends.
+//! - The character must stand close to the item to pick it up, and the
+//!   server refuses from further away.
+//! - Many drops lie only a few seconds, so loot goes before the next fight:
+//!   this behaviour's priority is above [`crate::hunt::Hunt`]'s.
+//!
+//! It does not know when its own walk has arrived (no link reports the
+//! character's speed yet), so it walks to the item and asks until the server
+//! lets it, or until it gives up. The waiting times are its own choices.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use crate::behaviour::{Behaviour, Lane};
+use crate::link::{Action, GameEvent, PickUpRefusal};
+use crate::world::{Entity, EntityId, EntityKind, Position, World};
+
+/// How long to wait between two requests to pick the same item up.
+pub const RETRY: Duration = Duration::from_secs(1);
+
+/// How long to try for one item before leaving it.
+pub const GIVE_UP: Duration = Duration::from_secs(20);
+
+/// The looting behaviour. See the module text.
+#[derive(Debug, Default)]
+pub struct Loot {
+    target: Option<EntityId>,
+    /// When this target was taken.
+    since: Option<Duration>,
+    /// Whether the walk to it was asked.
+    walked: bool,
+    /// When it was last asked for.
+    asked_at: Option<Duration>,
+    /// Items not to try again: refused for good, or given up on.
+    left: BTreeSet<EntityId>,
+}
+
+impl Loot {
+    /// Picks up everything the character may pick, nearest first.
+    pub fn new() -> Self {
+        Loot::default()
+    }
+
+    /// The item being gone for now.
+    pub fn target(&self) -> Option<EntityId> {
+        self.target
+    }
+
+    fn forget_target(&mut self) {
+        self.target = None;
+        self.since = None;
+        self.walked = false;
+        self.asked_at = None;
+    }
+
+    fn leave(&mut self, id: EntityId) {
+        self.left.insert(id);
+        if self.target == Some(id) {
+            self.forget_target();
+        }
+    }
+
+    /// Whether the character may pick this up, as far as the world says.
+    fn wanted(&self, entity: &Entity, me: Option<EntityId>) -> bool {
+        entity.kind == EntityKind::GroundItem
+            && !self.left.contains(&entity.id)
+            && entity.item.is_some_and(|item| match item.owner {
+                None => true,
+                Some(owner) => me.is_some_and(|me| me.raw == owner),
+            })
+    }
+}
+
+fn flat_distance(a: Position, b: Position) -> f32 {
+    (a.x - b.x).hypot(a.z - b.z)
+}
+
+impl Behaviour for Loot {
+    fn name(&self) -> &str {
+        "loot"
+    }
+
+    fn lane(&self) -> Lane {
+        Lane::Body
+    }
+
+    fn priority(&self) -> i32 {
+        10
+    }
+
+    fn holds_lane(&self) -> bool {
+        self.target.is_some()
+    }
+
+    fn on_event(&mut self, _world: &World, event: &GameEvent) {
+        match event {
+            GameEvent::PickUpRefused { id, reason } => match reason {
+                // Still walking there, or someone's pick is under way.
+                PickUpRefusal::TooFar | PickUpRefusal::Busy => {}
+                _ => self.leave(*id),
+            },
+            GameEvent::PickedUp { id, .. } if self.target == Some(*id) => self.forget_target(),
+            // Told anew, as when its reservation ends: worth another try.
+            GameEvent::EntityItem { id, .. } => {
+                self.left.remove(id);
+            }
+            GameEvent::EntityGone { id } => {
+                self.left.remove(id);
+            }
+            GameEvent::EnteredWorld { .. } | GameEvent::LeftWorld | GameEvent::Disconnected => {
+                self.forget_target();
+                self.left.clear();
+            }
+            _ => {}
+        }
+    }
+
+    fn decide(&mut self, world: &World, now: Duration) -> Option<Action> {
+        let here = world.position()?;
+        let me = world.me();
+        if let Some(id) = self.target {
+            if !world.entity(id).is_some_and(|e| self.wanted(e, me)) {
+                self.forget_target();
+            } else if self
+                .since
+                .is_some_and(|since| now.saturating_sub(since) >= GIVE_UP)
+            {
+                self.leave(id);
+            }
+        }
+        if self.target.is_none() {
+            let nearest = world
+                .entities()
+                .filter(|e| self.wanted(e, me))
+                .min_by(|a, b| {
+                    flat_distance(here, a.position).total_cmp(&flat_distance(here, b.position))
+                })?;
+            self.target = Some(nearest.id);
+            self.since = Some(now);
+        }
+        let id = self.target?;
+        let at = world.entity(id)?.position;
+        if !self.walked {
+            self.walked = true;
+            return Some(Action::MoveTo(Position {
+                x: at.x,
+                y: here.y,
+                z: at.z,
+            }));
+        }
+        if self
+            .asked_at
+            .is_some_and(|asked| now.saturating_sub(asked) < RETRY)
+        {
+            return None;
+        }
+        self.asked_at = Some(now);
+        Some(Action::PickUp(id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::GroundItem;
+
+    fn world_at(x: f32, z: f32) -> World {
+        let mut world = World::new();
+        world.apply(&GameEvent::Connected);
+        world.apply(&GameEvent::EnteredWorld {
+            zone: "field".to_owned(),
+            frame: String::new(),
+            position: Position { x, y: 7.0, z },
+        });
+        world.apply(&GameEvent::SelfId(EntityId::object(42)));
+        world
+    }
+
+    fn drop_item(world: &mut World, raw: i64, x: f32, z: f32, owner: Option<i64>) -> EntityId {
+        let id = EntityId::ground_item(raw);
+        world.apply(&GameEvent::EntityAppeared {
+            id,
+            kind: EntityKind::GroundItem,
+            position: Position { x, y: 0.0, z },
+        });
+        world.apply(&GameEvent::EntityItem {
+            id,
+            item: GroundItem {
+                item_id: 1,
+                quantity: 1,
+                gold: false,
+                owner,
+            },
+        });
+        id
+    }
+
+    fn secs(s: f32) -> Duration {
+        Duration::from_secs_f32(s)
+    }
+
+    fn walk_to(x: f32, z: f32) -> Option<Action> {
+        Some(Action::MoveTo(Position { x, y: 7.0, z }))
+    }
+
+    #[test]
+    fn walks_to_the_nearest_item_it_may_pick_and_asks_until_it_has_it() {
+        let mut world = world_at(0.0, 0.0);
+        drop_item(&mut world, 1, 3.0, 0.0, Some(99));
+        let mine = drop_item(&mut world, 2, 20.0, 0.0, Some(42));
+        drop_item(&mut world, 3, 50.0, 0.0, None);
+        let mut loot = Loot::new();
+
+        assert_eq!(loot.decide(&world, secs(0.0)), walk_to(20.0, 0.0));
+        assert_eq!(loot.target(), Some(mine));
+        assert_eq!(loot.decide(&world, secs(0.1)), Some(Action::PickUp(mine)));
+        let refused = GameEvent::PickUpRefused {
+            id: mine,
+            reason: PickUpRefusal::TooFar,
+        };
+        loot.on_event(&world, &refused);
+        assert_eq!(loot.decide(&world, secs(0.5)), None);
+        assert_eq!(loot.decide(&world, secs(1.2)), Some(Action::PickUp(mine)));
+
+        let picked = GameEvent::PickedUp {
+            id: mine,
+            item_id: 1,
+            quantity: 1,
+            gold: false,
+        };
+        loot.on_event(&world, &picked);
+        world.apply(&GameEvent::EntityGone { id: mine });
+        assert_eq!(loot.decide(&world, secs(1.3)), walk_to(50.0, 0.0));
+    }
+
+    #[test]
+    fn leaves_an_item_refused_for_good_until_it_is_told_anew() {
+        let mut world = world_at(0.0, 0.0);
+        let item = drop_item(&mut world, 1, 5.0, 0.0, None);
+        let mut loot = Loot::new();
+        loot.decide(&world, secs(0.0));
+        loot.decide(&world, secs(0.1));
+        loot.on_event(
+            &world,
+            &GameEvent::PickUpRefused {
+                id: item,
+                reason: PickUpRefusal::CannotPick,
+            },
+        );
+        assert_eq!(loot.target(), None);
+        assert_eq!(loot.decide(&world, secs(5.0)), None);
+
+        let again = GameEvent::EntityItem {
+            id: item,
+            item: GroundItem {
+                item_id: 1,
+                quantity: 1,
+                gold: false,
+                owner: None,
+            },
+        };
+        world.apply(&again);
+        loot.on_event(&world, &again);
+        assert_eq!(loot.decide(&world, secs(6.0)), walk_to(5.0, 0.0));
+    }
+
+    #[test]
+    fn takes_another_s_item_once_its_reservation_ends() {
+        let mut world = world_at(0.0, 0.0);
+        let item = drop_item(&mut world, 1, 5.0, 0.0, Some(99));
+        let mut loot = Loot::new();
+        assert_eq!(loot.decide(&world, secs(0.0)), None);
+        let released = GameEvent::EntityItem {
+            id: item,
+            item: GroundItem {
+                item_id: 1,
+                quantity: 1,
+                gold: false,
+                owner: None,
+            },
+        };
+        world.apply(&released);
+        loot.on_event(&world, &released);
+        assert_eq!(loot.decide(&world, secs(1.0)), walk_to(5.0, 0.0));
+    }
+
+    #[test]
+    fn gives_up_on_an_item_it_cannot_get_and_takes_the_next() {
+        let mut world = world_at(0.0, 0.0);
+        let near = drop_item(&mut world, 1, 5.0, 0.0, None);
+        let far = drop_item(&mut world, 2, 9.0, 0.0, None);
+        let mut loot = Loot::new();
+        loot.decide(&world, secs(0.0));
+        assert_eq!(loot.target(), Some(near));
+        assert_eq!(loot.decide(&world, secs(19.0)), Some(Action::PickUp(near)));
+        assert_eq!(loot.decide(&world, secs(20.0)), walk_to(9.0, 0.0));
+        assert_eq!(loot.target(), Some(far));
+        // The one it left is not taken again.
+        world.apply(&GameEvent::EntityGone { id: far });
+        assert_eq!(loot.decide(&world, secs(21.0)), None);
+    }
+
+    #[test]
+    fn drops_its_target_when_the_item_goes_and_forgets_all_on_a_new_entry() {
+        let mut world = world_at(0.0, 0.0);
+        let item = drop_item(&mut world, 1, 5.0, 0.0, None);
+        let mut loot = Loot::new();
+        loot.decide(&world, secs(0.0));
+        world.apply(&GameEvent::EntityGone { id: item });
+        assert_eq!(loot.decide(&world, secs(0.1)), None);
+        assert_eq!(loot.target(), None);
+
+        assert_eq!(Loot::new().decide(&World::new(), secs(0.0)), None);
+        // Without its own id the character takes only what nobody owns.
+        let mut nameless = World::new();
+        nameless.apply(&GameEvent::Connected);
+        nameless.apply(&GameEvent::EnteredWorld {
+            zone: "field".to_owned(),
+            frame: String::new(),
+            position: Position {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        });
+        drop_item(&mut nameless, 1, 5.0, 0.0, Some(42));
+        assert_eq!(Loot::new().decide(&nameless, secs(0.0)), None);
+    }
+}

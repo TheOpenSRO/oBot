@@ -100,7 +100,8 @@ impl<L: GameLink> Bot<L> {
     /// Reads every event the link has, applies each to the world and shows
     /// it to every behaviour. Then, if the bot is running and its character
     /// is in the world, asks the behaviours of each lane in priority order
-    /// and sends the first action proposed in each lane.
+    /// and sends the first action proposed in each lane. A behaviour that
+    /// proposes nothing but holds its lane ends the asking for that lane.
     ///
     /// `now` is the time since the caller started the bot. The engine reads
     /// no clock of its own.
@@ -120,11 +121,16 @@ impl<L: GameLink> Bot<L> {
         }
 
         for lane in Lane::ALL {
-            let chosen = self
-                .behaviours
-                .iter_mut()
-                .filter(|b| b.lane() == lane)
-                .find_map(|b| b.decide(&self.world, now).map(|a| (b.name().to_owned(), a)));
+            let mut chosen = None;
+            for behaviour in self.behaviours.iter_mut().filter(|b| b.lane() == lane) {
+                if let Some(action) = behaviour.decide(&self.world, now) {
+                    chosen = Some((behaviour.name().to_owned(), action));
+                    break;
+                }
+                if behaviour.holds_lane() {
+                    break;
+                }
+            }
             if let Some((name, action)) = chosen {
                 self.link.act(action)?;
                 report.sent.push((name, action));
@@ -223,6 +229,62 @@ mod tests {
         bot.link_mut().push_event(GameEvent::Connected);
         bot.link_mut().push_event(entered());
         bot
+    }
+
+    /// Proposes nothing and holds its lane, or not.
+    struct Holder(bool);
+
+    impl Behaviour for Holder {
+        fn name(&self) -> &str {
+            "holder"
+        }
+        fn lane(&self) -> Lane {
+            Lane::Body
+        }
+        fn priority(&self) -> i32 {
+            9
+        }
+        fn holds_lane(&self) -> bool {
+            self.0
+        }
+        fn decide(&mut self, _world: &World, _now: Duration) -> Option<Action> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_behaviour_that_holds_its_lane_keeps_the_ones_after_it_from_acting() {
+        for (holds, sent) in [(true, 0), (false, 1)] {
+            let mut link = LoopbackLink::new();
+            link.push_event(GameEvent::Connected);
+            link.push_event(GameEvent::EnteredWorld {
+                zone: "field".to_owned(),
+                frame: String::new(),
+                position: Position {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            });
+            let mut bot = Bot::new(link);
+            bot.add_behaviour(Box::new(Always::new(
+                "attack",
+                Lane::Body,
+                0,
+                Some(Action::Attack(EntityId::object(7))),
+            )));
+            bot.add_behaviour(Box::new(Holder(holds)));
+            // Another lane is not held.
+            bot.add_behaviour(Box::new(Always::new(
+                "potion",
+                Lane::Instant,
+                0,
+                Some(Action::UseItem { slot: 13 }),
+            )));
+            bot.start();
+            let report = bot.step(Duration::ZERO).unwrap();
+            assert_eq!(report.sent.len(), sent + 1, "holds: {holds}");
+        }
     }
 
     #[test]

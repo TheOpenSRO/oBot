@@ -118,6 +118,10 @@ impl Behaviour for Hunt {
         0
     }
 
+    fn holds_lane(&self) -> bool {
+        self.target.is_some()
+    }
+
     fn on_event(&mut self, _world: &World, event: &GameEvent) {
         match event {
             GameEvent::AttackLanded { target, .. } if Some(*target) == self.target => {

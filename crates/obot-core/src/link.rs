@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 
-use crate::world::{EntityId, EntityKind, Gauge, Position};
+use crate::world::{EntityId, EntityKind, Gauge, GroundItem, Position};
 
 /// How a link reaches the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +103,32 @@ pub enum GameEvent {
         /// Why, in the game's own words.
         reason: String,
     },
+    /// What an item on the ground is. Sent again when it changes, as when
+    /// its reservation ends.
+    EntityItem {
+        /// Its id.
+        id: EntityId,
+        /// What it is.
+        item: GroundItem,
+    },
+    /// The character picked an item up.
+    PickedUp {
+        /// The item on the ground.
+        id: EntityId,
+        /// Its id in the game's item table.
+        item_id: i64,
+        /// How many, or how much gold.
+        quantity: u32,
+        /// Whether it was gold.
+        gold: bool,
+    },
+    /// The game refused a pick-up.
+    PickUpRefused {
+        /// The item on the ground.
+        id: EntityId,
+        /// Why.
+        reason: PickUpRefusal,
+    },
     /// A body in view has this much health.
     EntityHealth {
         /// Its id.
@@ -143,6 +169,23 @@ pub enum GameEvent {
         /// Its id.
         id: EntityId,
     },
+}
+
+/// Why the game refused a pick-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickUpRefusal {
+    /// The character stands too far from the item.
+    TooFar,
+    /// The item is no longer there.
+    NotThere,
+    /// It is reserved for someone else.
+    NotOwner,
+    /// Another pick-up of it is under way.
+    Busy,
+    /// It cannot be picked up.
+    CannotPick,
+    /// A reason the link has no name for, as the game's code.
+    Other(i64),
 }
 
 /// Something the bot asks the game to do for its character.

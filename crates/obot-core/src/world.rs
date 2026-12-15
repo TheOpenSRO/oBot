@@ -18,6 +18,8 @@ pub enum IdSpace {
     Object,
     /// The monsters' own space.
     Monster,
+    /// The space of the items on the ground.
+    GroundItem,
 }
 
 /// The id of a body: a number, and the space it is from.
@@ -42,6 +44,14 @@ impl EntityId {
     pub const fn monster(raw: i64) -> Self {
         EntityId {
             space: IdSpace::Monster,
+            raw,
+        }
+    }
+
+    /// The id of an item on the ground.
+    pub const fn ground_item(raw: i64) -> Self {
+        EntityId {
+            space: IdSpace::GroundItem,
             raw,
         }
     }
@@ -93,6 +103,8 @@ pub struct Entity {
     /// Where it was last reported to be walking to, if it is walking. See
     /// [`World::destination`] for what this does and does not say.
     pub destination: Option<Position>,
+    /// What it is, for an item on the ground.
+    pub item: Option<GroundItem>,
     /// Its health, when the game has told it.
     pub health: Option<Gauge>,
     /// Its speed on the leg it was last reported walking, in world units a
@@ -101,6 +113,20 @@ pub struct Entity {
     /// False once it has been reported dead. It stays in the world until
     /// the game removes it.
     pub alive: bool,
+}
+
+/// What an item on the ground is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroundItem {
+    /// Its id in the game's item table.
+    pub item_id: i64,
+    /// How many, or how much gold.
+    pub quantity: u32,
+    /// Whether it is gold.
+    pub gold: bool,
+    /// The number of the character it is reserved for; `None` when anyone
+    /// may pick it up.
+    pub owner: Option<i64>,
 }
 
 /// A current value and its maximum: health, mana.
@@ -258,6 +284,7 @@ impl World {
                         name: None,
                         position: *position,
                         destination: None,
+                        item: None,
                         health: None,
                         speed: None,
                         alive: true,
@@ -282,7 +309,15 @@ impl World {
                 }
             }
             // What an attack did to a body comes in events of its own.
-            GameEvent::AttackLanded { .. } | GameEvent::AttackRefused { .. } => {}
+            GameEvent::AttackLanded { .. }
+            | GameEvent::AttackRefused { .. }
+            | GameEvent::PickedUp { .. }
+            | GameEvent::PickUpRefused { .. } => {}
+            GameEvent::EntityItem { id, item } => {
+                if let Some(entity) = self.entities.get_mut(id) {
+                    entity.item = Some(*item);
+                }
+            }
             GameEvent::EntityHealth { id, health } => {
                 if let Some(entity) = self.entities.get_mut(id) {
                     entity.health = Some(*health);

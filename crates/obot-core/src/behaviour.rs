@@ -47,8 +47,18 @@ pub trait Behaviour {
     /// own.
     fn on_event(&mut self, _world: &World, _event: &GameEvent) {}
 
+    /// Whether the behaviour has work under way that needs its lane even
+    /// in a step where it proposes nothing: it is waiting for an answer, or
+    /// for a walk it asked for. The engine asks it right after
+    /// [`Behaviour::decide`], and while it says yes the behaviours after it
+    /// in the lane are not asked, so they cannot send the character
+    /// somewhere else in the meantime.
+    fn holds_lane(&self) -> bool {
+        false
+    }
+
     /// Called once per step while the bot is running, until a behaviour
-    /// earlier in the lane's order proposes an action. `now` is the time
+    /// earlier in the lane's order proposes an action or holds the lane. `now` is the time
     /// since the engine started, as the caller measures it.
     fn decide(&mut self, world: &World, now: Duration) -> Option<Action>;
 }

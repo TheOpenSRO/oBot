@@ -21,7 +21,8 @@
 //! view come and go. It asks the server for the monsters around the
 //! character and follows them: where they are, where they walk and how
 //! fast, their health, their death ([`monster`]). It attacks a monster and
-//! reports every blow and every refusal ([`attack`]). Pets, items on the ground
+//! reports every blow and every refusal ([`attack`]). It sees the items on
+//! the ground and picks them up ([`ground`]). Pets, items on the ground
 //! and every other kind of body are not seen yet. It counts every message it does not understand
 //! ([`ClientlessLink::unhandled`]) so the next ones to add are visible.
 //!
@@ -36,6 +37,7 @@
 pub mod attack;
 pub mod codec;
 pub mod frame;
+pub mod ground;
 pub mod messages;
 pub mod monster;
 pub mod movement;

@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use obot_core::{
-    Action, Behaviour, Bot, EntityId, EntityKind, GameEvent, GameLink, Hunt, IdSpace, Lane,
+    Action, Behaviour, Bot, EntityId, EntityKind, GameEvent, GameLink, Hunt, IdSpace, Lane, Loot,
     Position, World,
 };
 use obot_data::{Media, ObjectTable};
@@ -83,7 +83,7 @@ fn usage() -> String {
          help      print this text\n\n\
          obot login --user NAME [--addr HOST:PORT] [--character NAME]\n           \
          [--register] [--stay SECONDS] [--timeout SECONDS] [--walk DX,DZ]\n           \
-         [--media PATH] [--hunt NAME]\n\n  \
+         [--media PATH] [--hunt NAME] [--loot]\n\n  \
          --addr       the server (default 127.0.0.1:15779)\n  \
          --user       the account\n  \
          --character  enter the world as this character; without it, the\n               \
@@ -97,14 +97,15 @@ fn usage() -> String {
          and NPCs in view are reported as they come and go. Monsters are\n               \
          reported without it\n  \
          --hunt       fight monsters of this name, nearest first, for the stay;\n               \
-         'any' fights whatever is nearest. With --walk, the fight starts on the way\n\n  \
+         'any' fights whatever is nearest. With --walk, the fight starts on the way\n  \
+         --loot       pick up what lies on the ground and the character may take\n\n  \
          The password is read from the {PASSWORD_VAR} environment variable, or,\n  \
          when that is not set, from the first line of standard input. It is\n  \
          never taken from the command line.\n\n\
          obot data --media PATH\n\n  \
          --media      the Media.pk2 of your own game files. oBot ships no game\n               \
          data: it reads yours, and prints how many object rows it found.\n\n\
-         In the world the character can walk, stop and fight monsters: this build performs no\nother action yet.",
+         In the world the character can walk, stop, fight monsters and pick items up: this build performs no\nother action yet.",
         version_line()
     )
 }
@@ -182,6 +183,25 @@ impl Behaviour for Narrator {
                     health.max
                 );
             }
+            GameEvent::PickedUp {
+                id,
+                item_id,
+                quantity,
+                gold,
+            } => {
+                let what = if *gold {
+                    format!("{quantity} gold")
+                } else {
+                    format!("{quantity} of item {item_id}")
+                };
+                println!("picked up {}: {what}", id_words(*id));
+            }
+            GameEvent::PickUpRefused { id, reason } => {
+                println!(
+                    "the server refused picking up {}: {reason:?}",
+                    id_words(*id)
+                );
+            }
             GameEvent::EntityDied { id } => println!("{} died", id_words(*id)),
             GameEvent::EnteredWorld { zone, position, .. } => println!(
                 "the server put the character in zone '{zone}' at {:.1}, {:.1}, {:.1}",
@@ -202,6 +222,7 @@ fn action_words(action: &Action) -> String {
     match action {
         Action::MoveTo(to) => format!("walk to {:.1}, {:.1}", to.x, to.z),
         Action::Attack(target) => format!("attack {}", id_words(*target)),
+        Action::PickUp(item) => format!("pick up {}", id_words(*item)),
         other => format!("{other:?}"),
     }
 }
@@ -210,6 +231,7 @@ fn action_words(action: &Action) -> String {
 fn id_words(id: EntityId) -> String {
     match id.space {
         IdSpace::Monster => format!("monster {}", id.raw),
+        IdSpace::GroundItem => format!("ground item {}", id.raw),
         _ => format!("object {}", id.raw),
     }
 }
@@ -262,6 +284,8 @@ struct LoginArgs {
     media: Option<String>,
     /// The name of the monsters to fight, or `any`.
     hunt: Option<String>,
+    /// Whether to pick up what lies on the ground.
+    loot: bool,
 }
 
 /// Where `login --walk` is in its walk.
@@ -298,6 +322,7 @@ impl LoginArgs {
         let mut walk = None;
         let mut media = None;
         let mut hunt = None;
+        let mut loot = false;
 
         let mut it = args.iter();
         while let Some(flag) = it.next() {
@@ -316,6 +341,7 @@ impl LoginArgs {
                 "--walk" => walk = Some(offset(flag, &value()?)?),
                 "--media" => media = Some(value()?),
                 "--hunt" => hunt = Some(value()?),
+                "--loot" => loot = true,
                 "--password" => {
                     return Err(format!(
                         "the password is not taken from the command line; set {PASSWORD_VAR} or type it on standard input"
@@ -341,6 +367,7 @@ impl LoginArgs {
             walk,
             media,
             hunt,
+            loot,
         })
     }
 }
@@ -429,14 +456,21 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
     );
 
     let mut bot = Bot::new(link);
+    // Whether the bot acts by itself.
+    let acting = args.hunt.is_some() || args.loot;
     if let Some(name) = &args.hunt {
         bot.add_behaviour(Box::new(if name.eq_ignore_ascii_case("any") {
             Hunt::any()
         } else {
             Hunt::named(name)
         }));
+    }
+    if args.loot {
+        bot.add_behaviour(Box::new(Loot::new()));
+    }
+    if acting {
         bot.add_behaviour(Box::new(Narrator::default()));
-        // With a walk, the fight starts once the server has taken it.
+        // With a walk, the bot starts once the server has taken it.
         if args.walk.is_none() {
             bot.start();
         }
@@ -466,11 +500,21 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
                 let hp = e
                     .health
                     .map_or(String::new(), |h| format!(", HP {}/{}", h.current, h.max));
+                let item = e.item.map_or(String::new(), |i| {
+                    let owner = i
+                        .owner
+                        .map_or(String::new(), |o| format!(", reserved for {o}"));
+                    if i.gold {
+                        format!(", {} gold{owner}", i.quantity)
+                    } else {
+                        format!(", {} of item {}{owner}", i.quantity, i.item_id)
+                    }
+                });
                 let going = e.destination.map_or(String::new(), |to| {
                     format!(", walking to {:.1}, {:.1}, {:.1}", to.x, to.y, to.z)
                 });
                 println!(
-                    "in view: {}{name} ({}) at {:.1}, {:.1}, {:.1}{hp}{going}",
+                    "in view: {}{name} ({}) at {:.1}, {:.1}, {:.1}{hp}{item}{going}",
                     kind_word(e.kind),
                     id_words(*id),
                     e.position.x,
@@ -527,15 +571,15 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
                             from.x, from.y, from.z, to.x, to.y, to.z
                         );
                         *step = WalkStep::Walking;
-                        if args.hunt.is_some() {
+                        if acting {
                             bot.start();
                         }
                     } else if elapsed >= args.stay {
                         return Err("the server did not take the walk (it answers a refused walk with nothing)".to_owned());
                     }
                 }
-                // A fight takes the walk over: the stay just ends.
-                WalkStep::Walking if args.hunt.is_some() => {
+                // The bot takes the walk over: the stay just ends.
+                WalkStep::Walking if acting => {
                     if elapsed >= args.stay {
                         break;
                     }
@@ -654,6 +698,7 @@ mod tests {
                 walk: None,
                 media: None,
                 hunt: None,
+                loot: false,
             }
         );
     }

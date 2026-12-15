@@ -8,14 +8,15 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use obot_core::{
-    Action, EntityId, EntityKind, GameEvent, GameLink, Gauge, IdSpace, LinkError, LinkKind,
-    Position,
+    Action, EntityId, EntityKind, GameEvent, GameLink, Gauge, GroundItem, IdSpace, LinkError,
+    LinkKind, PickUpRefusal, Position,
 };
 use obot_wire::{Frame, FrameReader, WireError};
 
 use crate::attack;
 use crate::codec::CodecError;
 use crate::frame::{wire_angle_toward, Frame as WorldFrame};
+use crate::ground;
 use crate::messages::{self, op, LobbyCharacter, LobbyRequest, LobbyResult, OkReason};
 use crate::monster;
 use crate::movement::{self, MoveEcho, MoveStop, Movement, Source};
@@ -256,6 +257,8 @@ impl Session {
         // The monsters around the character come only when asked for. One
         // request is enough: the server then keeps the view itself.
         self.send(monster::op::LIST_REQUEST, monster::list_request())?;
+        // And so does what lies on the ground.
+        self.send(ground::op::LIST_REQUEST, Vec::new())?;
 
         self.stream.set_read_timeout(None)?;
         self.stream.set_nonblocking(true)?;
@@ -299,6 +302,7 @@ impl Session {
             character: character.to_owned(),
             max_hp: non_negative(entered.max_hp),
             attack_target: None,
+            ground: BTreeMap::new(),
             monsters: BTreeMap::new(),
             list_pages: Vec::new(),
             group: None,
@@ -326,6 +330,8 @@ pub struct ClientlessLink {
     unhandled: BTreeMap<u16, u64>,
     /// The frame the server named at the entry, when it named one.
     world_frame: Option<WorldFrame>,
+    /// The items on the ground the link has reported.
+    ground: BTreeMap<i64, GroundItem>,
     /// The character's name, which an attack request carries.
     character: String,
     /// The character's full health at the entry. A blow's result carries
@@ -437,6 +443,73 @@ impl ClientlessLink {
                     Err(_) => self.count_unhandled(frame.opcode),
                 }
             }
+            ground::op::LIST_RESULT => {
+                let items =
+                    ground::decode_list(&frame.data).map_err(decode_failed(frame.opcode))?;
+                // The list is the whole zone: what it leaves out is gone.
+                let listed: BTreeSet<i64> = items.iter().map(|i| i.id).collect();
+                let gone: Vec<i64> = self
+                    .ground
+                    .keys()
+                    .filter(|id| !listed.contains(id))
+                    .copied()
+                    .collect();
+                for id in gone {
+                    self.on_ground_item_gone(id);
+                }
+                for item in &items {
+                    self.on_ground_item(item);
+                }
+            }
+            ground::op::SPAWNED => {
+                let item =
+                    ground::decode_spawned(&frame.data).map_err(decode_failed(frame.opcode))?;
+                self.on_ground_item(&item);
+            }
+            ground::op::REMOVED => {
+                let removed =
+                    ground::decode_removed(&frame.data).map_err(decode_failed(frame.opcode))?;
+                self.on_ground_item_gone(removed.id);
+            }
+            ground::op::OWNER_RELEASED => {
+                let raw = ground::decode_owner_released(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                if let Some(item) = self.ground.get_mut(&raw) {
+                    item.owner = None;
+                    let item = *item;
+                    self.events.push_back(GameEvent::EntityItem {
+                        id: EntityId::ground_item(raw),
+                        item,
+                    });
+                }
+            }
+            ground::op::PICK_UP_RESULT => {
+                let r = ground::decode_pick_up_result(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                let id = EntityId::ground_item(r.id);
+                if r.code == 0 {
+                    self.events.push_back(GameEvent::PickedUp {
+                        id,
+                        item_id: r.item_id,
+                        quantity: health_value(r.quantity),
+                        gold: r.gold,
+                    });
+                    // Picked up is gone, whether or not the removal that
+                    // the server also sends has come.
+                    self.on_ground_item_gone(r.id);
+                } else {
+                    let reason = match r.code {
+                        ground::code::TOO_FAR => PickUpRefusal::TooFar,
+                        ground::code::NOT_THERE => PickUpRefusal::NotThere,
+                        ground::code::NOT_OWNER => PickUpRefusal::NotOwner,
+                        ground::code::BUSY => PickUpRefusal::Busy,
+                        ground::code::CANNOT_PICK => PickUpRefusal::CannotPick,
+                        other => PickUpRefusal::Other(other),
+                    };
+                    self.events
+                        .push_back(GameEvent::PickUpRefused { id, reason });
+                }
+            }
             attack::op::RESULT => {
                 let result =
                     attack::decode_result(&frame.data).map_err(decode_failed(frame.opcode))?;
@@ -545,6 +618,7 @@ impl ClientlessLink {
     fn on_relocated(&mut self, moved: messages::Relocated) -> Result<(), LinkError> {
         self.world_frame = WorldFrame::parse(&moved.frame_region);
         self.monsters.clear();
+        self.ground.clear();
         self.list_pages.clear();
         self.group = None;
         self.attack_target = None;
@@ -571,7 +645,39 @@ impl ClientlessLink {
             });
         }
         self.send(op::READY_TO_PLAY, Vec::new())?;
-        self.send(monster::op::LIST_REQUEST, monster::list_request())
+        self.send(monster::op::LIST_REQUEST, monster::list_request())?;
+        self.send(ground::op::LIST_REQUEST, Vec::new())
+    }
+
+    /// An item on the ground, new or told again.
+    fn on_ground_item(&mut self, s: &ground::Snapshot) {
+        let id = EntityId::ground_item(s.id);
+        let item = GroundItem {
+            item_id: s.item_id,
+            quantity: health_value(s.quantity),
+            gold: s.gold,
+            owner: s.owner,
+        };
+        if self.ground.insert(s.id, item).is_none() {
+            self.events.push_back(GameEvent::EntityAppeared {
+                id,
+                kind: EntityKind::GroundItem,
+                position: Position {
+                    x: s.x,
+                    y: s.y,
+                    z: s.z,
+                },
+            });
+        }
+        self.events.push_back(GameEvent::EntityItem { id, item });
+    }
+
+    fn on_ground_item_gone(&mut self, raw: i64) {
+        if self.ground.remove(&raw).is_some() {
+            self.events.push_back(GameEvent::EntityGone {
+                id: EntityId::ground_item(raw),
+            });
+        }
     }
 
     /// A blow's outcome, or a refusal. A result that names no monster is
@@ -1042,6 +1148,11 @@ impl GameLink for ClientlessLink {
                 self.attack_target = Some(target.raw);
                 self.send(attack::op::ATTACK, payload)
             }
+            Action::PickUp(item) if item.space == IdSpace::GroundItem => {
+                let payload = ground::pick_up_request(&self.character, item.raw)
+                    .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.send(ground::op::PICK_UP, payload)
+            }
             // Each further action is added with the message that performs it.
             _ => Err(LinkError::Unsupported),
         }
@@ -1072,7 +1183,7 @@ mod tests {
     /// A server that reads one frame and answers it with the frames the
     /// script gives for that opcode, in the script's order. After an answer
     /// that lets the client into the world it also reads the client's
-    /// ready-to-play and its request for the monster list.
+    /// ready-to-play and its requests for the monsters and the ground items.
     struct FakeServer {
         addr: std::net::SocketAddr,
         handle: thread::JoinHandle<Vec<Frame>>,
@@ -1119,6 +1230,8 @@ mod tests {
                     assert!(ready.data.is_empty());
                     let list = next(&mut stream, monster::op::LIST_REQUEST);
                     assert_eq!(list.data, [0x07]);
+                    let ground = next(&mut stream, ground::op::LIST_REQUEST);
+                    assert!(ground.data.is_empty());
                 }
             }
             received
@@ -1996,6 +2109,127 @@ mod tests {
         );
         assert_eq!(link.unhandled().get(&monster::op::MOVED), Some(&1));
         server.handle.join().unwrap();
+    }
+
+    #[test]
+    fn sees_ground_items_and_picks_one_up() {
+        use crate::ground::tests::{item, list_bytes, removed_bytes, result_bytes, spawned_bytes};
+        let mut coin = item(5, 1, 30, (1.0, 0.0, 2.0), Some(42));
+        coin.gold = true;
+        let mut sword = item(6, 777, 1, (3.0, 0.0, 4.0), Some(99));
+        sword.dropper = Some(31);
+        let refused = ground::PickUpResult {
+            code: ground::code::TOO_FAR,
+            id: 6,
+            item_id: 0,
+            quantity: 0,
+            gold: false,
+        };
+        let picked = ground::PickUpResult {
+            code: 0,
+            id: 6,
+            item_id: 777,
+            quantity: 1,
+            gold: false,
+        };
+        let server = serve(vec![
+            (
+                op::START,
+                vec![
+                    Frame::new(op::START_RESULT, vec![1]),
+                    Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+                    Frame::new(ground::op::LIST_RESULT, list_bytes(&[coin])),
+                    Frame::new(ground::op::SPAWNED, spawned_bytes(&sword)),
+                    Frame::new(ground::op::OWNER_RELEASED, 6i64.to_le_bytes().to_vec()),
+                    Frame::new(ground::op::REMOVED, removed_bytes(5, 1, 0)),
+                ],
+            ),
+            (
+                ground::op::PICK_UP,
+                vec![
+                    Frame::new(ground::op::PICK_UP_RESULT, result_bytes(&refused)),
+                    Frame::new(ground::op::PICK_UP_RESULT, result_bytes(&picked)),
+                    Frame::new(ground::op::REMOVED, removed_bytes(6, 0, 42)),
+                ],
+            ),
+        ]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        let (coin, sword) = (EntityId::ground_item(5), EntityId::ground_item(6));
+
+        // Only an item on the ground can be picked up.
+        assert_eq!(
+            link.act(Action::PickUp(EntityId::monster(6))),
+            Err(LinkError::Unsupported)
+        );
+
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        let mut before = Vec::new();
+        while before.last() != Some(&GameEvent::EntityGone { id: coin }) {
+            assert!(std::time::Instant::now() < deadline, "the items never came");
+            match link.poll().unwrap() {
+                Some(event) => before.push(event),
+                None => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        let on_ground = |id, x, z| GameEvent::EntityAppeared {
+            id,
+            kind: EntityKind::GroundItem,
+            position: Position { x, y: 0.0, z },
+        };
+        let sword_is = |owner| GameEvent::EntityItem {
+            id: sword,
+            item: GroundItem {
+                item_id: 777,
+                quantity: 1,
+                gold: false,
+                owner,
+            },
+        };
+        assert_eq!(
+            before[3..],
+            [
+                on_ground(coin, 1.0, 2.0),
+                GameEvent::EntityItem {
+                    id: coin,
+                    item: GroundItem {
+                        item_id: 1,
+                        quantity: 30,
+                        gold: true,
+                        owner: Some(42),
+                    },
+                },
+                on_ground(sword, 3.0, 4.0),
+                sword_is(Some(99)),
+                sword_is(None),
+                GameEvent::EntityGone { id: coin },
+            ]
+        );
+
+        link.act(Action::PickUp(sword)).unwrap();
+        assert_eq!(
+            drain(&mut link),
+            [
+                GameEvent::PickUpRefused {
+                    id: sword,
+                    reason: PickUpRefusal::TooFar,
+                },
+                GameEvent::PickedUp {
+                    id: sword,
+                    item_id: 777,
+                    quantity: 1,
+                    gold: false,
+                },
+                GameEvent::EntityGone { id: sword },
+                GameEvent::Disconnected,
+            ]
+        );
+        assert!(link.unhandled().is_empty());
+        let received = server.handle.join().unwrap();
+        assert_eq!(
+            received.last().unwrap().data,
+            ground::pick_up_request("Bo", 6).unwrap()
+        );
     }
 
     #[test]
