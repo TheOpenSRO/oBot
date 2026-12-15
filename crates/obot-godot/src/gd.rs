@@ -31,6 +31,26 @@ impl OBotEmbedded {
         GString::from(concat!("oBot ", env!("CARGO_PKG_VERSION")))
     }
 
+    /// A profile to start from, for the game's editor: it hunts, picks up
+    /// and drinks potions, and holds the other sections as comments.
+    #[func]
+    fn example_profile(&self) -> GString {
+        GString::from(crate::host::example_profile())
+    }
+
+    /// What is wrong with a profile's text, in one line; empty when
+    /// `start` would take it with the same `media` and `data`. It reads
+    /// no file and starts nothing.
+    #[func]
+    fn check_profile(&self, profile: GString, media: GString, data: GString) -> GString {
+        let path = |text: &GString| Some(text.to_string()).filter(|p| !p.is_empty());
+        let (media, data) = (path(&media), path(&data));
+        match crate::host::check_profile(&profile.to_string(), media.as_deref(), data.as_deref()) {
+            Ok(()) => GString::new(),
+            Err(why) => GString::from(one_line(&why).as_str()),
+        }
+    }
+
     /// Makes the bot, stopped. `profile` is the profile's text, `arrival`
     /// the payload of the bridge's ARRIVAL message, `media` and `data` the
     /// paths of the client's `Media.pk2` and `Data.pk2` (empty for none).

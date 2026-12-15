@@ -1,0 +1,45 @@
+# The profile of the game's built-in bot: what it does while it is on.
+# A section that is left out, or whose lines all start with #, is off.
+# Take the # from the start of a line to turn that line on.
+# Every key is explained in oBot's docs/PROFILE.md.
+
+[hunt]
+# One monster's name, or "any".
+monsters = "any"
+# Fight only inside this circle (the map's x and z), and walk back to its
+# centre when it is empty.
+#area = { x = 0.0, z = 0.0, radius = 250.0 }
+# Skills to use on the monster, the preferred first, by their id in the
+# game's skill table. Without any, the plain attack.
+#skills = [{ id = 3 }, { id = 41, reuse_seconds = 4.0 }]
+
+[loot]
+# true: pick up gold and leave every item.
+gold_only = false
+# Item ids to leave lying.
+#skip = [4]
+
+[potions]
+# Drink a potion under this percentage.
+health_below = 60
+mana_below = 30
+
+# Skills whose buff is kept on the character.
+#[buffs]
+#skills = [113]
+
+# A dead character asks to be revived at its return point.
+#[revive]
+#at_present_point = false
+
+# Whose invitations to a party are accepted: "nobody", "friends" or
+# "everybody".
+#[party]
+#accept = "friends"
+#friends = ["Name"]
+
+# Pets: the ids of the items whose pets to call out, and what they do.
+#[pets]
+#call = [9001]
+#attack = true
+#fetch = true

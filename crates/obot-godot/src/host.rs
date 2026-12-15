@@ -112,14 +112,7 @@ impl Embedded {
     ) -> Result<Embedded, String> {
         let arrival = Arrival::decode(arrival)
             .map_err(|e| format!("the client's word of the character could not be read: {e}"))?;
-        let mut profile = Profile::parse_embedded(profile, &arrival.name)?;
-        let game = &mut profile.game;
-        if game.media.is_none() {
-            game.media = media.map(str::to_owned);
-        }
-        if game.data.is_none() {
-            game.data = data.map(str::to_owned);
-        }
+        let profile = Profile::parse_embedded(profile, &arrival.name, media, data)?;
         let lines = Lines::default();
         let wires = Arc::new(Mutex::new(Wires::default()));
         let link = ClientlessLink::embedded(&arrival, Box::new(MemoryPipe(Arc::clone(&wires))))
@@ -246,6 +239,19 @@ impl Embedded {
     }
 }
 
+/// A profile to start from ([`Profile::EMBEDDED_EXAMPLE`]).
+pub fn example_profile() -> &'static str {
+    Profile::EMBEDDED_EXAMPLE
+}
+
+/// Whether [`Embedded::start`] would take this profile's text, with the
+/// client's own game files as `start` is given them. It reads no file:
+/// game files that cannot be read are found at a start.
+pub fn check_profile(profile: &str, media: Option<&str>, data: Option<&str>) -> Result<(), String> {
+    // The character's name is the client's to say and is not checked.
+    Profile::parse_embedded(profile, "-", media, data).map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,6 +366,19 @@ mod tests {
             .take_lines()
             .iter()
             .any(|l| l == "reading your game files"));
+    }
+
+    #[test]
+    fn checks_a_profile_without_starting_anything() {
+        let media = Some("Media.pk2");
+        assert_eq!(check_profile(example_profile(), media, None), Ok(()));
+        assert_eq!(check_profile("", None, None), Ok(()));
+        // The example drinks potions, which a game without its files cannot.
+        let bare = check_profile(example_profile(), None, None).unwrap_err();
+        assert!(bare.contains("game.media"), "{bare}");
+        let wrong = check_profile("[hunt]\nmonsters = 3\n", media, None).unwrap_err();
+        assert!(wrong.starts_with("the profile: "), "{wrong}");
+        assert!(check_profile("[server]\ncharacter = \"Bo\"\n", media, None).is_err());
     }
 
     #[test]

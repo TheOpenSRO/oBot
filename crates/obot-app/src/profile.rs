@@ -351,6 +351,12 @@ fn nobody() -> String {
 }
 
 impl Profile {
+    /// A profile for the bot inside a client, to start from: it hunts,
+    /// picks up and drinks potions, and holds the other sections as
+    /// comments. A line that starts with `#` and no space is a setting
+    /// turned off, and the text is a good profile with any of them on.
+    pub const EMBEDDED_EXAMPLE: &'static str = include_str!("embedded_example.toml");
+
     /// Reads a profile from a TOML text and checks it.
     pub fn parse(text: &str) -> Result<Profile, String> {
         // The error's own message, without the lines of the file it would
@@ -364,8 +370,16 @@ impl Profile {
     /// Reads the profile of the bot inside a client. The client is logged
     /// in and says which character it plays, so such a profile has no
     /// `[server]` and no `[bridge]`; one that has is refused, since it was
-    /// written for a program.
-    pub fn parse_embedded(text: &str, character: &str) -> Result<Profile, String> {
+    /// written for a program. `media` and `data` are the client's own
+    /// `Media.pk2` and `Data.pk2`: they stand for `game.media` and
+    /// `game.data` where the profile names none, and the profile is
+    /// checked with them.
+    pub fn parse_embedded(
+        text: &str,
+        character: &str,
+        media: Option<&str>,
+        data: Option<&str>,
+    ) -> Result<Profile, String> {
         let mut table: toml::Table =
             toml::from_str(text).map_err(|e| format!("the profile: {}", e.message()))?;
         for section in ["server", "bridge"] {
@@ -378,9 +392,16 @@ impl Profile {
         let mut server = toml::Table::new();
         server.insert("character".to_owned(), character.into());
         table.insert("server".to_owned(), server.into());
-        let profile: Profile = table
+        let mut profile: Profile = table
             .try_into()
             .map_err(|e: toml::de::Error| format!("the profile: {}", e.message()))?;
+        let game = &mut profile.game;
+        if game.media.is_none() {
+            game.media = media.map(str::to_owned);
+        }
+        if game.data.is_none() {
+            game.data = data.map(str::to_owned);
+        }
         profile.check(false)?;
         Ok(profile)
     }
@@ -591,6 +612,31 @@ mod tests {
         [potions]
         health_below = 70
     "#;
+
+    #[test]
+    fn the_example_for_the_game_is_a_good_profile() {
+        let profile =
+            Profile::parse_embedded(Profile::EMBEDDED_EXAMPLE, "Bo", Some("Media.pk2"), None)
+                .unwrap();
+        assert!(profile.hunt.is_some() && profile.loot.is_some());
+        assert_eq!(profile.potions.unwrap().health_below, Some(60));
+        assert!(profile.party.is_none() && profile.pets.is_none());
+
+        // With every setting that is turned off turned on.
+        let all: String = Profile::EMBEDDED_EXAMPLE
+            .lines()
+            .map(|line| match line.strip_prefix('#') {
+                Some(rest) if !rest.starts_with(' ') && !rest.is_empty() => rest,
+                _ => line,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let profile = Profile::parse_embedded(&all, "Bo", Some("Media.pk2"), None).unwrap();
+        assert_eq!(profile.hunt.unwrap().skills.len(), 2);
+        assert_eq!(profile.buffs.skills, vec![113]);
+        assert!(profile.revive.is_some() && profile.pets.is_some());
+        assert_eq!(profile.party.unwrap().friends, vec!["Name".to_owned()]);
+    }
 
     #[test]
     fn reads_a_whole_profile() {
