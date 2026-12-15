@@ -101,6 +101,28 @@ pub fn member_words(member: &pb::PartyMember) -> String {
     words
 }
 
+/// A pet in words.
+pub fn pet_words(pet: &pb::Pet) -> String {
+    let kind = match pb::PetKind::try_from(pet.kind) {
+        Ok(pb::PetKind::Ride) => "ride",
+        Ok(pb::PetKind::Transport) => "transport",
+        Ok(pb::PetKind::Fighter) => "fighting pet",
+        Ok(pb::PetKind::Picker) => "picking pet",
+        Ok(pb::PetKind::Soldier) => "guild soldier",
+        _ => "pet",
+    };
+    let mut words = match &pet.name {
+        Some(name) => format!("{kind} '{name}'"),
+        None => kind.to_owned(),
+    };
+    words += &format!(" ({})", id_words(&pet.id));
+    if let Some(level) = pet.level {
+        words += &format!(", level {level}");
+    }
+    words += &format!(", HP {}", pet.health);
+    words
+}
+
 /// An invitation to a party in words.
 pub fn invitation_words(invitation: &pb::PartyInvitation) -> String {
     format!(
@@ -167,6 +189,9 @@ pub fn status_words(s: &pb::Status) -> String {
     if let Some(invitation) = &s.invitation {
         words += &format!("; {}", invitation_words(invitation));
     }
+    for pet in &s.pets {
+        words += &format!("; {} is out", pet_words(pet));
+    }
     words
 }
 
@@ -230,6 +255,18 @@ pub fn action_words(request: &Option<pb::ActRequest>) -> String {
         Some(A::PartyAnswer(answer)) if answer.accept => "accept the invitation".to_owned(),
         Some(A::PartyAnswer(_)) => "decline the invitation".to_owned(),
         Some(A::PartyLeave(_)) => "leave the party".to_owned(),
+        Some(A::PetAttack(order)) => format!(
+            "have {} attack {}",
+            id_words(&order.pet),
+            id_words(&order.target)
+        ),
+        Some(A::PetPick(order)) => format!(
+            "have {} fetch {}",
+            id_words(&order.pet),
+            id_words(&order.target)
+        ),
+        Some(A::PetFollow(pet)) => format!("have {} follow", id_words(&Some(*pet))),
+        Some(A::PetRecall(pet)) => format!("put {} away", id_words(&Some(*pet))),
         Some(A::PartyKick(member)) => {
             format!("put {} out of the party", id_words(&Some(*member)))
         }
@@ -304,6 +341,10 @@ pub fn event_words(event: &pb::Event) -> String {
         ),
         Some(E::PartyInvited(invitation)) => invitation_words(invitation),
         Some(E::PartyRefused(no)) => format!("the party refused: {}", no.reason),
+        Some(E::PetPicked(got)) => {
+            format!("{} fetched {}", id_words(&got.pet), id_words(&got.item))
+        }
+        Some(E::PetRefused(no)) => format!("an order for a pet was refused: {}", no.reason),
         Some(E::ActionSent(sent)) => {
             format!("{}: {}", sent.behaviour, action_words(&sent.action))
         }
@@ -438,6 +479,21 @@ mod tests {
             ),
             "{}",
             status_words(&with_party)
+        );
+        let fang = pb::Pet {
+            id: Some(pb::EntityId {
+                space: pb::IdSpace::Object as i32,
+                raw: 70,
+            }),
+            kind: pb::PetKind::Fighter as i32,
+            name: Some("Fang".to_owned()),
+            health: 300,
+            level: Some(7),
+            item_slot: Some(3),
+        };
+        assert_eq!(
+            pet_words(&fang),
+            "fighting pet 'Fang' (object 70), level 7, HP 300"
         );
         assert_eq!(
             action_words(&Some(pb::ActRequest {

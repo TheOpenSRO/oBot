@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use obot_core::{
     Action, ChatChannel, EntityId, EntityKind, GameEvent, GameLink, Gauge, GroundItem, IdSpace,
-    ItemStack, LinkError, LinkKind, Party, PartyFlags, PartyLeave, PartyMember, PickUpRefusal,
-    Position,
+    ItemStack, LinkError, LinkKind, Party, PartyFlags, PartyLeave, PartyMember, Pet, PetItemState,
+    PetKind, PickUpRefusal, Position,
 };
 use obot_wire::{Frame, FrameReader, WireError};
 
@@ -514,6 +514,22 @@ fn player_number(id: EntityId) -> Result<u32, LinkError> {
         .ok_or_else(|| LinkError::Failed(format!("{id:?} is not a player's id")))
 }
 
+fn pet_refusal(code: u16) -> String {
+    match crate::pet::refusal_words(code) {
+        Some(words) => words.to_owned(),
+        None => format!("code 0x{code:04x}"),
+    }
+}
+
+/// A body's number as the orders for a pet carry it: a pet's own, a
+/// monster's or a ground item's.
+fn pet_number(id: EntityId, space: IdSpace) -> Result<u32, LinkError> {
+    u32::try_from(id.raw)
+        .ok()
+        .filter(|_| id.space == space)
+        .ok_or_else(|| LinkError::Failed(format!("{id:?} cannot be named in this order")))
+}
+
 fn party_refusal(code: u16) -> String {
     match crate::party::refusal_words(code) {
         Some(words) => words.to_owned(),
@@ -859,6 +875,100 @@ impl ClientlessLink {
                     };
                     self.events.push_back(GameEvent::RepairRefused { reason });
                 }
+            }
+            crate::pet::op::DATA => {
+                use crate::pet::kind;
+                let types = self.types.as_deref();
+                // A pet's row has the third type id 3; its fourth says
+                // which pet it is.
+                let kind_of = |row: u32| {
+                    types
+                        .and_then(|t| t.object(row))
+                        .filter(|ids| ids[2] == 3)
+                        .map(|ids| ids[3])
+                };
+                let data = crate::pet::decode_data(&frame.data, kind_of)
+                    .map_err(decode_failed(frame.opcode))?;
+                self.events.push_back(GameEvent::PetOut(Pet {
+                    id: EntityId::object(i64::from(data.uid)),
+                    kind: match data.kind {
+                        Some(kind::RIDE) => PetKind::Ride,
+                        Some(kind::TRANSPORT) => PetKind::Transport,
+                        Some(kind::GROWTH) => PetKind::Fighter,
+                        Some(kind::ABILITY) => PetKind::Picker,
+                        Some(kind::SOLDIER) => PetKind::Soldier,
+                        _ => PetKind::Unknown,
+                    },
+                    name: data.name,
+                    health: data.hp,
+                    level: data.level.map(u32::from),
+                    item_slot: data.item_slot,
+                }));
+            }
+            crate::pet::op::UPDATE => {
+                let removed =
+                    crate::pet::decode_removed(&frame.data).map_err(decode_failed(frame.opcode))?;
+                if let Some(uid) = removed {
+                    self.events.push_back(GameEvent::PetGone {
+                        id: EntityId::object(i64::from(uid)),
+                    });
+                }
+            }
+            crate::pet::op::ITEM_STATE => {
+                use crate::pet::item_state;
+                if let Some((slot, state)) = crate::pet::decode_item_state(&frame.data) {
+                    self.events.push_back(GameEvent::PetItem {
+                        slot,
+                        state: match state {
+                            item_state::NONE => PetItemState::Never,
+                            item_state::SUMMONED => PetItemState::Out,
+                            item_state::STORED => PetItemState::Stored,
+                            item_state::DEAD => PetItemState::Dead,
+                            other => PetItemState::Other(other),
+                        },
+                    });
+                }
+            }
+            crate::pet::op::COMMAND_ACK => {
+                use crate::pet::Ack;
+                let ack =
+                    crate::pet::decode_ack(&frame.data).map_err(decode_failed(frame.opcode))?;
+                let pet = |uid: u32| EntityId::object(i64::from(uid));
+                let item = |uid: u32| EntityId::ground_item(i64::from(uid));
+                match ack {
+                    Some(Ack::Picked { pet: by, item: got }) => {
+                        self.events.push_back(GameEvent::PetPicked {
+                            pet: pet(by),
+                            item: item(got),
+                        });
+                    }
+                    Some(Ack::PickRefused {
+                        pet: by,
+                        item: wanted,
+                        code,
+                    }) => self.events.push_back(GameEvent::PetRefused {
+                        pet: Some(pet(by)),
+                        item: Some(item(wanted)),
+                        reason: pet_refusal(code),
+                    }),
+                    Some(Ack::AttackRefused { pet: by, code }) => {
+                        self.events.push_back(GameEvent::PetRefused {
+                            pet: Some(pet(by)),
+                            item: None,
+                            reason: pet_refusal(code),
+                        });
+                    }
+                    None => {}
+                }
+            }
+            crate::pet::op::RECALL_ACK => {
+                let code = crate::pet::decode_recall_refusal(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                self.events.push_back(GameEvent::PetRefused {
+                    pet: None,
+                    item: None,
+                    reason: pet_refusal(code),
+                });
             }
             crate::chat::op::UPDATE => {
                 let line =
@@ -1690,6 +1800,28 @@ impl GameLink for ClientlessLink {
             return Err(LinkError::NotConnected);
         }
         match action {
+            Action::PetAttack { pet, target } => self.send(
+                crate::pet::op::COMMAND,
+                crate::pet::attack_order(
+                    pet_number(pet, IdSpace::Object)?,
+                    pet_number(target, IdSpace::Monster)?,
+                ),
+            ),
+            Action::PetPick { pet, item } => self.send(
+                crate::pet::op::COMMAND,
+                crate::pet::pick_order(
+                    pet_number(pet, IdSpace::Object)?,
+                    pet_number(item, IdSpace::GroundItem)?,
+                ),
+            ),
+            Action::PetFollow { pet } => self.send(
+                crate::pet::op::COMMAND,
+                crate::pet::follow_order(pet_number(pet, IdSpace::Object)?),
+            ),
+            Action::PetRecall { pet } => self.send(
+                crate::pet::op::RECALL,
+                crate::pet::recall_request(pet_number(pet, IdSpace::Object)?),
+            ),
             Action::Say { channel, to, text } => {
                 let number = chat_number(channel).ok_or(LinkError::Unsupported)?;
                 let to = match (channel, to) {
@@ -2009,6 +2141,149 @@ mod tests {
             town::slot_request("Bo", 3, 1).unwrap()
         );
         assert_eq!(sent(town::op::REVIVE)[0].data, [1]);
+    }
+
+    #[test]
+    fn follows_its_pets_and_orders_them() {
+        use crate::pet::tests::data_bytes;
+        use crate::pet::{self, item_state, kind};
+        // Without the game's tables a pet is known by its id and health.
+        let server = serve(vec![
+            (
+                op::START,
+                vec![
+                    Frame::new(op::START_RESULT, vec![1]),
+                    Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+                    Frame::new(
+                        pet::op::DATA,
+                        data_bytes(70, 11, kind::GROWTH, 300, "Fang", 0),
+                    ),
+                    Frame::new(
+                        pet::op::ITEM_STATE,
+                        vec![13 + 3, 0x40, item_state::SUMMONED],
+                    ),
+                    // Another field of an item is not a pet's state.
+                    Frame::new(pet::op::ITEM_STATE, vec![13 + 3, 0x80, 9, 0, 0, 0]),
+                ],
+            ),
+            (pet::op::COMMAND, vec![]),
+            (
+                pet::op::COMMAND,
+                vec![
+                    Frame::new(pet::op::COMMAND_ACK, vec![1, 8, 70, 0, 0, 0, 6, 0, 0, 0]),
+                    Frame::new(
+                        pet::op::COMMAND_ACK,
+                        vec![2, 8, 0x9c, 0x18, 70, 0, 0, 0, 7, 0, 0, 0],
+                    ),
+                ],
+            ),
+            (pet::op::COMMAND, vec![]),
+            (
+                pet::op::RECALL,
+                vec![
+                    Frame::new(pet::op::RECALL_ACK, vec![2, 4, 0]),
+                    Frame::new(pet::op::UPDATE, vec![70, 0, 0, 0, 4, 1, 0]),
+                    Frame::new(pet::op::UPDATE, vec![70, 0, 0, 0, 1]),
+                    Frame::new(pet::op::ITEM_STATE, vec![13 + 3, 0x40, item_state::STORED]),
+                ],
+            ),
+        ]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        let wait_for = |link: &mut ClientlessLink, want: fn(&GameEvent) -> bool| {
+            let deadline = std::time::Instant::now() + TIMEOUT;
+            loop {
+                assert!(std::time::Instant::now() < deadline, "the event never came");
+                match link.poll().unwrap() {
+                    Some(event) if want(&event) => return event,
+                    Some(_) => {}
+                    None => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        };
+        let fang = EntityId::object(70);
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::PetOut(_))),
+            GameEvent::PetOut(Pet {
+                id: fang,
+                kind: PetKind::Unknown,
+                name: None,
+                health: 300,
+                level: None,
+                item_slot: None,
+            })
+        );
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::PetItem { .. })),
+            GameEvent::PetItem {
+                slot: 3,
+                state: PetItemState::Out,
+            }
+        );
+        // An order names a pet, a monster and an item each by its own kind
+        // of id.
+        assert!(link
+            .act(Action::PetAttack {
+                pet: fang,
+                target: EntityId::object(9),
+            })
+            .is_err());
+        link.act(Action::PetAttack {
+            pet: fang,
+            target: EntityId::monster(9),
+        })
+        .unwrap();
+        link.act(Action::PetPick {
+            pet: fang,
+            item: EntityId::ground_item(6),
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::PetPicked { .. })),
+            GameEvent::PetPicked {
+                pet: fang,
+                item: EntityId::ground_item(6),
+            }
+        );
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::PetRefused { .. })),
+            GameEvent::PetRefused {
+                pet: Some(fang),
+                item: Some(EntityId::ground_item(7)),
+                reason: "the pet is busy fetching".to_owned(),
+            }
+        );
+        link.act(Action::PetFollow { pet: fang }).unwrap();
+        link.act(Action::PetRecall { pet: fang }).unwrap();
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::PetRefused { .. })),
+            GameEvent::PetRefused {
+                pet: None,
+                item: None,
+                reason: "the pet is too far".to_owned(),
+            }
+        );
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::PetGone { .. })),
+            GameEvent::PetGone { id: fang }
+        );
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::PetItem { .. })),
+            GameEvent::PetItem {
+                slot: 3,
+                state: PetItemState::Stored,
+            }
+        );
+        let received = server.handle.join().unwrap();
+        let orders: Vec<&Frame> = received
+            .iter()
+            .filter(|f| f.opcode == pet::op::COMMAND)
+            .collect();
+        assert_eq!(orders[0].data, pet::attack_order(70, 9));
+        assert_eq!(orders[1].data, pet::pick_order(70, 6));
+        assert_eq!(orders[2].data, pet::follow_order(70));
+        let recall = received.iter().find(|f| f.opcode == pet::op::RECALL);
+        assert_eq!(recall.unwrap().data, [70, 0, 0, 0]);
     }
 
     #[test]

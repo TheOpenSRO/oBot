@@ -28,6 +28,7 @@ pub mod hunt;
 pub mod link;
 pub mod loot;
 pub mod party;
+pub mod pets;
 pub mod protect;
 pub mod revive;
 pub mod route;
@@ -39,11 +40,12 @@ pub use buffs::Buffs;
 pub use engine::{Bot, RunState, StepReport};
 pub use hunt::Hunt;
 pub use link::{
-    Action, ChatChannel, GameEvent, GameLink, LinkError, LinkKind, PartyLeave, PickUpRefusal,
-    RepairRefusal,
+    Action, ChatChannel, GameEvent, GameLink, LinkError, LinkKind, PartyLeave, PetItemState,
+    PickUpRefusal, RepairRefusal,
 };
 pub use loot::Loot;
 pub use party::{Accept, PartyKeeper};
+pub use pets::Pets;
 pub use protect::Protect;
 pub use revive::Revive;
 pub use route::{Finder, Route, WayFinder, Waypoint};
@@ -51,5 +53,5 @@ pub use town::{Stock, Town};
 pub use world::Buff;
 pub use world::{
     Entity, EntityId, EntityKind, Gauge, GroundItem, IdSpace, Invitation, ItemStack, Party,
-    PartyFlags, PartyMember, Position, World,
+    PartyFlags, PartyMember, Pet, PetKind, Position, World,
 };

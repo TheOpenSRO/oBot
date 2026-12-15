@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use obot_core::{
-    Accept, Behaviour, Bot, Buffs, Finder, Hunt, Loot, PartyFlags, PartyKeeper, Position, Protect,
-    Revive, Route, Stock, Town, Waypoint,
+    Accept, Behaviour, Bot, Buffs, Finder, Hunt, Loot, PartyFlags, PartyKeeper, Pets, Position,
+    Protect, Revive, Route, Stock, Town, Waypoint,
 };
 use obot_link_clientless::{ClientlessLink, Session};
 
@@ -177,6 +177,26 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                 z: point[1],
             });
         out.push(Box::new(Route::new(points)));
+    }
+    if let Some(wanted) = &profile.pets {
+        let mut pets = Pets::new().calling(wanted.call.iter().copied());
+        if wanted.attack {
+            pets = pets.attacking();
+        }
+        if wanted.fetch {
+            // The pet fetches what the character itself would pick up.
+            pets = match &profile.loot {
+                Some(loot) => pets.fetching(loot.gold_only, loot.skip.iter().copied()),
+                None => pets.fetching(false, []),
+            };
+        }
+        if profile.game.media.is_none() {
+            notes.push(
+                "pets: without the game files a pet's kind is not known, so none is ordered to attack or fetch"
+                    .to_owned(),
+            );
+        }
+        out.push(Box::new(pets));
     }
     if let Some(wanted) = &profile.party {
         // The profile's check left only these three words.

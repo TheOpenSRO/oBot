@@ -47,6 +47,11 @@
 //! exp_share = true           # the kind of party to form
 //! item_share = false
 //! anyone_invites = false
+//!
+//! [pets]
+//! call = [9001, 9002]        # the items whose pets to call out
+//! attack = true              # the fighting pet attacks what the character attacks
+//! fetch = true               # the picking pet fetches what lies on the ground
 //! ```
 //!
 //! Only `[server]` is needed. A profile holds no password: a key that is
@@ -93,6 +98,8 @@ pub struct Profile {
     pub route: Option<RouteProfile>,
     /// Party keeping; without it invitations are left unanswered.
     pub party: Option<PartyProfile>,
+    /// Pets.
+    pub pets: Option<PetsProfile>,
 }
 
 /// Where and as whom to play.
@@ -262,6 +269,22 @@ pub struct PartyProfile {
     pub anyone_invites: bool,
 }
 
+/// Pets.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PetsProfile {
+    /// The ids of the items whose pets are called out.
+    #[serde(default)]
+    pub call: Vec<i64>,
+    /// The fighting pet attacks what the character attacks.
+    #[serde(default)]
+    pub attack: bool,
+    /// The picking pet fetches what lies on the ground, by `[loot]`'s rules
+    /// when there is a `[loot]`.
+    #[serde(default)]
+    pub fetch: bool,
+}
+
 fn nobody() -> String {
     "nobody".to_owned()
 }
@@ -330,6 +353,16 @@ impl Profile {
             return Err(
                 "the profile: game.map needs game.data, which holds the map itself".to_owned(),
             );
+        }
+        if let Some(pets) = &self.pets {
+            if pets.call.iter().any(|id| *id <= 0) {
+                return Err("the profile: pets.call takes item ids".to_owned());
+            }
+            if pets.call.is_empty() && !pets.attack && !pets.fetch {
+                return Err(
+                    "the profile: [pets] needs call, attack or fetch to do anything".to_owned(),
+                );
+            }
         }
         if let Some(party) = &self.party {
             if !["nobody", "friends", "everybody"].contains(&party.accept.as_str()) {
@@ -543,6 +576,19 @@ mod tests {
         assert_eq!(profile.game.data.as_deref(), Some("d.pk2"));
         assert_eq!(profile.game.map.as_deref(), Some("m.pk2"));
         assert!(Profile::parse(&format!("{base}map = \"m.pk2\"\n")).is_err());
+    }
+
+    #[test]
+    fn reads_pets() {
+        let base = "[server]\nuser = \"u\"\ncharacter = \"c\"\n";
+        let profile =
+            Profile::parse(&format!("{base}[pets]\ncall = [9001]\nfetch = true\n")).unwrap();
+        let pets = profile.pets.unwrap();
+        assert_eq!(pets.call, [9001]);
+        assert!(pets.fetch && !pets.attack);
+        for bad in ["[pets]\n", "[pets]\ncall = [0]\n", "[pets]\nfeed = true\n"] {
+            assert!(Profile::parse(&format!("{base}{bad}")).is_err(), "{bad}");
+        }
     }
 
     #[test]

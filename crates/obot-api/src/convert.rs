@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use obot_core::{
     Action, Buff, ChatChannel, Entity, EntityId, EntityKind, Gauge, GroundItem, IdSpace,
-    Invitation, Party, PartyFlags, PickUpRefusal, Position, RepairRefusal, RunState, World,
+    Invitation, Party, PartyFlags, Pet, PetKind, PickUpRefusal, Position, RepairRefusal, RunState,
+    World,
 };
 
 use crate::pb;
@@ -171,6 +172,26 @@ pub fn party(party: &Party) -> pb::Party {
     }
 }
 
+/// A pet as the schema has it.
+pub fn pet(pet: &Pet) -> pb::Pet {
+    let kind = match pet.kind {
+        PetKind::Ride => pb::PetKind::Ride,
+        PetKind::Transport => pb::PetKind::Transport,
+        PetKind::Fighter => pb::PetKind::Fighter,
+        PetKind::Picker => pb::PetKind::Picker,
+        PetKind::Soldier => pb::PetKind::Soldier,
+        PetKind::Unknown => pb::PetKind::Unspecified,
+    };
+    pb::Pet {
+        id: Some(entity_id(pet.id)),
+        kind: kind.into(),
+        name: pet.name.clone(),
+        health: pet.health,
+        level: pet.level,
+        item_slot: pet.item_slot.map(u32::from),
+    }
+}
+
 /// An invitation to a party as the schema has it.
 pub fn invitation(invitation: Invitation) -> pb::PartyInvitation {
     pb::PartyInvitation {
@@ -215,6 +236,7 @@ pub fn status(world: &World, state: RunState, behaviours: &[&str], now: Duration
         behaviours: behaviours.iter().map(|name| (*name).to_owned()).collect(),
         party: world.party().map(party),
         invitation: world.invitation().map(invitation),
+        pets: world.pets().map(pet).collect(),
     }
 }
 
@@ -285,6 +307,16 @@ pub fn action(action: &Action) -> Option<pb::ActRequest> {
         Action::PartyAnswer { accept } => A::PartyAnswer(pb::PartyAnswer { accept }),
         Action::PartyLeave => A::PartyLeave(pb::PartyLeave {}),
         Action::PartyKick { member } => A::PartyKick(entity_id(member)),
+        Action::PetAttack { pet, target } => A::PetAttack(pb::PetOrder {
+            pet: Some(entity_id(pet)),
+            target: Some(entity_id(target)),
+        }),
+        Action::PetPick { pet, item } => A::PetPick(pb::PetOrder {
+            pet: Some(entity_id(pet)),
+            target: Some(entity_id(item)),
+        }),
+        Action::PetFollow { pet } => A::PetFollow(entity_id(pet)),
+        Action::PetRecall { pet } => A::PetRecall(entity_id(pet)),
         _ => return None,
     };
     Some(pb::ActRequest {
@@ -377,6 +409,20 @@ pub fn action_from(request: &pb::ActRequest) -> Result<Action, String> {
         A::PartyLeave(_) => Ok(Action::PartyLeave),
         A::PartyKick(member) => Ok(Action::PartyKick {
             member: entity_id_from(member)?,
+        }),
+        A::PetAttack(order) => Ok(Action::PetAttack {
+            pet: entity_id_from(order.pet.as_ref().ok_or("the order needs its pet")?)?,
+            target: entity_id_from(order.target.as_ref().ok_or("the pet needs a target")?)?,
+        }),
+        A::PetPick(order) => Ok(Action::PetPick {
+            pet: entity_id_from(order.pet.as_ref().ok_or("the order needs its pet")?)?,
+            item: entity_id_from(order.target.as_ref().ok_or("the pet needs an item")?)?,
+        }),
+        A::PetFollow(pet) => Ok(Action::PetFollow {
+            pet: entity_id_from(pet)?,
+        }),
+        A::PetRecall(pet) => Ok(Action::PetRecall {
+            pet: entity_id_from(pet)?,
         }),
     }
 }
@@ -472,6 +518,20 @@ mod tests {
             Action::PartyLeave,
             Action::PartyKick {
                 member: EntityId::object(9),
+            },
+            Action::PetAttack {
+                pet: EntityId::object(70),
+                target: wolf,
+            },
+            Action::PetPick {
+                pet: EntityId::object(70),
+                item: EntityId::ground_item(9),
+            },
+            Action::PetFollow {
+                pet: EntityId::object(70),
+            },
+            Action::PetRecall {
+                pet: EntityId::object(70),
             },
         ] {
             let request = action(&action_in).unwrap();

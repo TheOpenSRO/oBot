@@ -243,6 +243,20 @@ fn character(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
             }
         });
     }
+    if !status.pets.is_empty() {
+        ui.separator();
+        ui.strong("Pets");
+        for pet in &status.pets {
+            ui.horizontal(|ui| {
+                ui.label(words::pet_words(pet));
+                if let Some(id) = pet.id {
+                    if ui.small_button("Put away").clicked() {
+                        out.push(act(A::PetRecall(id)));
+                    }
+                }
+            });
+        }
+    }
     if let Some(party) = &status.party {
         ui.separator();
         ui.strong(format!("Party ({})", party.members.len()));
@@ -632,6 +646,14 @@ mod tests {
                 join: true,
                 flags: None,
             }),
+            pets: vec![pb::Pet {
+                id: Some(player(70)),
+                kind: pb::PetKind::Picker as i32,
+                name: Some("Bun".to_owned()),
+                health: 50,
+                level: None,
+                item_slot: Some(4),
+            }],
             ..pb::Status::default()
         }));
         model.apply(Update::Entities(vec![
@@ -713,6 +735,8 @@ mod tests {
             "Bob invites the character to join their party.",
             "Accept",
             "Say",
+            "picking pet 'Bun' (object 70), HP 50",
+            "Put away",
         ] {
             assert!(has(&texts, part), "{part}: {texts:?}");
         }

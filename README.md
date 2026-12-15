@@ -31,6 +31,7 @@ Early. What is built today:
 | Profiles (`obot-app`) | A TOML file holds a bot's settings; `obot run --profile FILE` runs it ([docs/PROFILE.md](docs/PROFILE.md)) |
 | The API (`obot-api`) | gRPC, `obot.v1`: status, start and stop, the bag, the bodies in view, actions, and a stream of events, behind a token. `obot serve` serves a bot on the loopback address and `obot ctl` is a client ([docs/API.md](docs/API.md)). TLS, gRPC-Web and changing settings over the API are not built |
 | Chat and parties | Says and hears the chat (nearby, whisper, party, guild, union, academy). Answers party invitations by rule (nobody, friends, everybody), invites the players you name when they are near, and follows the party's members, over the API too ([docs/PROFILE.md](docs/PROFILE.md)). Party matching is not read |
+| Pets | Calls out the pets whose items you name, sets the fighting pet on what the character hits and has the picking pet fetch what drops, with the rule that an item is never used when that might put a pet away ([docs/PROFILE.md](docs/PROFILE.md)). Feeding, reviving and the pet's bag are not built |
 | The desktop app (`obot-gui`) | A window onto a served bot, speaking only the API: the character, a map of the bodies in view with click-to-walk, a list of them with attack and pick-up, the bag, and a log of what happens ([docs/GUI.md](docs/GUI.md)). Settings, item names and a map picture are not in it yet |
 | The other links to the game, plugins, the built-in bot | Designed, not built ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
 

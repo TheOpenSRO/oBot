@@ -177,7 +177,8 @@ fn usage() -> String {
          deposit SLOT QUANTITY | withdraw SLOT QUANTITY | revive [here]\n  \
          say TEXT | whisper NAME TEXT | party say TEXT\n  \
          party form PLAYER [exp] [items] [open] | party invite PLAYER\n  \
-         party accept | party decline | party leave | party kick PLAYER\n\n\
+         party accept | party decline | party leave | party kick PLAYER\n  \
+         pet attack PET MONSTER | pet fetch PET ITEM | pet follow PET | pet recall PET\n\n\
          obot nav --data PATH [--map PATH] --frame X/Y --from X,Z [--height Y] --to X,Z [--straight]\n\n  \
          --data       the Data.pk2 of your own game files\n  \
          --map        their Map.pk2, for its list of the map's objects\n  \

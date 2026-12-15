@@ -109,6 +109,32 @@ message Status {
   optional Party party = 18;
   // The invitation to a party that waits for an answer.
   optional PartyInvitation invitation = 19;
+  // The character's pets and transports that are out.
+  repeated Pet pets = 20;
+}
+
+enum PetKind {
+  // Not known: the game's tables, which say it, were not at hand.
+  PET_KIND_UNSPECIFIED = 0;
+  PET_KIND_RIDE = 1;
+  PET_KIND_TRANSPORT = 2;
+  // A pet that fights and grows.
+  PET_KIND_FIGHTER = 3;
+  // A pet that picks up.
+  PET_KIND_PICKER = 4;
+  PET_KIND_SOLDIER = 5;
+}
+
+message Pet {
+  // The id the pet's body in view has.
+  EntityId id = 1;
+  PetKind kind = 2;
+  optional string name = 3;
+  // Its health when it was last told.
+  uint32 health = 4;
+  optional uint32 level = 5;
+  // The bag slot of its item, when that is known.
+  optional uint32 item_slot = 6;
 }
 
 // A channel of the chat.
@@ -243,7 +269,20 @@ message ActRequest {
     PartyLeave party_leave = 19;
     // Put a member out of the party. Only its leader can.
     EntityId party_kick = 20;
+    PetOrder pet_attack = 21;
+    PetOrder pet_pick = 22;
+    // Have a pet leave what it does and follow.
+    EntityId pet_follow = 23;
+    // Put a pet back into its item.
+    EntityId pet_recall = 24;
   }
+}
+
+// An order for a pet about a body: a monster to attack, or an item on the
+// ground to fetch.
+message PetOrder {
+  EntityId pet = 1;
+  EntityId target = 2;
 }
 
 // Say a line in the chat.
@@ -366,7 +405,22 @@ message Event {
     ChatRefused chat_refused = 39;
     PartyInvitation party_invited = 40;
     PartyRefused party_refused = 41;
+    PetPicked pet_picked = 42;
+    PetRefused pet_refused = 43;
   }
+}
+
+// The picking pet fetched an item from the ground.
+message PetPicked {
+  EntityId pet = 1;
+  EntityId item = 2;
+}
+
+// The server refused an order for a pet.
+message PetRefused {
+  optional EntityId pet = 1;
+  optional EntityId item = 2;
+  string reason = 3;
 }
 
 // A line of chat arrived.

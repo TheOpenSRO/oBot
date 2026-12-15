@@ -393,6 +393,17 @@ impl Pump {
                         obot_core::Invitation { by, join, flags },
                     )));
                 }
+                GameEvent::PetPicked { pet, item } => out.push(E::PetPicked(pb::PetPicked {
+                    pet: Some(convert::entity_id(pet)),
+                    item: Some(convert::entity_id(item)),
+                })),
+                GameEvent::PetRefused { pet, item, reason } => {
+                    out.push(E::PetRefused(pb::PetRefused {
+                        pet: pet.map(convert::entity_id),
+                        item: item.map(convert::entity_id),
+                        reason,
+                    }));
+                }
                 GameEvent::PartyRefused { reason } => {
                     out.push(E::PartyRefused(pb::PartyRefused { reason }));
                 }

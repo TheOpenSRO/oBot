@@ -10,11 +10,11 @@ One served bot is one character in one world.
 
 | Call | What |
 |---|---|
-| `GetStatus` | What the bot and its character are now: running or stopped, zone, position, health, mana, gold, level, speed, skills, buffs, behaviours, the party it is in and the invitation that waits for an answer. |
+| `GetStatus` | What the bot and its character are now: running or stopped, zone, position, health, mana, gold, level, speed, skills, buffs, behaviours, the party it is in, the invitation that waits for an answer, and the pets and transports that are out. |
 | `Start`, `Stop` | Lets the bot act by itself, or stops it. A stopped bot still follows the game. Both answer with the status after. |
 | `GetInventory` | The character's bag. |
 | `ListEntities` | The bodies in view: players, monsters, NPCs, items on the ground. |
-| `Act` | One action with the character: walk, stop walking, attack, pick up, use an item, use a skill on a body or on the character, learn a skill, buy, sell, repair, put into and take out of the storage, revive, say a line in the chat, form a party, invite into it, answer an invitation, leave, put a member out. It works whether or not the bot acts by itself. |
+| `Act` | One action with the character: walk, stop walking, attack, pick up, use an item, use a skill on a body or on the character, learn a skill, buy, sell, repair, put into and take out of the storage, revive, say a line in the chat, form a party, invite into it, answer an invitation, leave, put a member out, have a pet attack a monster, fetch an item or follow, put a pet away. It works whether or not the bot acts by itself. |
 | `WatchEvents` | A stream of everything that happens from the call on. Events are numbered; a gap means the watcher was too slow and lost some. |
 
 `Act` answers once the request was sent to the game, not once the game
@@ -34,6 +34,16 @@ the status, which is told again when they change. An invitation arrives as
 `PartyInvited` and stays in the status until it is answered or runs out;
 a refusal by the server, to either side, arrives as `PartyRefused`. Players
 are named by the id their body in view has.
+
+## Pets
+
+The pets and transports that are out are in the status, each with its kind
+(known only when the bot has the game files), its health as last told, and
+the bag slot of its item when that is known. A pet is called out by using
+its item (`UseItem`); using the item again puts the pet away, as `PetRecall`
+does. `PetPicked` tells of a fetch that went to the character, and
+`PetRefused` of an order the server refused; an item that went into the
+pet's own bag is told only by leaving the ground.
 
 ## The token
 

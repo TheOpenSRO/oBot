@@ -162,6 +162,19 @@ impl Ask {
             ["party", "decline"] => Ok(act(A::PartyAnswer(pb::PartyAnswer { accept: false }))),
             ["party", "leave"] => Ok(act(A::PartyLeave(pb::PartyLeave {}))),
             ["party", "kick", who] => Ok(act(A::PartyKick(player(id("party kick", who)?)))),
+            ["pet", "attack", pet, monster_id] => Ok(act(A::PetAttack(pb::PetOrder {
+                pet: Some(player(id("pet attack", pet)?)),
+                target: Some(monster(id("pet attack", monster_id)?)),
+            }))),
+            ["pet", "fetch", pet, item] => Ok(act(A::PetPick(pb::PetOrder {
+                pet: Some(player(id("pet fetch", pet)?)),
+                target: Some(pb::EntityId {
+                    space: pb::IdSpace::GroundItem.into(),
+                    raw: id("pet fetch", item)?,
+                }),
+            }))),
+            ["pet", "follow", pet] => Ok(act(A::PetFollow(player(id("pet follow", pet)?)))),
+            ["pet", "recall", pet] => Ok(act(A::PetRecall(player(id("pet recall", pet)?)))),
             [] => Err("ctl needs a command".to_owned()),
             [other, ..] => Err(format!(
                 "ctl has no command '{other}', or it takes other values"
@@ -304,6 +317,16 @@ mod tests {
             said(&["party", "kick", "9"]),
             "put object 9 out of the party"
         );
+        assert_eq!(
+            said(&["pet", "attack", "70", "9"]),
+            "have object 70 attack monster 9"
+        );
+        assert_eq!(
+            said(&["pet", "fetch", "70", "6"]),
+            "have object 70 fetch ground item 6"
+        );
+        assert_eq!(said(&["pet", "follow", "70"]), "have object 70 follow");
+        assert_eq!(said(&["pet", "recall", "70"]), "put object 70 away");
         for bad in [
             &["say"][..],
             &["whisper", "Ann"],

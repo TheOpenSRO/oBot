@@ -50,6 +50,7 @@ pub mod monster;
 pub mod movement;
 pub mod own;
 pub mod party;
+pub mod pet;
 mod session;
 pub mod skill;
 pub mod spawn;

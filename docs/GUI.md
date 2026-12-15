@@ -39,6 +39,8 @@ printed, not drawn and not stored, so it is asked for again the next time.
   out. An invitation shows there with buttons to accept or decline it. In
   **Around**, a player has a button to invite them; without a party that
   forms one that shares experience.
+- **Pets**, in the character's panel: the pets and transports that are
+  out, each with a button to put it away.
 - **The chat line**, above the log: pick the channel (all, party, guild or
   whisper, which asks for a name), type and press Enter.
 - **The log at the bottom**: what happened, in the words `obot ctl watch`

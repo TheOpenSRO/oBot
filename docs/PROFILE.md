@@ -50,6 +50,11 @@ invite = ["Bob"]
 exp_share = true
 item_share = false
 anyone_invites = false
+
+[pets]
+call = [9001, 9002]
+attack = true
+fetch = true
 ```
 
 Only `[server]` is needed; a section that is left out turns that part off.
@@ -81,6 +86,9 @@ Only `[server]` is needed; a section that is left out turns that part off.
 | `party.friends` | The players `accept = "friends"` means, by name, written exactly as the game writes them. An inviter is known by name only when the bot sees them, which needs `game.media`. |
 | `party.invite` | Players to invite when they are within 600 units, by name; needs `game.media`. Without a party the character forms one with them, which the server allows from level 5; in a party it invites when it is the leader or the party lets anyone invite. One invitation is open at a time, the next goes out 32 seconds after the last unless that one was answered, and the same player is asked again after 2 minutes. |
 | `party.exp_share`, `party.item_share`, `party.anyone_invites` | The kind of party the character forms. One that shares experience holds 8 members, one that does not holds 4. |
+| `pets.call` | The ids of the items whose pets to call out. An item is used five seconds after an arrival at the earliest, once the server has told which pets are already out, and again after a minute when nothing came of it. Using a pet's item while the pet is out puts the pet away, so an item is used only when the bot knows its pet is not out: while a pet is out whose item it cannot tell (after a new login, a pet with things in its bag), it calls none. A pet whose item says it is dead is not called. |
+| `pets.attack` | The fighting pet attacks each monster the character lands a blow on. Needs `game.media`, which says what kind a pet is. |
+| `pets.fetch` | The picking pet fetches the nearest thing on the ground within 500 units of the character that is the character's to take: gold only, or everything but the skipped items, as `[loot]` says, and everything when there is no `[loot]`. Gold goes to the character, most items into the pet's own bag. An item not fetched within 15 seconds, or refused (a full bag), is left; with `[loot]` the character picks up too, and the two do not share the work. Needs `game.media`. |
 
 A character goes to town only by return scroll. With `game.data` it finds
 its way back to `hunt.area` by itself; a way is looked for again after a

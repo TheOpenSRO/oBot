@@ -15,7 +15,8 @@ use std::collections::VecDeque;
 use std::fmt;
 
 use crate::world::{
-    EntityId, EntityKind, Gauge, GroundItem, ItemStack, Party, PartyFlags, PartyMember, Position,
+    EntityId, EntityKind, Gauge, GroundItem, ItemStack, Party, PartyFlags, PartyMember, Pet,
+    Position,
 };
 
 /// How a link reaches the game.
@@ -36,6 +37,37 @@ pub enum LinkKind {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum GameEvent {
+    /// A pet or transport of the character's is out: just called, or found
+    /// out at an arrival.
+    PetOut(Pet),
+    /// A pet or transport left the character: put away, dead, or gone.
+    PetGone {
+        /// Which.
+        id: EntityId,
+    },
+    /// The item in a bag slot says in which state its pet is.
+    PetItem {
+        /// The bag slot.
+        slot: u8,
+        /// The state.
+        state: PetItemState,
+    },
+    /// The picking pet fetched an item from the ground.
+    PetPicked {
+        /// The pet.
+        pet: EntityId,
+        /// The item.
+        item: EntityId,
+    },
+    /// The server refused an order for a pet.
+    PetRefused {
+        /// The pet, when the refusal names it.
+        pet: Option<EntityId>,
+        /// The item it was to fetch, when it was a fetch.
+        item: Option<EntityId>,
+        /// Why, in words.
+        reason: String,
+    },
     /// A line of chat arrived.
     Chat {
         /// Where it was said.
@@ -419,6 +451,30 @@ pub enum PickUpRefusal {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Action {
+    /// Have a pet attack a monster.
+    PetAttack {
+        /// The pet.
+        pet: EntityId,
+        /// The monster.
+        target: EntityId,
+    },
+    /// Have a pet fetch an item from the ground.
+    PetPick {
+        /// The pet.
+        pet: EntityId,
+        /// The item.
+        item: EntityId,
+    },
+    /// Have a pet leave what it does and follow.
+    PetFollow {
+        /// The pet.
+        pet: EntityId,
+    },
+    /// Put a pet back into its item.
+    PetRecall {
+        /// The pet.
+        pet: EntityId,
+    },
     /// Say a line in the chat. A whisper names whom it is for.
     Say {
         /// Where to say it.
@@ -657,5 +713,20 @@ pub enum PartyLeave {
     /// The leader put them out.
     Kicked,
     /// A way this build has no name for, by its number on the wire.
+    Other(u8),
+}
+
+/// The state a pet's item says its pet is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PetItemState {
+    /// Never called out.
+    Never,
+    /// Out.
+    Out,
+    /// Alive, in its item.
+    Stored,
+    /// Dead, or its time has run out.
+    Dead,
+    /// A state this build has no name for, by its number on the wire.
     Other(u8),
 }

@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use crate::link::GameEvent;
+use crate::link::{GameEvent, PetItemState};
 
 /// Which of the game's number spaces an id is from. OpenSRO's server numbers
 /// its monsters apart from everything else, so a monster and a character can
@@ -160,6 +160,40 @@ pub struct Invitation {
     pub flags: PartyFlags,
 }
 
+/// What a pet or transport is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PetKind {
+    /// A ride.
+    Ride,
+    /// A transport.
+    Transport,
+    /// A pet that fights and grows.
+    Fighter,
+    /// A pet that picks up.
+    Picker,
+    /// A guild's soldier.
+    Soldier,
+    /// Not known: the game's tables, which say it, were not at hand.
+    Unknown,
+}
+
+/// A pet or transport of the character's that is out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pet {
+    /// Its id, the one its body in view has.
+    pub id: EntityId,
+    /// What it is.
+    pub kind: PetKind,
+    /// Its name, when it has one.
+    pub name: Option<String>,
+    /// Its health when it was last told.
+    pub health: u32,
+    /// Its level, for a pet that grows.
+    pub level: Option<u32>,
+    /// The bag slot of its item, when that is known.
+    pub item_slot: Option<u8>,
+}
+
 /// What kind of body an entity is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -299,6 +333,8 @@ pub struct World {
     entities: BTreeMap<EntityId, Entity>,
     party: Option<Party>,
     invitation: Option<Invitation>,
+    pets: BTreeMap<EntityId, Pet>,
+    pet_items: BTreeMap<u8, PetItemState>,
 }
 
 impl World {
@@ -463,6 +499,17 @@ impl World {
         self.entities.values()
     }
 
+    /// The character's pets and transports that are out.
+    pub fn pets(&self) -> impl Iterator<Item = &Pet> {
+        self.pets.values()
+    }
+
+    /// The state the item in a bag slot says its pet is in, when the game
+    /// has said.
+    pub fn pet_item(&self, slot: u8) -> Option<PetItemState> {
+        self.pet_items.get(&slot).copied()
+    }
+
     /// The character's party, when it is in one.
     pub fn party(&self) -> Option<&Party> {
         self.party.as_ref()
@@ -473,9 +520,51 @@ impl World {
         self.invitation
     }
 
+    /// Gives a pet whose item is not known the one item that says its pet
+    /// is out and belongs to no pet that is. This is the world's own
+    /// deduction, made only when there is exactly one such pet and one such
+    /// item: the game tells the two apart from each other, a pet's data and
+    /// an item's state, and the data cannot always be read to its end.
+    fn match_pet_items(&mut self) {
+        let held: BTreeSet<u8> = self.pets.values().filter_map(|pet| pet.item_slot).collect();
+        let mut free = self
+            .pet_items
+            .iter()
+            .filter(|(slot, state)| **state == PetItemState::Out && !held.contains(slot))
+            .map(|(slot, _)| *slot);
+        let (Some(slot), None) = (free.next(), free.next()) else {
+            return;
+        };
+        let mut lost = self.pets.values_mut().filter(|pet| {
+            pet.item_slot.is_none()
+                && matches!(
+                    pet.kind,
+                    PetKind::Fighter | PetKind::Picker | PetKind::Unknown
+                )
+        });
+        if let (Some(pet), None) = (lost.next(), lost.next()) {
+            pet.item_slot = Some(slot);
+        }
+    }
+
     /// Updates the world with one event.
     pub fn apply(&mut self, event: &GameEvent) {
         match event {
+            GameEvent::PetOut(pet) => {
+                if let Some(slot) = pet.item_slot {
+                    self.pet_items.insert(slot, PetItemState::Out);
+                }
+                self.pets.insert(pet.id, pet.clone());
+                self.match_pet_items();
+            }
+            GameEvent::PetGone { id } => {
+                self.pets.remove(id);
+            }
+            GameEvent::PetItem { slot, state } => {
+                self.pet_items.insert(*slot, *state);
+                self.match_pet_items();
+            }
+            GameEvent::PetPicked { .. } | GameEvent::PetRefused { .. } => {}
             // Chat changes nothing the world keeps.
             GameEvent::Chat { .. } | GameEvent::ChatSent { .. } | GameEvent::ChatRefused { .. } => {
             }
@@ -560,8 +649,10 @@ impl World {
                 position,
             } => {
                 // A new world entry (login, teleport, relog): what was in
-                // view before is gone, and so is the old frame.
+                // view before is gone, and so is the old frame. The server
+                // tells again of the pets that are out.
                 self.entities.clear();
+                self.pets.clear();
                 self.in_world = true;
                 self.zone.clone_from(zone);
                 self.frame.clone_from(frame);
@@ -627,6 +718,8 @@ impl World {
                 }
                 None => {
                     self.inventory.remove(slot);
+                    // Whatever item was there, its pet's state went with it.
+                    self.pet_items.remove(slot);
                 }
             },
             GameEvent::SelfMoved { position } => {
@@ -1229,5 +1322,63 @@ mod tests {
             }),
             5.0
         );
+    }
+
+    #[test]
+    fn tells_which_item_a_pet_came_out_of() {
+        let pet = |raw, item_slot| {
+            GameEvent::PetOut(Pet {
+                id: EntityId::object(raw),
+                kind: PetKind::Picker,
+                name: None,
+                health: 50,
+                level: None,
+                item_slot,
+            })
+        };
+        let out = |slot| GameEvent::PetItem {
+            slot,
+            state: PetItemState::Out,
+        };
+        let slot_of = |world: &World, raw| {
+            world
+                .pets()
+                .find(|p| p.id == EntityId::object(raw))
+                .and_then(|p| p.item_slot)
+        };
+        // The item's word first, then the pet whose data could not be read
+        // to its end; and the other way round.
+        let mut world = World::default();
+        world.apply(&out(4));
+        world.apply(&pet(70, None));
+        assert_eq!(slot_of(&world, 70), Some(4));
+        world.apply(&pet(71, None));
+        assert_eq!(slot_of(&world, 71), None);
+        world.apply(&out(6));
+        assert_eq!(slot_of(&world, 71), Some(6));
+        // Two pets of unknown items and one item: no telling which.
+        let mut world = World::default();
+        world.apply(&pet(70, None));
+        world.apply(&pet(71, None));
+        world.apply(&out(4));
+        assert_eq!((slot_of(&world, 70), slot_of(&world, 71)), (None, None));
+        // A pet that says its item marks the item as out, and leaves with
+        // the others at an arrival.
+        let mut world = World::default();
+        world.apply(&pet(70, Some(2)));
+        assert_eq!(world.pet_item(2), Some(PetItemState::Out));
+        world.apply(&GameEvent::PetGone {
+            id: EntityId::object(70),
+        });
+        assert_eq!(world.pets().count(), 0);
+        world.apply(&pet(71, Some(3)));
+        world.apply(&entered(0.0));
+        assert_eq!(world.pets().count(), 0);
+        // An emptied slot forgets what its item said.
+        world.apply(&GameEvent::InventorySlot {
+            slot: 3,
+            stack: None,
+        });
+        assert_eq!(world.pet_item(3), None);
     }
 }
