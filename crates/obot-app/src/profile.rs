@@ -34,6 +34,9 @@
 //!
 //! [revive]
 //! at_present_point = false   # the default: at the return point
+//!
+//! [route]
+//! points = [[0.0, 0.0], [150.0, -300.0], [-200.0, -880.0]]   # x, z
 //! ```
 //!
 //! Only `[server]` is needed. A profile holds no password: a key that is
@@ -75,6 +78,9 @@ pub struct Profile {
     pub town: Option<TownProfile>,
     /// Coming back from death; absent for none.
     pub revive: Option<ReviveProfile>,
+    /// The way from where the game puts the character to where it should
+    /// be; absent for none.
+    pub route: Option<RouteProfile>,
 }
 
 /// Where and as whom to play.
@@ -205,6 +211,14 @@ pub struct ReviveProfile {
     pub at_present_point: bool,
 }
 
+/// A route to walk after the character was put somewhere.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteProfile {
+    /// The points, each an x and a z, in the order they are walked.
+    pub points: Vec<Vec<f32>>,
+}
+
 impl Profile {
     /// Reads a profile from a TOML text and checks it.
     pub fn parse(text: &str) -> Result<Profile, String> {
@@ -263,6 +277,18 @@ impl Profile {
         if let Some(loot) = &self.loot {
             for item in &loot.skip {
                 id("loot.skip", *item)?;
+            }
+        }
+        if let Some(route) = &self.route {
+            let whole = route
+                .points
+                .iter()
+                .all(|point| point.len() == 2 && point.iter().all(|n| n.is_finite()));
+            if route.points.is_empty() || !whole {
+                return Err(
+                    "the profile: route.points needs at least one point, each an x and a z"
+                        .to_owned(),
+                );
             }
         }
         if let Some(town) = &self.town {
@@ -433,6 +459,28 @@ mod tests {
             "[game]\nmedia = \"m.pk2\"\n[town]\nsell = [0]\n",
             "[game]\nmedia = \"m.pk2\"\n[town]\nmax_stacks = 0\n",
             "[game]\nmedia = \"m.pk2\"\n[town]\nnpc = \"\"\n",
+        ] {
+            assert!(Profile::parse(&format!("{base}{more}")).is_err(), "{more}");
+        }
+    }
+
+    #[test]
+    fn reads_a_route() {
+        let base = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n";
+        let profile = Profile::parse(&format!(
+            "{base}[route]\npoints = [[0.0, 1.5], [-2.0, 3.0]]\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            profile.route.unwrap().points,
+            [vec![0.0, 1.5], vec![-2.0, 3.0]]
+        );
+        for more in [
+            "[route]\n",
+            "[route]\npoints = []\n",
+            "[route]\npoints = [[1.0]]\n",
+            "[route]\npoints = [[1.0, 2.0, 3.0]]\n",
+            "[route]\npoints = [[1.0, inf]]\n",
         ] {
             assert!(Profile::parse(&format!("{base}{more}")).is_err(), "{more}");
         }

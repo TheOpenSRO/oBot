@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use obot_core::{Behaviour, Bot, Buffs, Hunt, Loot, Position, Protect, Revive, Stock, Town};
+use obot_core::{
+    Behaviour, Bot, Buffs, Hunt, Loot, Position, Protect, Revive, Route, Stock, Town, Waypoint,
+};
 use obot_link_clientless::{ClientlessLink, Session};
 
 use crate::profile::Profile;
@@ -152,6 +154,18 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>) -> Setup {
                     .to_owned(),
             ),
         }
+    }
+    if let Some(wanted) = &profile.route {
+        // The profile's check left only points of an x and a z.
+        let points = wanted
+            .points
+            .iter()
+            .filter(|point| point.len() == 2)
+            .map(|point| Waypoint {
+                x: point[0],
+                z: point[1],
+            });
+        out.push(Box::new(Route::new(points)));
     }
     if let Some(wanted) = profile.revive {
         let mut revive = Revive::new();

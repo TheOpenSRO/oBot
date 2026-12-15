@@ -37,6 +37,9 @@ max_stacks = 40
 
 [revive]
 at_present_point = false
+
+[route]
+points = [[0.0, 0.0], [150.0, -300.0], [-200.0, -880.0]]
 ```
 
 Only `[server]` is needed; a section that is left out turns that part off.
@@ -61,9 +64,12 @@ Only `[server]` is needed; a section that is left out turns that part off.
 | `town.npc` | Walk to the NPC of this name before trading. When it is not in view within 15 seconds of the arrival, the character trades where it stands. |
 | `revive` | A dead character asks to be revived, at its return point, or with `at_present_point = true` where it lies. |
 
-A character goes to town only by return scroll, and does not walk back by
-itself: with `hunt.area` the hunt walks back to the area, in a straight line.
-Finding a way around what stands between is not built yet.
+| `route.points` | The way back, as points of x and z. After the character was put somewhere (at its arrival, after a return scroll, after a death) it joins the route at the nearest point, if one is within 150 units, and walks it to the end without stopping to fight. It gives up when it comes no nearer to a point for 30 seconds. |
+
+A character goes to town only by return scroll. The way back is the route
+you give it; without one, a hunt with `hunt.area` walks back to the area in
+a straight line. Finding a way by itself around what stands between is not
+built yet.
 
 ## The password
 
