@@ -38,8 +38,6 @@ Early. What is built today:
 | Through a running client | With `[bridge]` in a profile, `obot` attaches to an OpenSRO client on the same machine (v0.1.680 or later, its bot bridge turned on) and plays its character through it: the client walks, fights and picks up as if you had clicked. Hunting and picking up ran through a real client; selling and depositing are not spoken yet ([docs/PROFILE.md](docs/PROFILE.md)) |
 | Built in (`obot-godot`) | The same bot as a library the game loads (OpenSRO v0.1.681 or later): a Bot window in the game's System menu starts and stops it, and the server is asked first. Run inside a client on Linux x86_64; the library is not shipped with the game yet, and its settings are a file, not a window ([docs/PROFILE.md](docs/PROFILE.md)) |
 
-It cannot play a character yet.
-
 ## Building
 
 ```
