@@ -1,0 +1,14 @@
+/target
+**/*.rs.bk
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Game data is never committed (AGENTS.md). Players bring their own archives.
+*.pk2
+*.pk3
+
+# Local profiles hold account names and passwords.
+/profiles/
+*.profile.toml

@@ -1,0 +1,16 @@
+[package]
+name = "obot-cli"
+description = "oBot's command-line program"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "obot"
+path = "src/main.rs"
+
+[lints]
+workspace = true

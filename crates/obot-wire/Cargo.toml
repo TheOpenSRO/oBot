@@ -1,0 +1,12 @@
+[package]
+name = "obot-wire"
+description = "OpenSRO's client-server frame codec, for oBot's clientless link"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

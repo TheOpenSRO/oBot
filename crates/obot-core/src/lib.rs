@@ -1,0 +1,28 @@
+//! oBot's engine.
+//!
+//! The engine knows nothing about sockets, windows or Godot. It sees the game
+//! through one seam, [`GameLink`]: events come in, actions go out. Three
+//! links are planned (docs/ARCHITECTURE.md): embedded in the OpenSRO client,
+//! attached to a running client, and clientless. Every one of them drives
+//! this same engine, which is what keeps the built-in bot and the desktop bot
+//! from drifting apart.
+//!
+//! - [`link`]: the seam, with a [`link::LoopbackLink`] for tests.
+//! - [`world`]: what the bot currently knows about the game.
+//! - [`behaviour`]: one unit of decision making (drink a potion, pick a
+//!   target, walk the script).
+//! - [`engine`]: the loop that feeds events to the world and the behaviours
+//!   and sends the actions they choose.
+//!
+//! The engine is deterministic: time is passed in, never read from a clock,
+//! so a recorded session replays to the same actions.
+
+pub mod behaviour;
+pub mod engine;
+pub mod link;
+pub mod world;
+
+pub use behaviour::{Behaviour, Lane};
+pub use engine::{Bot, RunState, StepReport};
+pub use link::{Action, GameEvent, GameLink, LinkError, LinkKind};
+pub use world::{Entity, EntityId, EntityKind, Position, Vitals, World};

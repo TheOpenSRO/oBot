@@ -1,0 +1,51 @@
+# oBot
+
+The official automation plugin for [OpenSRO](https://github.com/TheOpenSRO/OpenSRO).
+
+One bot engine, three ways to run it:
+
+- **Built in.** Inside the OpenSRO client, as part of the game's own interface.
+- **Desktop.** A separate program attached to a running OpenSRO client.
+- **Clientless.** No game client at all.
+
+The engine, the settings and the plugins are the same in all three, so a
+profile made in one works in the others.
+
+oBot does not inject into the game or sit between the client and the server.
+OpenSRO supports it directly, which is what the older bots for this kind of
+game never had.
+
+## Status
+
+Early. What is built today:
+
+| Piece | State |
+|---|---|
+| Engine core (`obot-core`): world model, behaviours, the link seam | Built, tested |
+| Frame codec (`obot-wire`): OpenSRO's client-server framing | Built, tested |
+| `obot` command-line program | Prints its version; cannot connect to a game yet |
+| Links to the game, the API, the desktop app, plugins, the built-in bot | Designed, not built ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
+
+It cannot play a character yet.
+
+## Building
+
+```
+cargo test --workspace
+cargo run -p obot-cli -- version
+```
+
+The compiler version is pinned in `rust-toolchain.toml`; `rustup` installs it
+on first use. CI builds and tests Windows, macOS and Linux on x86-64 and arm64.
+
+## Documents
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit, what is
+  decided and what is still open.
+- [docs/FEATURES.md](docs/FEATURES.md): the feature checklist the bot is
+  built against.
+- [AGENTS.md](AGENTS.md): the rules for working in this repository.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

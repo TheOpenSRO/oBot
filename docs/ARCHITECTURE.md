@@ -1,0 +1,147 @@
+# oBot architecture
+
+Labels used here: **BUILT** (in this repository, tested), **DECIDED** (the
+direction, not built yet), **PROPOSED** (a recommendation waiting for a
+decision), **OPEN** (not yet thought through).
+
+## The shape
+
+```
+  desktop app     in-game windows     obot CLI     plugins     remote / cloud
+       \               |                 |            |             /
+        +--------------+-----------------+------------+------------+
+                                   API
+                    commands, queries, one event stream
+                                    |
+                                 engine
+               world model, behaviours, scripts, profiles
+                                    |
+                                GameLink
+                 +------------------+------------------+
+              embedded            bridge           clientless
+         inside the client   beside a running    no client: speaks
+           (GDExtension)     client, over the     the game's wire
+                             client's bot bridge
+```
+
+Two rules hold the design together.
+
+1. **One engine.** Every way of running the bot drives the same `obot-core`.
+   The built-in bot is not a second, smaller bot: it is the same engine
+   behind a different link and a different front end.
+2. **Every front end is an API client.** The desktop app, the in-game
+   windows, the CLI, plugins and remote management all use the same
+   commands, queries and event stream. Nothing can be done from the desktop
+   app that a plugin or a remote service cannot also do.
+
+## The engine (BUILT: `crates/obot-core`)
+
+- `GameLink` is the seam: `poll()` returns the next `GameEvent`, `act()`
+  hands over an `Action`. The engine never sees an opcode or a Godot node.
+- `World` is built only from events, so every link gives the same world for
+  the same session.
+- A `Behaviour` is one unit of decision making. Built-in features and
+  plugins are both behaviours.
+- `Bot::step(now)` reads events, updates the world, and asks the behaviours
+  of each **lane** in priority order. Lanes are capacities that do not get in
+  each other's way: `Body` (walk, attack, cast, pick up, talk) and `Instant`
+  (potions, chat, answering an invitation). One action per lane per step, so
+  a potion is never delayed by an attack.
+- Time is an argument. The engine reads no clock and starts no thread, so a
+  recorded session replays to the same actions. That is the main tool for
+  making the bot reliable: a bug report becomes a replay and then a test.
+
+The event and action vocabulary is small on purpose. Each addition lands
+together with the link code that produces or performs it.
+
+## The three links
+
+| Link | For | How it reaches the game | State |
+|---|---|---|---|
+| Clientless | bot farms, weak machines, servers | speaks OpenSRO's wire itself (`obot-wire`) | codec BUILT, link DECIDED |
+| Bridge | the desktop app beside a visible client | a local connection to the client's bot bridge | DECIDED |
+| Embedded | the built-in bot | in the client's process, as a GDExtension | DECIDED |
+
+Order of work: clientless first (it needs nothing from the client and is
+testable against a local server from day one), then the bridge, then
+embedded.
+
+### What OpenSRO adds for the bot (PROPOSED, built in OpenSRO's repository)
+
+- **A bot bridge in the client.** Off by default. When on, the client
+  publishes the game events it has already decoded and accepts actions
+  through the same code paths its own windows use. Both the bridge link and
+  the embedded link sit on it. No injection and no packet proxy.
+- **Bots say that they are bots.** A bot's session declares itself to the
+  server, and the server's operator sets the policy: allowed, built-in only,
+  or refused, with limits per account or address. Honest declaration plus an
+  operator switch replaces the detect-and-evade cycle.
+- **Shared data readers.** oBot reads the player's own archives for item,
+  skill and monster tables and for the navmesh. OpenSRO's Rust readers
+  (`native/src/core`) already do this. PROPOSED: publish that core as a
+  crate both projects depend on, rather than a second copy here.
+
+## The API (DECIDED in outline)
+
+- One schema, written as Protocol Buffers and served over gRPC, as OpenSRO's
+  own protocol decision already plans for its bot API. Versioned by package
+  (`obot.v1`); CI rejects breaking changes.
+- Local use: a local socket, or loopback with a token. Remote use: TLS.
+- gRPC-Web on the same port for browser front ends.
+- Multi-bot management and remote access are API clients like any other.
+  The engine has no special case for them.
+
+## The desktop app (PROPOSED: egui / eframe)
+
+Rust, one static binary, no web view, builds on all six targets. It fits a
+dense tool: tables, tabs, a map canvas with pan and zoom. The cost is a
+non-native look.
+
+The in-game windows are not this app. They are Godot windows in the OpenSRO
+client's own style, talking to the embedded engine through the same API.
+
+## Plugins (PROPOSED)
+
+- **Python:** a separate process speaking the API, with an optional bundled
+  interpreter. The bot's binaries then never link libpython, a plugin crash
+  cannot take the bot down, and plugins can use any package. Per-event
+  latency is the cost; the host filters events so a plugin gets only what it
+  subscribed to.
+- **Rust:** either the same way (an API client), or in-process as a
+  WebAssembly component (wasmtime, a WIT interface), which is sandboxed and
+  gives one plugin file that runs on every platform.
+- OPEN: whether to offer a compatibility layer that lets plugins written for
+  other bots' Python interfaces run with small changes.
+
+## Navigation (DECIDED in outline)
+
+Path finding is built on the game's own navmesh, read from the player's
+archives: region meshes, object meshes, and the edges between them, the same
+data OpenSRO's client walks on. Routes between towns and through teleports
+are a graph on top.
+
+The community's Silkroad-NavLink waypoint file is AGPL. It is not vendored,
+embedded or ported here. If it is used at all it would be as optional data
+the user downloads, behind oBot's own loader. OPEN.
+
+## Platforms
+
+Windows, macOS and Linux, each on x86-64 and arm64. CI builds and tests all
+six on native runners. Anything that makes a target hard (a C dependency, a
+system web view, an interpreter that must be linked) is weighed against
+that.
+
+## Planned crates
+
+| Crate | What | State |
+|---|---|---|
+| `obot-core` | engine | BUILT |
+| `obot-wire` | frame codec | BUILT |
+| `obot-cli` | `obot` | BUILT (version only) |
+| `obot-link-clientless` | login, lobby, world over the wire | next |
+| `obot-api` | schema, server, client | DECIDED |
+| `obot-data` | item, skill, monster tables from the player's archives | DECIDED |
+| `obot-nav` | navmesh path finding | DECIDED |
+| `obot-gui` | desktop app | PROPOSED |
+| `obot-plugin` | plugin host | PROPOSED |
+| `obot-godot` | GDExtension for the embedded link | DECIDED |

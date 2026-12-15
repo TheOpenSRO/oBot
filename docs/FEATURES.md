@@ -1,0 +1,170 @@
+# Feature checklist
+
+The target is everything a player expects from the established bots for this
+kind of game, with phBot as the reference for breadth. The list was compiled
+from phBot's public user guide (guide.phbot.org) and public plugin
+documentation (plugins.phbot.org), and from the community plugins players
+install alongside it. It describes what those features do, not how any other
+program implements them (AGENTS.md, "No code from other bots").
+
+Every row is **not built** unless it says otherwise. A row is ticked only
+when it works against a running OpenSRO server through at least one link.
+
+Some rows exist only because other games' servers fight bots (captcha
+solving, anti-AFK answers, hiding from GMs, proxies per bot). They are left
+out: OpenSRO supports the bot directly.
+
+## Session
+
+- [ ] Log in, pick or create a character, enter the world
+- [ ] Relog after a disconnect; start the bot on login; return to town on login
+- [ ] Clientless play
+- [ ] Switch a running session between clientless and client without losing the character's place
+- [ ] Command-line start with account, character, profile and mode
+- [ ] Profiles: create, rename, delete, switch; one per character by default
+- [ ] Auto configure: sensible defaults from the character's build and weapon
+- [ ] Several bots in one program, with a login queue
+
+## Protection
+
+- [ ] HP, MP and vigor potions at thresholds; universal and abnormal-state pills
+- [ ] Pet recovery, revive, feed and cure items
+- [ ] Return to town when: potions, pills, arrows or bolts, or speed scrolls run low; inventory or pick pet full; weapon, shield or armour durability low; dead; not resurrected within a time; nothing attacked for a time; party below a size; a unique appears; the job transport dies; on a schedule
+- [ ] Stop or disconnect when: N deaths; attacked by a player; murder status; on a schedule
+- [ ] Resurrection: accept (from anyone or party only), use a scroll, return immediately if dead outside the training area
+- [ ] Berserk: on chosen monster types, when N monsters attack, during scripts
+- [ ] Use chosen scrolls while idle, botting or tracing
+- [ ] Stat points: automatic allocation per level
+- [ ] Switch to a spare weapon when the main one breaks
+
+## Training
+
+- [ ] Named training areas: centre, radius, separate pick radius; polygon areas
+- [ ] Switch training area by character level
+- [ ] Choose a level-appropriate monster area automatically
+- [ ] Walk script from town to the area; record a script by walking it
+- [ ] Path finding on the navmesh: around obstacles, to items behind obstacles, between towns through teleports
+- [ ] Stuck handling: step back, then return
+- [ ] Ride to the area; remount where riding is allowed
+- [ ] Equip better items as they drop
+- [ ] Reverse return after death or after a town visit
+- [ ] Monster summon scrolls; wait for strong summons to die
+
+## Attack and skills
+
+- [ ] Skill list per monster type, in order; imbue
+- [ ] Monster preferences by type and by name; attack weaker first; avoid chosen monsters
+- [ ] Kill-steal switch; protect party members
+- [ ] Buffs: keep up, recast while attacking, emergency buffs at low HP or MP or many attackers, cure bad status
+- [ ] Party buffs per player, within a radius
+- [ ] Resurrect party members; heal a member, the group, or self at thresholds
+- [ ] Lure: walk out and back, cast a lure skill, stop conditions by party state and monster count
+- [ ] Movement skills while travelling
+- [ ] Weapon detection and switching per skill
+- [ ] Attack log: who attacked or killed the character
+
+## Pets
+
+- [ ] Attack pet: summon, revive, protect, passive mode
+- [ ] Pick pet: pick by the filter; character picks when the pet is full or away
+- [ ] Summon rules by place (town only, training area only)
+
+## Items
+
+- [ ] Pick filter over the whole item table: pick, sell, store, store in guild storage, drop, per item and per category
+- [ ] Filter by rarity, plus value and blue attributes
+- [ ] Pick own, party or anyone's drops; pick before fighting
+- [ ] Store gold above an amount; take gold when short
+- [ ] Sort the inventory; merge and split stacks
+- [ ] Inventory, storage, guild storage and pet inventory views
+
+## Town
+
+- [ ] Town loop: repair, sell, store, buy, in each town
+- [ ] Buy list with quantities, from any NPC that sells the item
+- [ ] Sell surplus potions and ammunition; drop items marked to drop
+- [ ] Guild storage with retries and a skip rule
+- [ ] Dismantle chosen items before selling
+- [ ] Custom town scripts
+
+## Party, guild, academy
+
+- [ ] Party: accept and invite by list or all; party type; leave rules; accept only at the training area
+- [ ] Party matching: form an entry, re-form on a timer, join by number, name or title
+- [ ] Paid party seats: time bought by exchange, kick on non-payment, blacklist
+- [ ] Union party lists
+- [ ] Guild: accept invites, invite above a level, member and notice views
+- [ ] Academy: accept and invite rules, matching, graduate at a level
+
+## Players
+
+- [ ] Nearby players with their gear
+- [ ] Trace a player: follow, attack and pick while following, buffs while following
+- [ ] Exchange window: requests, items and gold, confirm and approve
+
+## Quests
+
+- [ ] Quest list; turn in automatically; abandon
+- [ ] Take chosen quests; turn in on the way or by returning
+- [ ] Walk to quest NPCs by path finding
+- [ ] Repeatable and daily quests by script
+
+## Economy
+
+- [ ] Alchemy: plus queue with stop value, attempt limit, delays, and each lucky or protective item from a chosen plus upward
+- [ ] Attribute stones and blue stones with stop values
+- [ ] Dismantle, disjoint, and crafting queues
+- [ ] Stall: saved prices, open on login or before the town loop, fill from a filter, sold log
+- [ ] Job trade loops: start and end town, goods amount, repeat count, fight off thieves, transport rules
+
+## Mastery
+
+- [ ] Raise masteries and skills automatically, keeping a level gap
+
+## Map and statistics
+
+- [ ] World and cave map with the character, monsters, players, drops and the training area
+- [ ] Set the training area, record a polygon, open storage or a teleporter from the map
+- [ ] Statistics: experience, skill points and gold per hour, kills, drops by item
+
+## Dungeons and events
+
+- [ ] Forgotten World and the other instanced dungeons
+- [ ] Battle Arena registration
+- [ ] The repeatable event quests OpenSRO runs
+
+## Notifications and control
+
+- [ ] Alerts: unique in range, rare drop, attacked, died, private message, returning to town, transport died; sound, desktop toast, and the API's event stream
+- [ ] Conditions: if-then rules that run whether the bot is started or stopped
+- [ ] Key bindings: start, stop, trace, get position, call a plugin
+- [ ] Chat: every channel, private messages, notes, block list; chat commands from party members
+- [ ] Remote control and monitoring through the API
+
+## Scripts
+
+One command per line, comma-separated. The reference set to match:
+
+`walk`, `teleport`, `wait`, `cast`, `use`, `recall`, `mount`, `dismount`,
+`terminate`, the NPC visits (blacksmith, herbalist, stable, storage, guild
+storage, grocery, protector), storage take-only and store-only, consignment,
+`stall`, run another script, `quest`, the job trade commands, `stop`,
+`disconnect`, `profile`, and any command a plugin registers.
+
+OPEN: whether oBot reads other bots' script files as they are.
+
+## Plugins
+
+What a plugin must be able to do, as a floor:
+
+- [ ] Events: connected, disconnected, joined the game, teleported, a tick, unloading, chat, and the game events above
+- [ ] Read: character, position, inventory and storages, skills and masteries, quests, party, guild, academy, pets, monsters, drops, NPCs and their goods, and the static item, monster and skill tables
+- [ ] Control: start and stop the bot, trace, trade and alchemy; profiles; the training area; movement and path generation; run a script
+- [ ] Register script commands, key bindings and settings pages
+- [ ] Chat on every channel; notifications and log lines
+
+Beyond the floor, and the main thing the older plugin interfaces lack:
+
+- [ ] **Actions as calls, not packets:** select a target, cast a skill, use or move an item, talk to an NPC, buy, sell, teleport. A plugin never writes an opcode.
+- [ ] Completion results for actions that take time
+- [ ] Other players visible to plugins, as the game shows them to the client

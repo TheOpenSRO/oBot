@@ -1,0 +1,183 @@
+//! The seam between the engine and the game.
+//!
+//! A [`GameLink`] turns whatever the game says into [`GameEvent`]s and
+//! carries out [`Action`]s. The engine never sees an opcode or a Godot node,
+//! so the same behaviours run embedded in the client, attached to it, or
+//! clientless.
+//!
+//! The vocabulary here is deliberately small. It grows one event or action
+//! at a time, each added together with the link code that produces or
+//! performs it, so nothing in it is a guess about the game.
+
+use std::collections::VecDeque;
+use std::fmt;
+
+use crate::world::{EntityId, EntityKind, Position, Vitals};
+
+/// How a link reaches the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkKind {
+    /// Inside the OpenSRO client's process: the built-in bot.
+    Embedded,
+    /// A separate program attached to a running OpenSRO client through the
+    /// client's own bot bridge.
+    Bridge,
+    /// No client: the link speaks the game's wire itself.
+    Clientless,
+    /// A link that is not connected to a game: tests and replays.
+    Loopback,
+}
+
+/// Something that happened in the game.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum GameEvent {
+    /// The link has a live connection to the game.
+    Connected,
+    /// The connection is gone. Everything the bot knew is stale.
+    Disconnected,
+    /// The character entered the world, or arrived somewhere after a
+    /// teleport.
+    EnteredWorld {
+        /// The character's own id.
+        me: EntityId,
+        /// Where it stands.
+        position: Position,
+    },
+    /// The character left the world (back to character select, or about to
+    /// teleport).
+    LeftWorld,
+    /// The character's health and mana changed.
+    Vitals(Vitals),
+    /// The character's own position changed.
+    SelfMoved {
+        /// Where it is now.
+        position: Position,
+    },
+    /// A body came into view.
+    EntityAppeared {
+        /// Its id.
+        id: EntityId,
+        /// What it is.
+        kind: EntityKind,
+        /// Where it is.
+        position: Position,
+    },
+    /// A body in view moved.
+    EntityMoved {
+        /// Its id.
+        id: EntityId,
+        /// Where it is now.
+        position: Position,
+    },
+    /// A body in view died.
+    EntityDied {
+        /// Its id.
+        id: EntityId,
+    },
+    /// A body left view or was removed.
+    EntityGone {
+        /// Its id.
+        id: EntityId,
+    },
+}
+
+/// Something the bot asks the game to do for its character.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Action {
+    /// Walk to a point.
+    MoveTo(Position),
+    /// Attack a body with the plain attack.
+    Attack(EntityId),
+    /// Pick up an item lying on the ground.
+    PickUp(EntityId),
+    /// Use the item in an inventory slot.
+    UseItem {
+        /// The inventory slot.
+        slot: u8,
+    },
+}
+
+/// Why a link could not deliver an event or perform an action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkError {
+    /// The link has no connection to the game.
+    NotConnected,
+    /// This link cannot perform this action at all.
+    Unsupported,
+    /// The link failed; the text says how.
+    Failed(String),
+}
+
+impl fmt::Display for LinkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LinkError::NotConnected => f.write_str("the link is not connected to the game"),
+            LinkError::Unsupported => f.write_str("the link does not support this action"),
+            LinkError::Failed(why) => write!(f, "the link failed: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for LinkError {}
+
+/// A connection to the game, however it is made.
+pub trait GameLink {
+    /// How this link reaches the game.
+    fn kind(&self) -> LinkKind;
+
+    /// The next event the game produced, or `Ok(None)` when there is none
+    /// right now. Never blocks.
+    fn poll(&mut self) -> Result<Option<GameEvent>, LinkError>;
+
+    /// Asks the game to perform an action. Returning `Ok` means the request
+    /// was handed over, not that the game accepted it: the outcome arrives
+    /// as events.
+    fn act(&mut self, action: Action) -> Result<(), LinkError>;
+}
+
+/// A link to no game at all: events are queued by hand and actions are
+/// recorded. For tests, replays and plugin authors.
+#[derive(Debug, Default)]
+pub struct LoopbackLink {
+    events: VecDeque<GameEvent>,
+    actions: Vec<Action>,
+}
+
+impl LoopbackLink {
+    /// A link with no events queued.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Queues an event for the engine to read.
+    pub fn push_event(&mut self, event: GameEvent) {
+        self.events.push_back(event);
+    }
+
+    /// Every action the engine has sent, oldest first.
+    pub fn actions(&self) -> &[Action] {
+        &self.actions
+    }
+
+    /// Returns the recorded actions and forgets them.
+    pub fn take_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.actions)
+    }
+}
+
+impl GameLink for LoopbackLink {
+    fn kind(&self) -> LinkKind {
+        LinkKind::Loopback
+    }
+
+    fn poll(&mut self) -> Result<Option<GameEvent>, LinkError> {
+        Ok(self.events.pop_front())
+    }
+
+    fn act(&mut self, action: Action) -> Result<(), LinkError> {
+        self.actions.push(action);
+        Ok(())
+    }
+}

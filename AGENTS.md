@@ -1,0 +1,53 @@
+# Working on oBot
+
+oBot is the automation plugin for OpenSRO: a Rust workspace holding one bot
+engine and the programs that host it. This file is what a contributor or an
+agent needs before changing anything. Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+next.
+
+## Hard rules
+
+- **Never commit game data.** No `.pk2`, no extracted tables, maps or
+  textures, not even as test fixtures. Players bring their own archives and
+  oBot reads them at run time. Tests use synthetic values.
+- **No code from other bots.** Other bots are studied for what they do, from
+  their public documentation and from using them. Nothing decompiled,
+  disassembled or copied from another bot's program or source goes into this
+  repository, and neither does any AGPL or GPL code or data: oBot is MIT.
+- **Never present a guess as a fact.** An opcode, a field layout, a timing or
+  a formula goes in only when it was taken from OpenSRO's code or documents
+  or measured against a running OpenSRO server. Say which. If it is neither,
+  leave it out.
+- **The engine stays free of I/O.** `obot-core` has no sockets, no clock, no
+  threads and no dependencies on a link, a UI or Godot. Time is passed in.
+- **No `unsafe`** in the workspace (it is forbidden by the workspace lints).
+  A crate that must have it, such as the Godot binding, opts in by itself and
+  says why.
+- **Passwords and tokens never reach a log, an event or the API's output.**
+
+## Before a commit
+
+```
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+```
+
+CI runs the same on six targets. A change is not done until it builds on all
+of them.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/obot-core` | The engine: world model, behaviours, the `GameLink` seam. |
+| `crates/obot-wire` | OpenSRO's frame codec, sans-I/O. |
+| `crates/obot-cli` | The `obot` program. |
+| `docs/` | Architecture and the feature checklist. |
+
+## Changes that belong in OpenSRO
+
+When the bot needs something from the game (an event the client does not
+expose, a server rule), the change is made in OpenSRO, by OpenSRO's own
+procedure, and oBot uses the result. oBot does not work around the game.
