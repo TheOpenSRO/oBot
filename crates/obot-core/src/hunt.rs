@@ -59,6 +59,10 @@ pub const ENGAGED: Duration = Duration::from_secs(5);
 /// it. The time is this behaviour's own choice.
 pub const STRUCK_MEMORY: Duration = Duration::from_secs(10);
 
+/// How long a monster seen in somebody else's fight is left to them after
+/// the last sign of it. The time is this behaviour's own choice.
+pub const TAKEN_MEMORY: Duration = Duration::from_secs(10);
+
 /// The distance on the ground at which a blow surely reaches: a player
 /// character's radius of 4 and the 2 units the server allows.
 pub const NEAR: f32 = 6.0;
@@ -179,6 +183,12 @@ pub struct Hunt {
     /// The area as the game's minimap shows it, its centre's X and Y and
     /// its radius, placed in the character's frame at each decision.
     game_area: Option<(f32, f32, f32)>,
+    /// Leave alone a monster somebody else is fighting.
+    leave_taken: bool,
+    /// The monsters told in somebody else's fight since the last decision.
+    taken_now: Vec<EntityId>,
+    /// The monsters in somebody else's fight, and when each was last told.
+    taken: BTreeMap<EntityId, Duration>,
 }
 
 impl Hunt {
@@ -211,6 +221,22 @@ impl Hunt {
     /// character. See [`GameEvent::EntityRank`].
     pub fn skipping_ranks(mut self, ranks: impl IntoIterator<Item = u8>) -> Self {
         self.skip_ranks.extend(ranks);
+        self
+    }
+
+    /// Leaves alone a monster somebody else is fighting: one that struck
+    /// at another character or at another's pet, or that another character
+    /// used a skill on, within [`TAKEN_MEMORY`]. One that strikes the
+    /// character is still fought, and so is one the character's blows
+    /// landed on before the other fight was told. The character's party
+    /// and its own pets are not somebody else.
+    ///
+    /// A plain swing of another player's is told to the others only as the
+    /// monster's damage, without who struck (OpenSRO's `OpMonsterDamaged`),
+    /// and the character's own pet and lasting states are told the same
+    /// way: such a fight is seen once the monster strikes back.
+    pub fn leaving_taken(mut self) -> Self {
+        self.leave_taken = true;
         self
     }
 
@@ -383,6 +409,7 @@ impl Hunt {
             && entity
                 .rank
                 .is_none_or(|rank| !self.skip_ranks.contains(&rank))
+            && !(self.leave_taken && self.taken.contains_key(&entity.id))
     }
 
     /// The nearest living monster that struck the character of late,
@@ -447,8 +474,16 @@ impl Behaviour for Hunt {
         self.target.is_some()
     }
 
-    fn on_event(&mut self, _world: &World, event: &GameEvent) {
+    fn on_event(&mut self, world: &World, event: &GameEvent) {
         match event {
+            GameEvent::Fighting { monster, with } => {
+                let ours = world.me() == Some(*with)
+                    || world.party().is_some_and(|party| party.has(*with))
+                    || world.pets().any(|pet| pet.id == *with);
+                if !ours && !self.taken_now.contains(monster) {
+                    self.taken_now.push(*monster);
+                }
+            }
             GameEvent::AttackLanded { target, .. } if Some(*target) == self.target => {
                 self.landed = true;
             }
@@ -493,6 +528,8 @@ impl Behaviour for Hunt {
                 self.forget_target();
                 self.struck_now.clear();
                 self.struck.clear();
+                self.taken_now.clear();
+                self.taken.clear();
                 self.arrived = true;
                 // Put somewhere else: a way home found before leads from
                 // where the character no longer is.
@@ -505,6 +542,8 @@ impl Behaviour for Hunt {
                 self.forget_target();
                 self.struck_now.clear();
                 self.struck.clear();
+                self.taken_now.clear();
+                self.taken.clear();
             }
             _ => {}
         }
@@ -533,6 +572,25 @@ impl Behaviour for Hunt {
                     .entity(*id)
                     .is_some_and(|e| e.kind == EntityKind::Monster && e.alive)
         });
+        for id in std::mem::take(&mut self.taken_now) {
+            self.taken.insert(id, now);
+        }
+        self.taken.retain(|id, at| {
+            now.saturating_sub(*at) < TAKEN_MEMORY && world.entity(*id).is_some_and(|e| e.alive)
+        });
+        // A target somebody else turns out to be fighting is theirs, unless
+        // the character's blows landed on it first or it strikes the
+        // character.
+        if self.leave_taken
+            && self.target.is_some_and(|id| {
+                self.taken.contains_key(&id)
+                    && !self.struck.contains_key(&id)
+                    && !self.landed
+                    && self.landed_at.is_none()
+            })
+        {
+            self.forget_target();
+        }
         // A monster that strikes the character goes before one the
         // character is only walking to. A fight whose blows land is
         // finished first.
@@ -762,6 +820,127 @@ mod tests {
         world.apply(&GameEvent::EntityGone { id: lynx });
         hunt.decide(&world, secs(5.0));
         assert_eq!(hunt.target(), Some(wolf));
+    }
+
+    fn fighting(monster: EntityId, with: i64) -> GameEvent {
+        GameEvent::Fighting {
+            monster,
+            with: EntityId::object(with),
+        }
+    }
+
+    #[test]
+    fn leaves_a_monster_somebody_else_is_fighting() {
+        let mut world = world_at(0.0, 0.0);
+        world.apply(&GameEvent::SelfId(EntityId::object(7)));
+        let far = monster(&mut world, 1, "Wolf", 40.0, 0.0);
+        let near = monster(&mut world, 2, "Wolf", 10.0, 0.0);
+        let mut hunt = Hunt::any().leaving_taken();
+        hunt.on_event(&world, &fighting(near, 50));
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(hunt.target(), Some(far), "the near wolf is another's");
+
+        // The switch off: the nearest, whoever fights it.
+        let mut rude = Hunt::any();
+        rude.on_event(&world, &fighting(near, 50));
+        rude.decide(&world, secs(0.0));
+        assert_eq!(rude.target(), Some(near));
+
+        // Past the memory with no new sign, it is anybody's again.
+        let mut hunt = Hunt::any().leaving_taken();
+        hunt.on_event(&world, &fighting(near, 50));
+        hunt.decide(&world, secs(0.0));
+        hunt.forget_target();
+        hunt.decide(&world, secs(0.0) + TAKEN_MEMORY);
+        assert_eq!(hunt.target(), Some(near));
+    }
+
+    #[test]
+    fn its_own_party_and_pets_and_itself_are_not_somebody_else() {
+        let mut world = world_at(0.0, 0.0);
+        world.apply(&GameEvent::SelfId(EntityId::object(7)));
+        world.apply(&GameEvent::PartyJoined(crate::world::Party {
+            id: 1,
+            leader: EntityId::object(7),
+            flags: crate::world::PartyFlags::default(),
+            members: vec![crate::world::PartyMember {
+                id: EntityId::object(8),
+                name: "Pal".to_owned(),
+                level: None,
+                health_tenths: None,
+                mana_tenths: None,
+                guild: None,
+            }],
+        }));
+        world.apply(&GameEvent::PetOut(crate::world::Pet {
+            id: EntityId::object(9),
+            kind: crate::world::PetKind::Fighter,
+            name: None,
+            health: 100,
+            max_health: None,
+            hunger: None,
+            level: None,
+            item_slot: None,
+        }));
+        monster(&mut world, 1, "Wolf", 40.0, 0.0);
+        let near = monster(&mut world, 2, "Wolf", 10.0, 0.0);
+        let mut hunt = Hunt::any().leaving_taken();
+        for with in [7, 8, 9] {
+            hunt.on_event(&world, &fighting(near, with));
+        }
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(hunt.target(), Some(near));
+    }
+
+    #[test]
+    fn gives_up_a_target_another_takes_first_but_not_one_it_struck_first() {
+        let mut world = world_at(0.0, 0.0);
+        let far = monster(&mut world, 1, "Wolf", 40.0, 0.0);
+        let near = monster(&mut world, 2, "Wolf", 10.0, 0.0);
+        let mut hunt = Hunt::any().leaving_taken();
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(hunt.target(), Some(near));
+        // On the way, another player's skill lands on it: it is theirs.
+        hunt.on_event(&world, &fighting(near, 50));
+        hunt.decide(&world, secs(0.5));
+        assert_eq!(hunt.target(), Some(far));
+
+        // The character's blow landed first: the fight is finished.
+        let mut world = world_at(0.0, 0.0);
+        let near = monster(&mut world, 2, "Wolf", 3.0, 0.0);
+        monster(&mut world, 1, "Wolf", 40.0, 0.0);
+        let mut hunt = Hunt::any().leaving_taken();
+        hunt.decide(&world, secs(0.0));
+        hunt.on_event(
+            &world,
+            &GameEvent::AttackLanded {
+                target: near,
+                damage: 5,
+                critical: false,
+            },
+        );
+        hunt.decide(&world, secs(0.5));
+        hunt.on_event(&world, &fighting(near, 50));
+        hunt.decide(&world, secs(1.0));
+        assert_eq!(hunt.target(), Some(near));
+    }
+
+    #[test]
+    fn fights_a_monster_of_anothers_that_strikes_it() {
+        let mut world = world_at(0.0, 0.0);
+        monster(&mut world, 1, "Wolf", 40.0, 0.0);
+        let near = monster(&mut world, 2, "Wolf", 10.0, 0.0);
+        let mut hunt = Hunt::any().leaving_taken();
+        hunt.on_event(&world, &fighting(near, 50));
+        hunt.on_event(
+            &world,
+            &GameEvent::Struck {
+                by: near,
+                damage: 4,
+            },
+        );
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(hunt.target(), Some(near));
     }
 
     #[test]

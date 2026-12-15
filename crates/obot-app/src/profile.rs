@@ -227,6 +227,9 @@ pub struct HuntProfile {
     /// Go berserk whenever the gauge is full in a fight.
     #[serde(default)]
     pub berserk: bool,
+    /// Leave alone a monster another player is fighting.
+    #[serde(default = "yes")]
+    pub leave_taken: bool,
     /// After this many minutes, read a return scroll and hunt no more.
     pub return_after_minutes: Option<u32>,
 }
@@ -543,8 +546,8 @@ impl Profile {
 
     /// A profile's keys, for a window that edits them: its sections as
     /// one JSON object, with only what the text holds (no default is
-    /// added). Only the text's TOML is checked; [`Profile::check_text`]
-    /// says whether a bot would take it.
+    /// added). Only the text's TOML is checked; [`Profile::parse`] and
+    /// [`Profile::parse_embedded`] say whether a bot would take it.
     pub fn fields_of(text: &str) -> Result<serde_json::Value, String> {
         let table: toml::Table =
             toml::from_str(text).map_err(|e| format!("the profile: {}", e.message()))?;

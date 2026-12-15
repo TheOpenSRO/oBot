@@ -58,7 +58,8 @@ out: OpenSRO supports the bot directly.
 
 - [ ] Skill list per monster type, in order; imbue
 - [ ] Monster preferences by type and by name; attack weaker first; avoid chosen monsters
-- [ ] Kill-steal switch; protect party members
+- [x] Kill-steal switch: `hunt.leave_taken`, on by default, leaves a monster another player is fighting (it struck them, or they used a skill on it); live with two characters on a lane server
+- [ ] Protect party members
 - [ ] Buffs: keep up, recast while attacking, emergency buffs at low HP or MP or many attackers, cure bad status
 - [ ] Party buffs per player, within a radius
 - [ ] Resurrect party members; heal a member, the group, or self at thresholds

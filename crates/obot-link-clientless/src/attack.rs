@@ -32,6 +32,56 @@ pub mod op {
     pub const RESULT: u16 = 0x0061;
     /// Server to everyone in view: a monster's blow at a character.
     pub const MONSTER_ATTACKED: u16 = 0x007d;
+    /// Server to everyone in the caster's zone but the caster: another's
+    /// skill, as it starts and as it acts (OpenSRO's `OpSkillCast`,
+    /// `server/internal/session/friendlycast.go`).
+    pub const SKILL_CAST: u16 = 0x00fa;
+}
+
+/// The fields every [`op::SKILL_CAST`] has.
+const CAST_MIN: usize = 43;
+
+/// A [`op::SKILL_CAST`]'s caster kind for a character.
+pub const CASTER_CHARACTER: u8 = 0;
+
+/// A [`op::SKILL_CAST`]'s target kind for a monster.
+pub const CAST_AT_MONSTER: u8 = 1;
+
+/// One [`op::SKILL_CAST`]: somebody else's skill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cast {
+    /// Who cast it: a character's id, or a monster's.
+    pub caster: i64,
+    /// [`CASTER_CHARACTER`], or 1 for a monster.
+    pub caster_kind: u8,
+    /// The skill.
+    pub skill: i64,
+    /// What it is cast at: none 0, [`CAST_AT_MONSTER`], the ground 2, a
+    /// character 3.
+    pub target_kind: u8,
+    /// The monster or character it is cast at.
+    pub target: i64,
+}
+
+/// Decodes an [`op::SKILL_CAST`]: `{i64 caster, u8 caster kind, i64 skill,
+/// u32 cast id, u8 phase, u8 target kind, i64 target, f32 x, y, z}`, 43
+/// bytes. What follows (the act's blows) is not read.
+pub fn decode_cast(data: &[u8]) -> Result<Cast, CodecError> {
+    if data.len() < CAST_MIN {
+        return Err(CodecError::Truncated("the cast's fixed fields"));
+    }
+    let i64_at = |at: usize| {
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(&data[at..at + 8]);
+        i64::from_le_bytes(bytes)
+    };
+    Ok(Cast {
+        caster: i64_at(0),
+        caster_kind: data[8],
+        skill: i64_at(9),
+        target_kind: data[22],
+        target: i64_at(23),
+    })
 }
 
 /// The fields every [`op::MONSTER_ATTACKED`] has.
@@ -160,6 +210,36 @@ pub fn decode_result(data: &[u8]) -> Result<AttackResult, CodecError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A cast as the server writes it.
+    pub(crate) fn cast_bytes(cast: &Cast) -> Vec<u8> {
+        let mut out = cast.caster.to_le_bytes().to_vec();
+        out.push(cast.caster_kind);
+        out.extend_from_slice(&cast.skill.to_le_bytes());
+        out.extend_from_slice(&3u32.to_le_bytes());
+        out.push(0);
+        out.push(cast.target_kind);
+        out.extend_from_slice(&cast.target.to_le_bytes());
+        out.extend_from_slice(&[0u8; 12]);
+        out
+    }
+
+    #[test]
+    fn reads_a_cast_and_refuses_a_short_one() {
+        let cast = Cast {
+            caster: 8,
+            caster_kind: CASTER_CHARACTER,
+            skill: 3,
+            target_kind: CAST_AT_MONSTER,
+            target: 5,
+        };
+        let mut bytes = cast_bytes(&cast);
+        assert_eq!(bytes.len(), CAST_MIN);
+        assert_eq!(decode_cast(&bytes).unwrap(), cast);
+        bytes.push(0xab);
+        assert_eq!(decode_cast(&bytes).unwrap(), cast, "the act's blows follow");
+        assert!(decode_cast(&bytes[..CAST_MIN - 1]).is_err());
+    }
 
     /// A monster's blow as the server writes one with nothing appended.
     pub(crate) fn blow_bytes(b: &MonsterBlow) -> Vec<u8> {

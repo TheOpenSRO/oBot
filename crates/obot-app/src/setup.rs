@@ -128,6 +128,9 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
             }
             hunt = hunt.same_skill(&ids);
         }
+        if wanted.leave_taken {
+            hunt = hunt.leaving_taken();
+        }
         if let Some(area) = wanted.area {
             hunt = match (area.z, area.y) {
                 (Some(z), _) => hunt.within(

@@ -332,6 +332,15 @@ pub enum GameEvent {
         /// What it took; nothing when it was blocked.
         damage: u32,
     },
+    /// A monster and somebody else are fighting: it struck at them, or
+    /// they used a skill on it. Told of others only: the character's own
+    /// fights are [`GameEvent::Struck`] and [`GameEvent::AttackLanded`].
+    Fighting {
+        /// The monster.
+        monster: EntityId,
+        /// Whom it fights: a character, or a pet.
+        with: EntityId,
+    },
     /// The game refused an attack.
     AttackRefused {
         /// The body the attack was for, when the game or the link can say.

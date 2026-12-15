@@ -1674,7 +1674,6 @@ impl ClientlessLink {
             attack::op::MONSTER_ATTACKED => {
                 let blow = attack::decode_monster_blow(&frame.data)
                     .map_err(decode_failed(frame.opcode))?;
-                // Blows at others in view are theirs.
                 if self.me == Some(blow.target) {
                     if !blow.status_tick {
                         self.events.push_back(GameEvent::Struck {
@@ -1686,6 +1685,27 @@ impl ClientlessLink {
                         current: health_value(blow.target_hp),
                         max: self.max_hp,
                     }));
+                } else {
+                    // A blow at somebody else in view: the monster is in a
+                    // fight of theirs.
+                    self.events.push_back(GameEvent::Fighting {
+                        monster: EntityId::monster(blow.monster),
+                        with: EntityId::object(blow.target),
+                    });
+                }
+            }
+            attack::op::SKILL_CAST => {
+                let cast = attack::decode_cast(&frame.data).map_err(decode_failed(frame.opcode))?;
+                // Another character's skill at a monster: a fight of
+                // theirs.
+                if cast.caster_kind == attack::CASTER_CHARACTER
+                    && cast.target_kind == attack::CAST_AT_MONSTER
+                    && self.me != Some(cast.caster)
+                {
+                    self.events.push_back(GameEvent::Fighting {
+                        monster: EntityId::monster(cast.target),
+                        with: EntityId::object(cast.caster),
+                    });
                 }
             }
             monster::op::LIST_RESULT => {
@@ -5255,7 +5275,7 @@ mod tests {
         );
 
         // A monster's blow at the character is told with the health it
-        // leaves; one at somebody else in view is not the character's.
+        // leaves; one at somebody else in view is a fight of theirs.
         let blow = |target: i64| {
             let bytes = attack::tests::blow_bytes(&attack::MonsterBlow {
                 monster: 5,
@@ -5280,6 +5300,16 @@ mod tests {
             matches!(
                 struck[..],
                 [
+                    GameEvent::Fighting {
+                        monster: EntityId {
+                            space: IdSpace::Monster,
+                            raw: 5
+                        },
+                        with: EntityId {
+                            space: IdSpace::Object,
+                            raw: 8
+                        }
+                    },
                     GameEvent::Struck {
                         by: EntityId {
                             space: IdSpace::Monster,
@@ -5291,6 +5321,43 @@ mod tests {
                 ]
             ),
             "{struck:?}"
+        );
+
+        // Another character's skill at a monster is a fight of theirs; a
+        // skill at a character, or a monster's, is not.
+        let cast = |caster_kind: u8, target_kind: u8| {
+            Frame::new(
+                attack::op::SKILL_CAST,
+                attack::tests::cast_bytes(&attack::Cast {
+                    caster: 8,
+                    caster_kind,
+                    skill: 3,
+                    target_kind,
+                    target: 5,
+                }),
+            )
+            .encode()
+            .unwrap()
+        };
+        to_link
+            .lock()
+            .unwrap()
+            .extend_from_slice(&cast(attack::CASTER_CHARACTER, 3));
+        to_link.lock().unwrap().extend_from_slice(&cast(1, 1));
+        to_link
+            .lock()
+            .unwrap()
+            .extend_from_slice(&cast(attack::CASTER_CHARACTER, attack::CAST_AT_MONSTER));
+        let mut casts = Vec::new();
+        while let Some(event) = link.poll().unwrap() {
+            casts.push(event);
+        }
+        assert_eq!(
+            casts,
+            [GameEvent::Fighting {
+                monster: EntityId::monster(5),
+                with: EntityId::object(8)
+            }]
         );
 
         // A request goes out as the client's own; what the client does not

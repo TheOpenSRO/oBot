@@ -158,6 +158,7 @@ answer it, and oBot says that too and plays.
 | `revive.scroll` | `true`: read a resurrection scroll first, once a death, when the bag holds one. Needs `game.media`. |
 | `revive.wait_seconds` | Lie this many seconds before reviving, for another player to revive the character. |
 | `hunt.berserk` | `true`: go berserk whenever the gauge is full in a fight. |
+| `hunt.leave_taken` | `true` (the default): leave alone a monster another player is fighting, one that struck at another character or at another's pet, or that another character used a skill on, in the last 10 seconds. One that strikes the character is still fought, and so is one the character's blow landed on first. The party and the character's own pets are not another player. A plain swing of another player's is told to the others without who struck, so such a fight is seen once the monster strikes back. `false`: any monster. |
 | `hunt.return_after_minutes` | After this many minutes, read a return scroll and hunt no more. Potions, buffs and pets go on. |
 | `potions.health_below`, `potions.mana_below` | Drink a health or a mana potion under this percentage; a vigor potion when none of that kind is left. Needs `game.media`, as every `potions` key does. |
 | `potions.vigor_health_below`, `potions.vigor_mana_below` | Drink a vigor potion, which restores both, under this percentage of health or of mana. |
