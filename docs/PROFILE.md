@@ -102,6 +102,30 @@ password is asked for.
 
 All of it is OpenSRO's `docs/protocol/bot_bridge.md`.
 
+## Inside the game
+
+From OpenSRO v0.1.681 the game can run oBot in its own process, with no
+second program:
+
+- Put oBot's library (`libobot_godot.so`, `obot_godot.dll` or
+  `libobot_godot.dylib`, built from `crates/obot-godot`) in the game's
+  `native_bin` folder. The System menu (Escape) then has a "Bot" row. The
+  library is not shipped with the game yet, and without it the game shows
+  nothing of the bot.
+- The Bot window starts and stops the bot. It is never on by itself.
+- The profile is `obot.toml` in the game's user folder (the folder that
+  holds `bot_bridge.token`, above). It is read at every start. It has
+  **no** `[server]` and no `[bridge]`: the game is logged in and says
+  which character plays, and a profile that has either is refused. When
+  it names no `[game]` files, the game's own `Media.pk2` and `Data.pk2`
+  are read, if it has them.
+- The game asks the server first, as the built-in kind of bot; an
+  operator can allow that kind alone. Refused, the window says so.
+- What is not spoken through a client's bridge is not spoken here either.
+
+Shown inside a client on Linux x86_64 only: it hunted with the plain attack
+and picked up. Windows, macOS, ARM and an exported game are not shown yet.
+
 oBot always tells the server that it is a bot, before it logs in (OpenSRO's
 `docs/protocol/bot_hello.md`). There is no setting to turn that off. A server
 whose operator allows no bots, or only the game's built-in one, refuses the

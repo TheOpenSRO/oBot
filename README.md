@@ -35,7 +35,8 @@ Early. What is built today:
 | The desktop app (`obot-gui`) | A window onto a served bot, speaking only the API: the character, a map of the bodies in view with click-to-walk, a list of them with attack and pick-up, the bag, and a log of what happens ([docs/GUI.md](docs/GUI.md)). Settings, item names and a map picture are not in it yet |
 | Plugins in Rust | A behaviour of your own, compiled to WebAssembly and run inside the bot in a sandbox: it hears the API's events, sees the bot's state each step and answers with one of the API's actions. One file runs on every platform ([docs/PLUGINS.md](docs/PLUGINS.md)) |
 | Plugins in Python | A program of its own that speaks the API, with the `obot` package in [`python/`](python); `obot serve` starts the ones a profile names and ends them with the bot ([docs/PLUGINS.md](docs/PLUGINS.md)) |
-| The other links to the game, the built-in bot | Designed, not built ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
+| Through a running client | With `[bridge]` in a profile, `obot` attaches to an OpenSRO client on the same machine (v0.1.680 or later, its bot bridge turned on) and plays its character through it: the client walks, fights and picks up as if you had clicked. Hunting and picking up ran through a real client; selling and depositing are not spoken yet ([docs/PROFILE.md](docs/PROFILE.md)) |
+| Built in (`obot-godot`) | The same bot as a library the game loads (OpenSRO v0.1.681 or later): a Bot window in the game's System menu starts and stops it, and the server is asked first. Run inside a client on Linux x86_64; the library is not shipped with the game yet, and its settings are a file, not a window ([docs/PROFILE.md](docs/PROFILE.md)) |
 
 It cannot play a character yet.
 
