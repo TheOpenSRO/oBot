@@ -3015,13 +3015,18 @@ mod tests {
     #[test]
     fn a_server_that_allows_no_bots_refuses_the_login() {
         use crate::bot;
-        // The server answers and hangs up, with or without reading the
-        // login that was already on its way.
+        // The server answers, reads the request that was already on its way
+        // without acting on it, and hangs up: what OpenSRO's server does
+        // (its docs/protocol/bot_hello.md), so that the answer is not lost
+        // to a connection reset.
         for script in [
-            vec![(
-                bot::op::HELLO,
-                vec![Frame::new(bot::op::ANSWER, vec![1, 2, 3])],
-            )],
+            vec![
+                (
+                    bot::op::HELLO,
+                    vec![Frame::new(bot::op::ANSWER, vec![1, 2, 3])],
+                ),
+                (op::LOGIN, vec![]),
+            ],
             vec![
                 (
                     bot::op::HELLO,
