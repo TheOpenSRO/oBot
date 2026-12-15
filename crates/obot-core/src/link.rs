@@ -87,6 +87,22 @@ pub enum GameEvent {
         /// Its name.
         name: String,
     },
+    /// A blow of the character's landed.
+    AttackLanded {
+        /// The body it landed on.
+        target: EntityId,
+        /// What it took.
+        damage: u32,
+        /// Whether it was a critical blow.
+        critical: bool,
+    },
+    /// The game refused an attack.
+    AttackRefused {
+        /// The body the attack was for, when the game or the link can say.
+        target: Option<EntityId>,
+        /// Why, in the game's own words.
+        reason: String,
+    },
     /// A body in view has this much health.
     EntityHealth {
         /// Its id.

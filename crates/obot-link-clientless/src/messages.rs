@@ -18,6 +18,11 @@ pub mod op {
     pub const REGISTER_RESULT: u16 = 0x0004;
     /// Server to client: the character is in the world (`world.go`).
     pub const ENTER_WORLD_RESULT: u16 = 0x0021;
+    /// Server to client: the character was put somewhere else across a
+    /// load (`world.go`, `OpChangeZoneResult`): a gate, a scroll, the return
+    /// to its return point after a death. The arrival is held as the first
+    /// one is, until the client says it is ready to play (`arrival.go`).
+    pub const CHANGE_ZONE_RESULT: u16 = 0x0027;
     /// Client to server: loading is done (`arrival.go`, `OpReadyToPlay`). No
     /// payload. Until it is sent the server keeps the arrived character out
     /// of everyone's view, its own included, and a client that never sends
@@ -451,6 +456,60 @@ pub struct Entered {
     pub unread_tail: usize,
 }
 
+/// Where the server put the character: an accepted
+/// [`op::CHANGE_ZONE_RESULT`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Relocated {
+    /// The zone.
+    pub zone: String,
+    /// East, in the frame named below.
+    pub x: f32,
+    /// Height.
+    pub y: f32,
+    /// North.
+    pub z: f32,
+    /// The players the message lists.
+    pub others: Vec<EntitySnapshot>,
+    /// The region the position is relative to; empty when the server names
+    /// none.
+    pub frame_region: String,
+}
+
+/// Reads [`op::CHANGE_ZONE_RESULT`]: a result byte and a reason, then, when
+/// accepted, the new place. What follows the frame region (who sits, the
+/// others' headings and models) is not read. `Err(reason)` inside is the
+/// server's refusal.
+pub fn decode_change_zone_result(data: &[u8]) -> Result<Result<Relocated, String>, CodecError> {
+    let mut r = Reader::new(data);
+    let ok = r.u8("the result byte")? != 0;
+    let reason = r.string("the reason")?;
+    if !ok {
+        return Ok(Err(reason));
+    }
+    let zone = r.string("the zone")?;
+    let x = r.f32("x")?;
+    let y = r.f32("y")?;
+    let z = r.f32("z")?;
+    let count = r.u16("the entity count")?;
+    let mut others = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        others.push(EntitySnapshot::decode(&mut r)?);
+    }
+    let frame_region = if r.is_empty() {
+        String::new()
+    } else {
+        r.string("the frame region")?
+    };
+    Ok(Ok(Relocated {
+        zone,
+        x,
+        y,
+        z,
+        others,
+        frame_region,
+    }))
+}
+
 /// Reads [`op::ENTER_WORLD_RESULT`]: a result byte and a reason, then, when
 /// accepted, the arrival. `Err(reason)` inside is the server's refusal.
 pub fn decode_enter_world_result(data: &[u8]) -> Result<Result<Entered, String>, CodecError> {
@@ -577,6 +636,46 @@ pub(crate) mod tests {
         b.push(3); // plus
         b.push(0); // no avatars
         b
+    }
+
+    #[test]
+    fn reads_a_relocation_and_its_refusal() {
+        let mut data = vec![1, 0, 0];
+        data.extend_from_slice(&[4, 0]);
+        data.extend_from_slice(b"town");
+        for f in [1.5f32, 2.0, -3.0] {
+            data.extend_from_slice(&f.to_le_bytes());
+        }
+        data.extend_from_slice(&[0, 0]);
+        data.extend_from_slice(&[3, 0]);
+        data.extend_from_slice(b"1/2");
+        // A tail this reader leaves alone.
+        data.extend_from_slice(&[0, 0, 9]);
+        let moved = decode_change_zone_result(&data).unwrap().unwrap();
+        assert_eq!(
+            moved,
+            Relocated {
+                zone: "town".to_owned(),
+                x: 1.5,
+                y: 2.0,
+                z: -3.0,
+                others: Vec::new(),
+                frame_region: "1/2".to_owned(),
+            }
+        );
+        // Without the frame region, as an older server sends it.
+        let short = decode_change_zone_result(&data[..data.len() - 8])
+            .unwrap()
+            .unwrap();
+        assert_eq!(short.frame_region, "");
+        assert!(decode_change_zone_result(&data[..12]).is_err());
+
+        let mut refused = vec![0, 2, 0];
+        refused.extend_from_slice(b"no");
+        assert_eq!(
+            decode_change_zone_result(&refused).unwrap(),
+            Err("no".to_owned())
+        );
     }
 
     #[test]

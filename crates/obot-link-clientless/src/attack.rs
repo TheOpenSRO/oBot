@@ -1,0 +1,199 @@
+//! Attacking a monster: OpenSRO's own request and its result.
+//!
+//! From OpenSRO's server code (`server/internal/session/combat.go`,
+//! `keepup.go`):
+//!
+//! - The request is the character's name and the monster's id. A trailing
+//!   byte would name another kind of target; without it the id is a
+//!   monster's.
+//! - One request is the whole fight: the server repeats the swing until the
+//!   monster is dead, and sends a result for every blow.
+//! - A refusal is a result whose first field says why. From out of reach it
+//!   says "too far away", and the server sends where it has the monster
+//!   just before. For some seconds after arriving in the world the
+//!   character may not attack at all.
+//! - A request made before the weapon may swing again is not answered at
+//!   once: the swing is made when it may.
+//! - The result has grown by appending, so a reader takes the fields that
+//!   are there.
+
+use crate::codec::{put_string, CodecError, Reader};
+
+/// Opcodes.
+pub mod op {
+    /// Client to server: attack.
+    pub const ATTACK: u16 = 0x0060;
+    /// Server to the attacker: a blow's outcome, or a refusal.
+    pub const RESULT: u16 = 0x0061;
+}
+
+/// The fixed fields every result has after its first.
+const RESULT_MIN: usize = 18;
+
+/// The request to attack a monster.
+pub fn request(character: &str, monster: i64) -> Result<Vec<u8>, CodecError> {
+    let mut out = Vec::new();
+    put_string(&mut out, character)?;
+    out.extend_from_slice(&monster.to_le_bytes());
+    Ok(out)
+}
+
+/// One [`op::RESULT`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttackResult {
+    /// Why the attack was refused; empty for a blow. A refusal's other
+    /// fields say nothing, but for [`AttackResult::monster`].
+    pub error: String,
+    /// What the blow took from the monster.
+    pub monster_damage: i32,
+    /// The health the monster has left.
+    pub monster_remaining_hp: i32,
+    /// Whether the blow killed it.
+    pub monster_died: bool,
+    /// What the monster's answer took from the character.
+    pub player_damage_taken: i32,
+    /// The character's health.
+    pub player_hp: i32,
+    /// Whether the monster's answer killed the character.
+    pub player_died: bool,
+    /// Whether the character's blow was a critical one.
+    pub player_critical: bool,
+    /// The monster the result is about, when the result names one.
+    pub monster: Option<i64>,
+    /// The experience a kill earned.
+    pub exp_gained: i64,
+}
+
+/// Decodes an [`op::RESULT`].
+pub fn decode_result(data: &[u8]) -> Result<AttackResult, CodecError> {
+    let mut r = Reader::new(data);
+    let error = r.string("the result's error")?;
+    let rest = r.rest();
+    if rest.len() < RESULT_MIN {
+        return Err(CodecError::Truncated("the result's fixed fields"));
+    }
+    let i32_at =
+        |at: usize| i32::from_le_bytes([rest[at], rest[at + 1], rest[at + 2], rest[at + 3]]);
+    let i64_at = |at: usize| {
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(&rest[at..at + 8]);
+        i64::from_le_bytes(bytes)
+    };
+    Ok(AttackResult {
+        error,
+        monster_damage: i32_at(0),
+        monster_remaining_hp: i32_at(4),
+        monster_died: rest[8] != 0,
+        player_damage_taken: i32_at(9),
+        player_hp: i32_at(13),
+        player_died: rest[17] != 0,
+        player_critical: rest.len() >= 33 && rest[32] != 0,
+        // 0 is the server's "not known".
+        monster: (rest.len() >= 42).then(|| i64_at(34)).filter(|id| *id != 0),
+        exp_gained: if rest.len() >= 51 { i64_at(43) } else { 0 },
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A result as the server writes one that has no wall and no action
+    /// block: the error, 34 fixed bytes, the monster, the target type and
+    /// the two experience fields.
+    pub(crate) fn result_bytes(r: &AttackResult) -> Vec<u8> {
+        let mut out = (r.error.len() as u16).to_le_bytes().to_vec();
+        out.extend_from_slice(r.error.as_bytes());
+        let mut buf = [0u8; 34];
+        buf[0..4].copy_from_slice(&r.monster_damage.to_le_bytes());
+        buf[4..8].copy_from_slice(&r.monster_remaining_hp.to_le_bytes());
+        buf[8] = u8::from(r.monster_died);
+        buf[9..13].copy_from_slice(&r.player_damage_taken.to_le_bytes());
+        buf[13..17].copy_from_slice(&r.player_hp.to_le_bytes());
+        buf[17] = u8::from(r.player_died);
+        buf[32] = u8::from(r.player_critical);
+        out.extend_from_slice(&buf);
+        out.extend_from_slice(&r.monster.unwrap_or(0).to_le_bytes());
+        out.push(1);
+        out.extend_from_slice(&r.exp_gained.to_le_bytes());
+        out.extend_from_slice(&0i64.to_le_bytes());
+        out
+    }
+
+    /// A blow that did not kill.
+    pub(crate) fn blow(monster: i64, damage: i32, left: i32) -> AttackResult {
+        AttackResult {
+            error: String::new(),
+            monster_damage: damage,
+            monster_remaining_hp: left,
+            monster_died: false,
+            player_damage_taken: 0,
+            player_hp: 0,
+            player_died: false,
+            player_critical: false,
+            monster: Some(monster),
+            exp_gained: 0,
+        }
+    }
+
+    /// A refusal.
+    pub(crate) fn refusal(monster: Option<i64>, why: &str) -> AttackResult {
+        AttackResult {
+            error: why.to_owned(),
+            monster,
+            ..blow(0, 0, 0)
+        }
+    }
+
+    #[test]
+    fn the_request_is_the_name_and_the_id() {
+        let mut want = vec![2, 0, b'B', b'o'];
+        want.extend_from_slice(&77i64.to_le_bytes());
+        assert_eq!(request("Bo", 77).unwrap(), want);
+    }
+
+    #[test]
+    fn reads_a_blow() {
+        let sent = AttackResult {
+            player_damage_taken: 12,
+            player_hp: 188,
+            player_critical: true,
+            exp_gained: 40,
+            monster_died: true,
+            ..blow(9, 55, 0)
+        };
+        let bytes = result_bytes(&sent);
+        assert_eq!(bytes.len(), 2 + 34 + 8 + 1 + 16);
+        assert_eq!(decode_result(&bytes).unwrap(), sent);
+    }
+
+    #[test]
+    fn reads_a_refusal_with_and_without_its_monster() {
+        let named = refusal(Some(9), "too far away");
+        assert_eq!(decode_result(&result_bytes(&named)).unwrap(), named);
+        let bare = refusal(None, "malformed request");
+        assert_eq!(decode_result(&result_bytes(&bare)).unwrap(), bare);
+    }
+
+    #[test]
+    fn reads_the_short_forms_and_refuses_less_than_the_fixed_fields() {
+        let sent = AttackResult {
+            player_critical: true,
+            exp_gained: 40,
+            ..blow(9, 55, 3)
+        };
+        let bytes = result_bytes(&sent);
+        // Cut before the monster's id: no monster, no experience, but the
+        // critical flag is still there.
+        let short = decode_result(&bytes[..2 + 34]).unwrap();
+        assert_eq!((short.monster, short.exp_gained), (None, 0));
+        assert!(short.player_critical);
+        assert_eq!(short.monster_remaining_hp, 3);
+        // The oldest form: the fixed fields alone.
+        let oldest = decode_result(&bytes[..2 + 18]).unwrap();
+        assert!(!oldest.player_critical);
+        assert_eq!(oldest.monster_damage, 55);
+        assert!(decode_result(&bytes[..2 + 17]).is_err());
+        assert!(decode_result(&[5]).is_err());
+    }
+}

@@ -20,7 +20,8 @@
 //! ([`ClientlessLink::set_ref_types`]), see the players and the NPCs in
 //! view come and go. It asks the server for the monsters around the
 //! character and follows them: where they are, where they walk and how
-//! fast, their health, their death ([`monster`]). Pets, items on the ground
+//! fast, their health, their death ([`monster`]). It attacks a monster and
+//! reports every blow and every refusal ([`attack`]). Pets, items on the ground
 //! and every other kind of body are not seen yet. It counts every message it does not understand
 //! ([`ClientlessLink::unhandled`]) so the next ones to add are visible.
 //!
@@ -32,6 +33,7 @@
 //! cannot say when the character is there. A stop request makes the server
 //! say where it has the character.
 
+pub mod attack;
 pub mod codec;
 pub mod frame;
 pub mod messages;

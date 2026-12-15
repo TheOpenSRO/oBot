@@ -57,7 +57,7 @@ together with the link code that produces or performs it.
 
 | Link | For | How it reaches the game | State |
 |---|---|---|---|
-| Clientless | bot farms, weak machines, servers | speaks OpenSRO's wire itself (`obot-wire`) | BUILT as far as walking and seeing players: log in, character list, start, the arrival, ready-to-play, the character's id, a walk to a point, a stop, the spawn messages for players and NPCs (which need the tables of `obot-data`), and OpenSRO's own monster messages (list, spawn, leg, leaving, damage, death). No other action; pets, items on the ground and the character's own speed are not read yet |
+| Clientless | bot farms, weak machines, servers | speaks OpenSRO's wire itself (`obot-wire`) | BUILT as far as walking and seeing players: log in, character list, start, the arrival, ready-to-play, the character's id, a walk to a point, a stop, the spawn messages for players and NPCs (which need the tables of `obot-data`), OpenSRO's own monster messages (list, spawn, leg, leaving, damage, death), the plain attack and its results, and a relocation (the return after a death). No other action; pets, items on the ground and the character's own speed are not read yet |
 | Bridge | the desktop app beside a visible client | a local connection to the client's bot bridge | DECIDED |
 | Embedded | the built-in bot | in the client's process, as a GDExtension | DECIDED |
 
@@ -156,7 +156,7 @@ that.
 | `obot-core` | engine | BUILT |
 | `obot-wire` | frame codec | BUILT |
 | `obot-cli` | `obot` | BUILT (`login`, `version`) |
-| `obot-link-clientless` | login, lobby, world over the wire | BUILT as far as walking and seeing players, NPCs and monsters |
+| `obot-link-clientless` | login, lobby, world over the wire | BUILT as far as walking, seeing players, NPCs and monsters, and fighting a monster |
 | `obot-api` | schema, server, client | DECIDED |
 | `obot-data` | item, skill, monster tables from the player's archives | BUILT: the object and item tables (ids, code names, type ids). The rest DECIDED |
 | `obot-nav` | navmesh path finding | DECIDED |

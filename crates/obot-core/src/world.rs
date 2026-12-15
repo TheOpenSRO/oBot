@@ -281,6 +281,8 @@ impl World {
                     entity.destination = Some(*to);
                 }
             }
+            // What an attack did to a body comes in events of its own.
+            GameEvent::AttackLanded { .. } | GameEvent::AttackRefused { .. } => {}
             GameEvent::EntityHealth { id, health } => {
                 if let Some(entity) = self.entities.get_mut(id) {
                     entity.health = Some(*health);

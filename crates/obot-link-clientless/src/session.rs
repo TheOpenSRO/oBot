@@ -8,10 +8,12 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use obot_core::{
-    Action, EntityId, EntityKind, GameEvent, GameLink, Gauge, LinkError, LinkKind, Position,
+    Action, EntityId, EntityKind, GameEvent, GameLink, Gauge, IdSpace, LinkError, LinkKind,
+    Position,
 };
 use obot_wire::{Frame, FrameReader, WireError};
 
+use crate::attack;
 use crate::codec::CodecError;
 use crate::frame::{wire_angle_toward, Frame as WorldFrame};
 use crate::messages::{self, op, LobbyCharacter, LobbyRequest, LobbyResult, OkReason};
@@ -294,6 +296,9 @@ impl Session {
             unhandled: BTreeMap::new(),
             world_frame: WorldFrame::parse(&entered.frame_region),
             types: None,
+            character: character.to_owned(),
+            max_hp: non_negative(entered.max_hp),
+            attack_target: None,
             monsters: BTreeMap::new(),
             list_pages: Vec::new(),
             group: None,
@@ -321,6 +326,13 @@ pub struct ClientlessLink {
     unhandled: BTreeMap<u16, u64>,
     /// The frame the server named at the entry, when it named one.
     world_frame: Option<WorldFrame>,
+    /// The character's name, which an attack request carries.
+    character: String,
+    /// The character's full health at the entry. A blow's result carries
+    /// only what is left.
+    max_hp: u32,
+    /// The monster the last attack was asked for.
+    attack_target: Option<i64>,
     /// The monsters in view: what later messages about them leave out.
     monsters: BTreeMap<i64, KnownMonster>,
     /// The pages of a monster list gathered so far.
@@ -415,6 +427,20 @@ impl ClientlessLink {
                 if !self.on_move_stop(&stop) {
                     self.count_unhandled(frame.opcode);
                 }
+            }
+            op::CHANGE_ZONE_RESULT => {
+                match messages::decode_change_zone_result(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?
+                {
+                    Ok(moved) => self.on_relocated(moved)?,
+                    // A refusal answers a request, and this link makes none.
+                    Err(_) => self.count_unhandled(frame.opcode),
+                }
+            }
+            attack::op::RESULT => {
+                let result =
+                    attack::decode_result(&frame.data).map_err(decode_failed(frame.opcode))?;
+                self.on_attack_result(result);
             }
             monster::op::LIST_RESULT => {
                 let page =
@@ -511,6 +537,88 @@ impl ClientlessLink {
             other => self.count_unhandled(other),
         }
         Ok(())
+    }
+
+    /// The server put the character somewhere else: a new arrival. What was
+    /// in view is gone, and the server holds the character until it hears
+    /// that the client is ready, as at the first entry.
+    fn on_relocated(&mut self, moved: messages::Relocated) -> Result<(), LinkError> {
+        self.world_frame = WorldFrame::parse(&moved.frame_region);
+        self.monsters.clear();
+        self.list_pages.clear();
+        self.group = None;
+        self.attack_target = None;
+        // The way the character faces there is not in the message.
+        self.heading = None;
+        self.events.push_back(GameEvent::EnteredWorld {
+            zone: moved.zone,
+            frame: moved.frame_region,
+            position: Position {
+                x: moved.x,
+                y: moved.y,
+                z: moved.z,
+            },
+        });
+        for other in &moved.others {
+            self.events.push_back(GameEvent::EntityAppeared {
+                id: EntityId::object(other.character_id),
+                kind: EntityKind::Player,
+                position: Position {
+                    x: other.x,
+                    y: other.y,
+                    z: other.z,
+                },
+            });
+        }
+        self.send(op::READY_TO_PLAY, Vec::new())?;
+        self.send(monster::op::LIST_REQUEST, monster::list_request())
+    }
+
+    /// A blow's outcome, or a refusal. A result that names no monster is
+    /// taken to be about the one last attacked.
+    fn on_attack_result(&mut self, r: attack::AttackResult) {
+        let raw = r.monster.or(self.attack_target);
+        if !r.error.is_empty() {
+            self.events.push_back(GameEvent::AttackRefused {
+                target: raw.map(EntityId::monster),
+                reason: r.error,
+            });
+            return;
+        }
+        let Some(raw) = raw else {
+            self.count_unhandled(attack::op::RESULT);
+            return;
+        };
+        let id = EntityId::monster(raw);
+        self.events.push_back(GameEvent::AttackLanded {
+            target: id,
+            damage: health_value(r.monster_damage),
+            critical: r.player_critical,
+        });
+        if r.monster_died {
+            // As with the death message: dead is also gone.
+            if self.monsters.remove(&raw).is_some() {
+                self.events.push_back(GameEvent::EntityDied { id });
+                self.events.push_back(GameEvent::EntityGone { id });
+            }
+        } else if let Some(known) = self.monsters.get(&raw) {
+            self.events.push_back(GameEvent::EntityHealth {
+                id,
+                health: Gauge {
+                    current: health_value(r.monster_remaining_hp),
+                    max: known.max_hp,
+                },
+            });
+        }
+        // The character's health is reported when the monster's answer
+        // changed it. A character it killed has already been brought back,
+        // and the health is the one it came back with.
+        if r.player_damage_taken > 0 || r.player_died {
+            self.events.push_back(GameEvent::Health(Gauge {
+                current: health_value(r.player_hp),
+                max: self.max_hp,
+            }));
+        }
     }
 
     /// One page of the monster list. The whole list is the truth of the
@@ -926,6 +1034,14 @@ impl GameLink for ClientlessLink {
                 })?;
                 self.send(movement::op::STOP_REQUEST, movement::stop_request(angle))
             }
+            // Only a monster can be attacked yet: another body is named to
+            // the server in a way this link does not send.
+            Action::Attack(target) if target.space == IdSpace::Monster => {
+                let payload = attack::request(&self.character, target.raw)
+                    .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.attack_target = Some(target.raw);
+                self.send(attack::op::ATTACK, payload)
+            }
             // Each further action is added with the message that performs it.
             _ => Err(LinkError::Unsupported),
         }
@@ -985,16 +1101,20 @@ mod tests {
             };
             for (expect, answers) in script {
                 received.push(next(&mut stream, expect));
-                let entered = answers
+                let arrivals = answers
                     .iter()
-                    .any(|f| f.opcode == op::ENTER_WORLD_RESULT && f.data.first() == Some(&1));
+                    .filter(|f| {
+                        (f.opcode == op::ENTER_WORLD_RESULT || f.opcode == op::CHANGE_ZONE_RESULT)
+                            && f.data.first() == Some(&1)
+                    })
+                    .count();
                 for answer in answers {
                     stream.write_all(&answer.encode().unwrap()).unwrap();
                 }
                 // A client that entered the world says at once that it is
                 // ready. Every test that enters checks it here; the frame is
                 // not added to what the test looks at.
-                if entered {
+                for _ in 0..arrivals {
                     let ready = next(&mut stream, op::READY_TO_PLAY);
                     assert!(ready.data.is_empty());
                     let list = next(&mut stream, monster::op::LIST_REQUEST);
@@ -1698,6 +1818,183 @@ mod tests {
             link.spawn_problems(),
             ["the monster list was refused: busy"]
         );
+        server.handle.join().unwrap();
+    }
+
+    #[test]
+    fn attacks_a_monster_and_reports_refusals_blows_and_the_kill() {
+        use crate::attack::tests::{blow, refusal, result_bytes};
+        use crate::monster::tests::{list_page, snapshot_bytes};
+        let wolf = snapshot_bytes(1, "Wolf", "MOB_WOLF", (10.0, 1.0, 20.0), 100, 100, 3, 0);
+        let hurt = attack::AttackResult {
+            player_damage_taken: 5,
+            player_hp: 7,
+            player_critical: true,
+            ..blow(1, 30, 70)
+        };
+        let kill = attack::AttackResult {
+            monster_died: true,
+            exp_gained: 12,
+            ..blow(1, 70, 0)
+        };
+        let results = [
+            refusal(Some(1), "too far away"),
+            // A refusal that names no monster is about the one asked for.
+            refusal(None, "cannot attack while untouchable"),
+            hurt,
+            kill,
+        ];
+        let server = serve(vec![
+            (
+                op::START,
+                vec![
+                    Frame::new(op::START_RESULT, vec![1]),
+                    Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+                    Frame::new(monster::op::LIST_RESULT, list_page(&[wolf], None)),
+                ],
+            ),
+            (
+                attack::op::ATTACK,
+                results
+                    .iter()
+                    .map(|r| Frame::new(attack::op::RESULT, result_bytes(r)))
+                    .collect(),
+            ),
+        ]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        let max_hp = u32::try_from(link.entered().max_hp).unwrap();
+        let wolf = EntityId::monster(1);
+
+        // A body that is not a monster cannot be attacked yet.
+        assert_eq!(
+            link.act(Action::Attack(EntityId::object(1))),
+            Err(LinkError::Unsupported)
+        );
+
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        let mut seen = false;
+        while !seen {
+            assert!(std::time::Instant::now() < deadline, "the list never came");
+            match link.poll().unwrap() {
+                Some(event) => seen = matches!(event, GameEvent::EntityHealth { .. }),
+                None => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        link.act(Action::Attack(wolf)).unwrap();
+        let events = drain(&mut link);
+        assert_eq!(
+            events,
+            [
+                GameEvent::AttackRefused {
+                    target: Some(wolf),
+                    reason: "too far away".to_owned(),
+                },
+                GameEvent::AttackRefused {
+                    target: Some(wolf),
+                    reason: "cannot attack while untouchable".to_owned(),
+                },
+                GameEvent::AttackLanded {
+                    target: wolf,
+                    damage: 30,
+                    critical: true,
+                },
+                GameEvent::EntityHealth {
+                    id: wolf,
+                    health: Gauge {
+                        current: 70,
+                        max: 100
+                    },
+                },
+                GameEvent::Health(Gauge {
+                    current: 7,
+                    max: max_hp
+                }),
+                GameEvent::AttackLanded {
+                    target: wolf,
+                    damage: 70,
+                    critical: false,
+                },
+                GameEvent::EntityDied { id: wolf },
+                GameEvent::EntityGone { id: wolf },
+                GameEvent::Disconnected,
+            ]
+        );
+        assert!(link.unhandled().is_empty());
+        let received = server.handle.join().unwrap();
+        assert_eq!(
+            received.last().unwrap().data,
+            attack::request("Bo", 1).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_relocation_is_a_new_arrival() {
+        use crate::monster::tests::{list_page, snapshot_bytes};
+        let wolf = snapshot_bytes(1, "Wolf", "MOB_WOLF", (10.0, 1.0, 20.0), 100, 100, 3, 0);
+        let bear = snapshot_bytes(2, "Bear", "MOB_BEAR", (30.0, 2.0, 40.0), 500, 500, 9, 0);
+        let mut moved = vec![1, 0, 0, 4, 0];
+        moved.extend_from_slice(b"town");
+        for f in [100.0f32, 5.0, -200.0] {
+            moved.extend_from_slice(&f.to_le_bytes());
+        }
+        moved.extend_from_slice(&[0, 0, 3, 0]);
+        moved.extend_from_slice(b"3/4");
+        // The fake server reads the second ready-to-play and list request
+        // after these, which is the proof that the link sent them.
+        let frames = vec![
+            Frame::new(op::START_RESULT, vec![1]),
+            Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+            Frame::new(monster::op::LIST_RESULT, list_page(&[wolf], None)),
+            Frame::new(op::CHANGE_ZONE_RESULT, moved),
+            // The old place's monster is forgotten: a leg for it is not placed.
+            Frame::new(
+                monster::op::MOVED,
+                crate::monster::tests::moved_bytes(1, (0.0, 0.0), (1.0, 1.0), 16.0, 0),
+            ),
+            Frame::new(monster::op::LIST_RESULT, list_page(&[bear], None)),
+        ];
+        let server = serve(vec![(op::START, frames)]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        let events = drain(&mut link);
+        let bear = EntityId::monster(2);
+        assert_eq!(
+            events[6..],
+            [
+                GameEvent::EnteredWorld {
+                    zone: "town".to_owned(),
+                    frame: "3/4".to_owned(),
+                    position: Position {
+                        x: 100.0,
+                        y: 5.0,
+                        z: -200.0
+                    },
+                },
+                GameEvent::EntityAppeared {
+                    id: bear,
+                    kind: EntityKind::Monster,
+                    position: Position {
+                        x: 30.0,
+                        y: 2.0,
+                        z: 40.0
+                    },
+                },
+                GameEvent::EntityNamed {
+                    id: bear,
+                    name: "Bear".to_owned(),
+                },
+                GameEvent::EntityHealth {
+                    id: bear,
+                    health: Gauge {
+                        current: 500,
+                        max: 500
+                    },
+                },
+                GameEvent::Disconnected,
+            ]
+        );
+        assert_eq!(link.unhandled().get(&monster::op::MOVED), Some(&1));
         server.handle.join().unwrap();
     }
 

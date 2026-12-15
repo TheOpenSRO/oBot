@@ -11,7 +11,10 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use obot_core::{Action, Bot, EntityId, EntityKind, GameLink, IdSpace, Position};
+use obot_core::{
+    Action, Behaviour, Bot, EntityId, EntityKind, GameEvent, GameLink, Hunt, IdSpace, Lane,
+    Position, World,
+};
 use obot_data::{Media, ObjectTable};
 use obot_link_clientless::spawn::RefTypes;
 use obot_link_clientless::{ClientError, Session};
@@ -80,7 +83,7 @@ fn usage() -> String {
          help      print this text\n\n\
          obot login --user NAME [--addr HOST:PORT] [--character NAME]\n           \
          [--register] [--stay SECONDS] [--timeout SECONDS] [--walk DX,DZ]\n           \
-         [--media PATH]\n\n  \
+         [--media PATH] [--hunt NAME]\n\n  \
          --addr       the server (default 127.0.0.1:15779)\n  \
          --user       the account\n  \
          --character  enter the world as this character; without it, the\n               \
@@ -92,15 +95,16 @@ fn usage() -> String {
          at the end of the stay ask the server where it has it\n  \
          --media      the Media.pk2 of your own game files: with it the players\n               \
          and NPCs in view are reported as they come and go. Monsters are\n               \
-         reported without it\n\n  \
+         reported without it\n  \
+         --hunt       fight monsters of this name, nearest first, for the stay;\n               \
+         'any' fights whatever is nearest. With --walk, the fight starts on the way\n\n  \
          The password is read from the {PASSWORD_VAR} environment variable, or,\n  \
          when that is not set, from the first line of standard input. It is\n  \
          never taken from the command line.\n\n\
          obot data --media PATH\n\n  \
          --media      the Media.pk2 of your own game files. oBot ships no game\n               \
          data: it reads yours, and prints how many object rows it found.\n\n\
-         In the world the character can walk and stop: this build performs no\n\
-         other action yet.",
+         In the world the character can walk, stop and fight monsters: this build performs no\nother action yet.",
         version_line()
     )
 }
@@ -128,6 +132,77 @@ impl RefTypes for Tables {
 
     fn item(&self, ref_id: u32) -> Option<[u8; 4]> {
         self.items.get(ref_id).map(|row| row.type_ids)
+    }
+}
+
+/// Prints what the fight does. It never acts.
+#[derive(Default)]
+struct Narrator {
+    /// The body the last blow landed on: its next health is printed.
+    hit: Option<EntityId>,
+}
+
+impl Behaviour for Narrator {
+    fn name(&self) -> &str {
+        "narrator"
+    }
+
+    fn lane(&self) -> Lane {
+        Lane::Instant
+    }
+
+    fn priority(&self) -> i32 {
+        0
+    }
+
+    fn on_event(&mut self, _world: &World, event: &GameEvent) {
+        match event {
+            GameEvent::AttackLanded {
+                target,
+                damage,
+                critical,
+            } => {
+                let critical = if *critical { " (critical)" } else { "" };
+                self.hit = Some(*target);
+                println!(
+                    "a blow landed on {}: {damage} damage{critical}",
+                    id_words(*target)
+                );
+            }
+            GameEvent::AttackRefused { target, reason } => {
+                let target = target.map_or(String::new(), |t| format!(" on {}", id_words(t)));
+                println!("the server refused the attack{target}: {reason}");
+            }
+            GameEvent::EntityHealth { id, health } if self.hit == Some(*id) => {
+                self.hit = None;
+                println!(
+                    "  {} has HP {}/{}",
+                    id_words(*id),
+                    health.current,
+                    health.max
+                );
+            }
+            GameEvent::EntityDied { id } => println!("{} died", id_words(*id)),
+            GameEvent::EnteredWorld { zone, position, .. } => println!(
+                "the server put the character in zone '{zone}' at {:.1}, {:.1}, {:.1}",
+                position.x, position.y, position.z
+            ),
+            GameEvent::Health(h) => println!("the character's HP is {}/{}", h.current, h.max),
+            _ => {}
+        }
+    }
+
+    fn decide(&mut self, _world: &World, _now: Duration) -> Option<Action> {
+        None
+    }
+}
+
+/// An action as a person reads it.
+fn action_words(action: &Action) -> String {
+    match action {
+        Action::MoveTo(to) => format!("walk to {:.1}, {:.1}", to.x, to.z),
+        Action::Attack(target) => format!("attack {}", id_words(*target)),
+        other => format!("{other:?}"),
     }
 }
 
@@ -185,6 +260,8 @@ struct LoginArgs {
     walk: Option<(f32, f32)>,
     /// The player's Media.pk2, for the tables the spawn messages need.
     media: Option<String>,
+    /// The name of the monsters to fight, or `any`.
+    hunt: Option<String>,
 }
 
 /// Where `login --walk` is in its walk.
@@ -220,6 +297,7 @@ impl LoginArgs {
         let mut timeout = Duration::from_secs(10);
         let mut walk = None;
         let mut media = None;
+        let mut hunt = None;
 
         let mut it = args.iter();
         while let Some(flag) = it.next() {
@@ -237,6 +315,7 @@ impl LoginArgs {
                 "--timeout" => timeout = seconds(flag, &value()?)?,
                 "--walk" => walk = Some(offset(flag, &value()?)?),
                 "--media" => media = Some(value()?),
+                "--hunt" => hunt = Some(value()?),
                 "--password" => {
                     return Err(format!(
                         "the password is not taken from the command line; set {PASSWORD_VAR} or type it on standard input"
@@ -261,6 +340,7 @@ impl LoginArgs {
             timeout,
             walk,
             media,
+            hunt,
         })
     }
 }
@@ -349,6 +429,18 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
     );
 
     let mut bot = Bot::new(link);
+    if let Some(name) = &args.hunt {
+        bot.add_behaviour(Box::new(if name.eq_ignore_ascii_case("any") {
+            Hunt::any()
+        } else {
+            Hunt::named(name)
+        }));
+        bot.add_behaviour(Box::new(Narrator::default()));
+        // With a walk, the fight starts once the server has taken it.
+        if args.walk.is_none() {
+            bot.start();
+        }
+    }
     let start = Instant::now();
     let mut announced_id = false;
     let mut in_view: BTreeSet<EntityId> = BTreeSet::new();
@@ -360,7 +452,10 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
     let grace = Duration::from_secs(3);
     loop {
         let elapsed = start.elapsed();
-        bot.step(elapsed).map_err(|e| e.to_string())?;
+        let report = bot.step(elapsed).map_err(|e| e.to_string())?;
+        for (behaviour, action) in &report.sent {
+            println!("{behaviour}: {}", action_words(action));
+        }
         let now: BTreeSet<EntityId> = bot.world().entities().map(|e| e.id).collect();
         for id in now.difference(&in_view) {
             if let Some(e) = bot.world().entity(*id) {
@@ -432,8 +527,17 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
                             from.x, from.y, from.z, to.x, to.y, to.z
                         );
                         *step = WalkStep::Walking;
+                        if args.hunt.is_some() {
+                            bot.start();
+                        }
                     } else if elapsed >= args.stay {
                         return Err("the server did not take the walk (it answers a refused walk with nothing)".to_owned());
+                    }
+                }
+                // A fight takes the walk over: the stay just ends.
+                WalkStep::Walking if args.hunt.is_some() => {
+                    if elapsed >= args.stay {
+                        break;
                     }
                 }
                 WalkStep::Walking => {
@@ -549,6 +653,7 @@ mod tests {
                 timeout: Duration::from_secs(10),
                 walk: None,
                 media: None,
+                hunt: None,
             }
         );
     }
