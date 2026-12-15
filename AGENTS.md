@@ -51,6 +51,7 @@ of them.
 | `crates/obot-app` | Profiles, and setting a bot up from one. |
 | `crates/obot-api` | The API `obot.v1`: schema, server, client. |
 | `crates/obot-cli` | The `obot` program. |
+| `crates/obot-gui` | The desktop app, an API client. |
 | `docs/` | Architecture and the feature checklist. |
 
 ## Changes that belong in OpenSRO

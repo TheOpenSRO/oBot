@@ -25,6 +25,7 @@ pub mod convert;
 pub mod hub;
 pub mod server;
 pub mod token;
+pub mod words;
 
 /// The schema, as generated code.
 #[allow(missing_docs, clippy::all, rustdoc::all)]
@@ -40,3 +41,6 @@ pub use token::Token;
 /// The address the API is served on when none is given. The port is
 /// oBot's own choice.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:15780";
+
+/// The environment variable the programs read the API's token from.
+pub const TOKEN_VAR: &str = "OBOT_API_TOKEN";

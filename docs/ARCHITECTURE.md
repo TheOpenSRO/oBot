@@ -104,7 +104,12 @@ breaking changes, and settings over the API.
 - Multi-bot management and remote access are API clients like any other.
   The engine has no special case for them.
 
-## The desktop app (DECIDED: egui / eframe, with native integration)
+## The desktop app (BUILT in part: egui / eframe; native integration DECIDED)
+
+BUILT, in `obot-gui` ([GUI.md](GUI.md)): the window, with the character,
+a map of the bodies in view, a list of them, the bag and a log, and the
+actions the API offers. It is an API client and nothing more. What follows
+is the design; of it, the system integration below is not built.
 
 Rust, one static binary, no web view, builds on all six targets. It fits a
 dense tool: tables, tabs, a map canvas with pan and zoom.
@@ -190,6 +195,6 @@ that.
 | `obot-api` | schema, server, client | BUILT: see The API |
 | `obot-data` | item, skill, monster tables from the player's archives | BUILT: the object, item and skill tables. The rest DECIDED |
 | `obot-nav` | navmesh path finding | BUILT within one zone's regions: see Navigation |
-| `obot-gui` | desktop app | DECIDED |
+| `obot-gui` | desktop app | BUILT in part: see The desktop app |
 | `obot-plugin` | plugin host | DECIDED |
 | `obot-godot` | GDExtension for the embedded link | DECIDED |

@@ -13,7 +13,7 @@ use crate::read_password;
 use crate::run::{ProfileArgs, STEP};
 
 /// The environment variable the API's token is read from.
-pub(crate) const TOKEN_VAR: &str = "OBOT_API_TOKEN";
+pub(crate) use obot_api::TOKEN_VAR;
 
 /// The API's token, from the environment.
 pub(crate) fn token() -> Result<Token, String> {

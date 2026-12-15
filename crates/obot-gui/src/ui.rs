@@ -1,0 +1,552 @@
+//! The window's contents, drawn from the model. Drawing asks nothing of
+//! the network: what the person does comes back as commands.
+
+use eframe::egui;
+use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use obot_api::pb;
+use obot_api::pb::act_request::Action as A;
+use obot_api::words;
+
+use crate::model::{Link, Model};
+use crate::worker::Command;
+
+/// The pages of the middle of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    /// The bodies around the character, from above.
+    #[default]
+    Map,
+    /// The same bodies as a list.
+    Around,
+    /// The bag.
+    Bag,
+}
+
+/// What the window itself remembers: what is typed and what is shown.
+#[derive(Debug)]
+pub struct View {
+    /// The API's address, as typed.
+    pub addr: String,
+    /// The API's token, as typed. It is shown as dots and kept nowhere
+    /// else.
+    pub token: String,
+    /// The page shown.
+    pub page: Page,
+    /// How many of the map's units the map shows from its middle to its
+    /// nearer edge.
+    pub reach: f32,
+}
+
+impl View {
+    /// A view that will connect to `addr`.
+    pub fn new(addr: String, token: String) -> Self {
+        View {
+            addr,
+            token,
+            page: Page::default(),
+            reach: 300.0,
+        }
+    }
+}
+
+const MONSTER: Color32 = Color32::from_rgb(214, 86, 74);
+const PLAYER: Color32 = Color32::from_rgb(92, 170, 96);
+const NPC: Color32 = Color32::from_rgb(86, 146, 214);
+const ITEM: Color32 = Color32::from_rgb(222, 184, 74);
+const OTHER: Color32 = Color32::from_rgb(160, 160, 160);
+const HEALTH: Color32 = Color32::from_rgb(178, 58, 58);
+const MANA: Color32 = Color32::from_rgb(58, 98, 178);
+
+fn kind_colour(kind: i32) -> Color32 {
+    match pb::EntityKind::try_from(kind) {
+        Ok(pb::EntityKind::Monster) => MONSTER,
+        Ok(pb::EntityKind::Player) => PLAYER,
+        Ok(pb::EntityKind::Npc) => NPC,
+        Ok(pb::EntityKind::GroundItem) => ITEM,
+        _ => OTHER,
+    }
+}
+
+fn act(action: A) -> Command {
+    Command::Act(pb::ActRequest {
+        action: Some(action),
+    })
+}
+
+/// A body's name, or its id when it has none.
+fn label_of(e: &pb::Entity) -> String {
+    match (&e.name, &e.item) {
+        (Some(name), _) => name.clone(),
+        (None, Some(item)) if item.gold => format!("{} gold", item.quantity),
+        (None, Some(item)) => format!("{} of item {}", item.quantity, item.item_id),
+        (None, None) => words::id_words(&e.id),
+    }
+}
+
+/// The map's point under a point of the screen: the character is at the
+/// middle, the map's x runs right and its z runs up.
+pub fn map_point(me: pb::Position, middle: Pos2, scale: f32, at: Pos2) -> pb::Position {
+    pb::Position {
+        x: me.x + (at.x - middle.x) / scale,
+        y: me.y,
+        z: me.z - (at.y - middle.y) / scale,
+    }
+}
+
+/// The screen's point for a point of the map. See [`map_point`].
+pub fn screen_point(me: pb::Position, middle: Pos2, scale: f32, at: pb::Position) -> Pos2 {
+    Pos2::new(
+        middle.x + (at.x - me.x) * scale,
+        middle.y - (at.z - me.z) * scale,
+    )
+}
+
+fn bar(ui: &mut egui::Ui, what: &str, gauge: &Option<pb::Gauge>, colour: Color32) {
+    let part = match gauge {
+        Some(g) if g.max > 0 => g.current as f32 / g.max as f32,
+        _ => 0.0,
+    };
+    ui.add(
+        egui::ProgressBar::new(part)
+            .fill(colour)
+            .text(format!("{what} {}", words::gauge(gauge))),
+    );
+}
+
+fn top(ui: &mut egui::Ui, model: &Model, view: &mut View, out: &mut Vec<Command>) {
+    ui.horizontal(|ui| {
+        ui.heading("oBot");
+        ui.separator();
+        match &model.link {
+            Link::Connected => {
+                if model.running() {
+                    if ui.button("Stop the bot").clicked() {
+                        out.push(Command::Stop);
+                    }
+                } else if ui.button("Start the bot").clicked() {
+                    out.push(Command::Start);
+                }
+                if ui.button("Stop walking").clicked() {
+                    out.push(act(A::StopWalking(pb::StopWalking {})));
+                }
+                ui.separator();
+                ui.label(format!("connected to {}", view.addr));
+                if ui.button("Disconnect").clicked() {
+                    out.push(Command::Disconnect);
+                }
+            }
+            Link::Connecting => {
+                ui.label(format!("connecting to {} …", view.addr));
+            }
+            Link::Idle | Link::Lost(_) => {
+                ui.label("API");
+                ui.add(egui::TextEdit::singleline(&mut view.addr).desired_width(150.0));
+                ui.label("token");
+                ui.add(
+                    egui::TextEdit::singleline(&mut view.token)
+                        .password(true)
+                        .desired_width(150.0),
+                );
+                if ui.button("Connect").clicked() {
+                    out.push(Command::Connect {
+                        addr: view.addr.trim().to_owned(),
+                        token: view.token.clone(),
+                    });
+                }
+                if let Link::Lost(why) = &model.link {
+                    ui.colored_label(MONSTER, why);
+                }
+            }
+        }
+    });
+}
+
+fn character(ui: &mut egui::Ui, model: &Model) {
+    ui.heading("Character");
+    let Some(status) = &model.status else {
+        ui.label("Nothing is known yet.");
+        return;
+    };
+    if !status.connected {
+        ui.label("The bot is not connected to the game.");
+    } else if !status.in_world {
+        ui.label("The bot is connected, not in the world.");
+    } else {
+        ui.label(format!("Zone: {}", status.zone));
+        ui.label(format!("At: {}", words::point(&status.position)));
+    }
+    bar(ui, "HP", &status.health, HEALTH);
+    bar(ui, "MP", &status.mana, MANA);
+    egui::Grid::new("facts").num_columns(2).show(ui, |ui| {
+        let mut fact = |name: &str, value: Option<String>| {
+            ui.label(name);
+            ui.label(value.unwrap_or_else(|| "unknown".to_owned()));
+            ui.end_row();
+        };
+        fact("Level", status.level.map(|n| n.to_string()));
+        fact("Gold", status.gold.map(|n| n.to_string()));
+        fact("Skill points", status.skill_points.map(|n| n.to_string()));
+        fact("Speed", status.speed.map(|n| format!("{n:.0}")));
+    });
+    ui.separator();
+    ui.strong(if model.running() {
+        "The bot is running"
+    } else {
+        "The bot is stopped"
+    });
+    if status.behaviours.is_empty() {
+        ui.label("It was given nothing to do.");
+    } else {
+        ui.label(format!("Behaviours: {}", status.behaviours.join(", ")));
+    }
+    if !status.skills.is_empty() {
+        let skills: Vec<String> = status.skills.iter().map(i64::to_string).collect();
+        ui.label(format!("Skills: {}", skills.join(", ")));
+    }
+    for buff in &status.buffs {
+        ui.label(match buff.remaining_seconds {
+            Some(left) => format!("Buff of skill {} ({left:.0} s left)", buff.skill),
+            None => format!("Buff of skill {}", buff.skill),
+        });
+    }
+    if model.missed > 0 {
+        ui.separator();
+        ui.label(format!(
+            "{} event(s) of the bot's stream never arrived.",
+            model.missed
+        ));
+    }
+}
+
+fn log(ui: &mut egui::Ui, model: &Model) {
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            for line in &model.log {
+                ui.label(line);
+            }
+        });
+}
+
+fn map(ui: &mut egui::Ui, model: &Model, view: &mut View, out: &mut Vec<Command>) {
+    ui.horizontal(|ui| {
+        ui.label("Shows");
+        ui.add(egui::Slider::new(&mut view.reach, 50.0..=2000.0).logarithmic(true));
+        ui.label("units around the character. Click to walk there.");
+    });
+    let size = ui.available_size().max(Vec2::splat(80.0));
+    let (response, painter) = ui.allocate_painter(size, Sense::click());
+    let rect: Rect = response.rect;
+    painter.rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
+    let Some(me) = model.me() else {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "The character's place is not known.",
+            egui::FontId::proportional(14.0),
+            ui.visuals().text_color(),
+        );
+        return;
+    };
+    let middle = rect.center();
+    let scale = rect.width().min(rect.height()) / 2.0 / view.reach.max(1.0);
+    let faint = ui.visuals().weak_text_color();
+    // A ring at half the reach and one at the reach, for the eye.
+    for part in [0.5, 1.0] {
+        painter.circle_stroke(middle, view.reach * part * scale, Stroke::new(1.0, faint));
+    }
+    if let Some(to) = model.status.as_ref().and_then(|s| s.destination) {
+        let end = screen_point(me, middle, scale, to);
+        painter.line_segment([middle, end], Stroke::new(1.0, PLAYER));
+    }
+    for (_, e) in model.around() {
+        let Some(at) = e.position else { continue };
+        let point = screen_point(me, middle, scale, at);
+        if !rect.contains(point) {
+            continue;
+        }
+        let colour = kind_colour(e.kind);
+        if e.alive {
+            painter.circle_filled(point, 4.0, colour);
+        } else {
+            painter.circle_stroke(point, 4.0, Stroke::new(1.0, colour));
+        }
+        if e.name.is_some() {
+            painter.text(
+                point + Vec2::new(6.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                label_of(e),
+                egui::FontId::proportional(11.0),
+                faint,
+            );
+        }
+    }
+    painter.circle_filled(middle, 5.0, ui.visuals().strong_text_color());
+    if response.clicked() {
+        if let Some(at) = response.interact_pointer_pos() {
+            out.push(act(A::MoveTo(map_point(me, middle, scale, at))));
+        }
+    }
+}
+
+fn around(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
+    let bodies = model.around();
+    if bodies.is_empty() {
+        ui.label("Nothing is in view.");
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("around")
+                .num_columns(5)
+                .striped(true)
+                .show(ui, |ui| {
+                    for heading in ["Kind", "Name", "Distance", "HP", ""] {
+                        ui.strong(heading);
+                    }
+                    ui.end_row();
+                    for (distance, e) in bodies {
+                        ui.colored_label(kind_colour(e.kind), words::kind_words(e.kind));
+                        ui.label(label_of(e));
+                        ui.label(distance.map_or(String::new(), |d| format!("{d:.0}")));
+                        ui.label(if e.health.is_some() {
+                            words::gauge(&e.health)
+                        } else {
+                            String::new()
+                        });
+                        ui.horizontal(|ui| {
+                            let Some(id) = e.id else { return };
+                            let kind = pb::EntityKind::try_from(e.kind).ok();
+                            if kind == Some(pb::EntityKind::Monster)
+                                && e.alive
+                                && ui.button("Attack").clicked()
+                            {
+                                out.push(act(A::Attack(id)));
+                            }
+                            if kind == Some(pb::EntityKind::GroundItem)
+                                && ui.button("Pick up").clicked()
+                            {
+                                out.push(act(A::PickUp(id)));
+                            }
+                            if let (Some(at), Some(me)) = (e.position, model.me()) {
+                                if ui.button("Walk to").clicked() {
+                                    out.push(act(A::MoveTo(pb::Position { y: me.y, ..at })));
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
+fn bag(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
+    if model.inventory.is_empty() {
+        ui.label("The bag is empty, or was not told yet.");
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("bag")
+                .num_columns(4)
+                .striped(true)
+                .show(ui, |ui| {
+                    for heading in ["Slot", "Item", "Quantity", ""] {
+                        ui.strong(heading);
+                    }
+                    ui.end_row();
+                    for stack in &model.inventory {
+                        ui.label(stack.slot.to_string());
+                        ui.label(stack.item_id.to_string());
+                        ui.label(stack.quantity.to_string());
+                        if ui.button("Use").clicked() {
+                            out.push(act(A::UseItem(pb::UseItem { slot: stack.slot })));
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
+/// Draws the window and returns what the person asked for.
+pub fn draw(ui: &mut egui::Ui, model: &Model, view: &mut View) -> Vec<Command> {
+    let mut out = Vec::new();
+    egui::Panel::top("top").show(ui, |ui| top(ui, model, view, &mut out));
+    egui::Panel::left("character")
+        .default_size(250.0)
+        .show(ui, |ui| character(ui, model));
+    egui::Panel::bottom("log")
+        .resizable(true)
+        .default_size(150.0)
+        .show(ui, |ui| log(ui, model));
+    egui::CentralPanel::default().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut view.page, Page::Map, "Map");
+            ui.selectable_value(
+                &mut view.page,
+                Page::Around,
+                format!("Around ({})", model.entities.len()),
+            );
+            ui.selectable_value(
+                &mut view.page,
+                Page::Bag,
+                format!("Bag ({})", model.inventory.len()),
+            );
+        });
+        ui.separator();
+        match view.page {
+            Page::Map => map(ui, model, view, &mut out),
+            Page::Around => around(ui, model, &mut out),
+            Page::Bag => bag(ui, model, &mut out),
+        }
+    });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Update;
+    use egui::epaint::Shape;
+
+    fn texts_of(shape: &Shape, out: &mut Vec<String>) {
+        match shape {
+            Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            Shape::Vec(shapes) => shapes.iter().for_each(|s| texts_of(s, out)),
+            _ => {}
+        }
+    }
+
+    /// Draws the window once, with no screen, and returns every text it
+    /// drew.
+    fn drawn(model: &Model, view: &mut View) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            draw(ui, model, view);
+        });
+        // No screen takes the font's texture.
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            texts_of(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn has(texts: &[String], part: &str) -> bool {
+        texts.iter().any(|t| t.contains(part))
+    }
+
+    fn connected() -> Model {
+        let mut model = Model::default();
+        model.apply(Update::Link(Link::Connected));
+        model.apply(Update::Status(pb::Status {
+            state: pb::RunState::Running as i32,
+            connected: true,
+            in_world: true,
+            zone: "field".to_owned(),
+            position: Some(pb::Position {
+                x: 10.0,
+                y: 0.0,
+                z: 20.0,
+            }),
+            health: Some(pb::Gauge {
+                current: 80,
+                max: 200,
+            }),
+            level: Some(7),
+            behaviours: vec!["hunt".to_owned()],
+            ..pb::Status::default()
+        }));
+        model.apply(Update::Entities(vec![pb::Entity {
+            id: Some(pb::EntityId {
+                space: pb::IdSpace::Monster as i32,
+                raw: 5,
+            }),
+            kind: pb::EntityKind::Monster as i32,
+            name: Some("Ghost".to_owned()),
+            position: Some(pb::Position {
+                x: 40.0,
+                y: 0.0,
+                z: 60.0,
+            }),
+            alive: true,
+            ..pb::Entity::default()
+        }]));
+        model.apply(Update::Inventory(pb::Inventory {
+            slots: vec![pb::InventorySlot {
+                slot: 2,
+                item_id: 4,
+                quantity: 9,
+            }],
+        }));
+        model
+    }
+
+    #[test]
+    fn before_a_connection_it_asks_for_the_address_and_the_token() {
+        let mut view = View::new(
+            "127.0.0.1:15780".to_owned(),
+            "a-secret-token-0123".to_owned(),
+        );
+        let texts = drawn(&Model::default(), &mut view);
+        assert!(has(&texts, "Connect"), "{texts:?}");
+        assert!(has(&texts, "127.0.0.1:15780"));
+        // The token is never drawn as it is.
+        assert!(!has(&texts, "a-secret-token"), "{texts:?}");
+        // Why a connection was lost is said.
+        let mut model = Model::default();
+        model.apply(Update::Link(Link::Lost("the bot ended".to_owned())));
+        assert!(has(&drawn(&model, &mut view), "the bot ended"));
+    }
+
+    #[test]
+    fn shows_the_character_and_each_page() {
+        let model = connected();
+        let mut view = View::new("127.0.0.1:15780".to_owned(), String::new());
+        let texts = drawn(&model, &mut view);
+        for part in [
+            "Zone: field",
+            "HP 80/200",
+            "MP unknown",
+            "The bot is running",
+            "Stop the bot",
+            "Behaviours: hunt",
+            "Around (1)",
+            "Bag (1)",
+            "Ghost",
+        ] {
+            assert!(has(&texts, part), "{part}: {texts:?}");
+        }
+        view.page = Page::Around;
+        let texts = drawn(&model, &mut view);
+        for part in ["monster", "Ghost", "50", "Attack", "Walk to"] {
+            assert!(has(&texts, part), "{part}: {texts:?}");
+        }
+        view.page = Page::Bag;
+        let texts = drawn(&model, &mut view);
+        assert!(has(&texts, "Use"), "{texts:?}");
+        assert!(has(&texts, "Quantity"));
+    }
+
+    #[test]
+    fn a_point_of_the_map_and_of_the_screen_are_each_other() {
+        let me = pb::Position {
+            x: 100.0,
+            y: 7.0,
+            z: -50.0,
+        };
+        let middle = Pos2::new(400.0, 300.0);
+        // Two pixels a unit: 20 pixels right and 10 up is 10 east, 5 north.
+        let at = map_point(me, middle, 2.0, Pos2::new(420.0, 290.0));
+        assert_eq!((at.x, at.y, at.z), (110.0, 7.0, -45.0));
+        assert_eq!(screen_point(me, middle, 2.0, at), Pos2::new(420.0, 290.0));
+    }
+}

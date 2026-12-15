@@ -30,7 +30,8 @@ Early. What is built today:
 | Path finding (`obot-nav`) | Reads the game's navigation meshes and the meshes of the objects on the map from your own `Data.pk2` and `Map.pk2`, walks them by the rule OpenSRO's server walks a character by, and finds ways with it. On real map files its straight walks ended where the server's own did, 230 of 230, and each walk of the ways it found was one the server let through. `obot nav` prints a way. Teleports, other zones and dungeons are not built |
 | Profiles (`obot-app`) | A TOML file holds a bot's settings; `obot run --profile FILE` runs it ([docs/PROFILE.md](docs/PROFILE.md)) |
 | The API (`obot-api`) | gRPC, `obot.v1`: status, start and stop, the bag, the bodies in view, actions, and a stream of events, behind a token. `obot serve` serves a bot on the loopback address and `obot ctl` is a client ([docs/API.md](docs/API.md)). TLS, gRPC-Web and changing settings over the API are not built |
-| The other links to the game, the desktop app, plugins, the built-in bot | Designed, not built ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
+| The desktop app (`obot-gui`) | A window onto a served bot, speaking only the API: the character, a map of the bodies in view with click-to-walk, a list of them with attack and pick-up, the bag, and a log of what happens ([docs/GUI.md](docs/GUI.md)). Settings, item names and a map picture are not in it yet |
+| The other links to the game, plugins, the built-in bot | Designed, not built ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
 
 It cannot play a character yet.
 
@@ -46,6 +47,7 @@ on first use. CI builds and tests Windows, macOS and Linux on x86-64 and arm64.
 
 ## Documents
 
+- [docs/GUI.md](docs/GUI.md): the desktop app.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit, what is
   decided and what is still open.
 - [docs/FEATURES.md](docs/FEATURES.md): the feature checklist the bot is

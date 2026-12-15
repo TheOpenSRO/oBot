@@ -1,0 +1,19 @@
+[package]
+name = "obot-gui"
+description = "The oBot desktop app: a window onto a bot, over the API"
+version.workspace = true
+edition.workspace = true
+# The window's toolkit needs a newer compiler than the rest of the workspace.
+rust-version = "1.95"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+obot-api = { workspace = true }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+tonic = "0.12"
