@@ -51,6 +51,8 @@ pub struct Entity {
     pub id: EntityId,
     /// What it is.
     pub kind: EntityKind,
+    /// Its name, when the game gave one.
+    pub name: Option<String>,
     /// Where it was last reported.
     pub position: Position,
     /// Where it was last reported to be walking to, if it is walking. See
@@ -213,11 +215,17 @@ impl World {
                     Entity {
                         id: *id,
                         kind: *kind,
+                        name: None,
                         position: *position,
                         destination: None,
                         alive: true,
                     },
                 );
+            }
+            GameEvent::EntityNamed { id, name } => {
+                if let Some(entity) = self.entities.get_mut(id) {
+                    entity.name = Some(name.clone());
+                }
             }
             GameEvent::EntityMoved { id, position } => {
                 if let Some(entity) = self.entities.get_mut(id) {
@@ -320,6 +328,12 @@ mod tests {
         });
         assert_eq!(world.entity(id).unwrap().position, at(20.0));
         assert!(world.entity(id).unwrap().alive);
+        assert_eq!(world.entity(id).unwrap().name, None);
+        world.apply(&GameEvent::EntityNamed {
+            id,
+            name: "Dana".to_owned(),
+        });
+        assert_eq!(world.entity(id).unwrap().name.as_deref(), Some("Dana"));
 
         world.apply(&GameEvent::EntityDied { id });
         assert!(!world.entity(id).unwrap().alive);

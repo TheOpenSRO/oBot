@@ -22,6 +22,11 @@ pub const TEXTDATA_DIR: &str = "server_dep\\silkroad\\textdata";
 /// (the same reader's notes: "lists part-file names ... not rows").
 pub const OBJECT_INDEX: &str = "characterdata.txt";
 
+/// The file that lists the item table's part files by name
+/// (`client/scripts/npc/item_table_reader.gd`: "the parts its index file
+/// `textdata\\itemdata.txt` names, in that order").
+pub const ITEM_INDEX: &str = "itemdata.txt";
+
 /// Columns of a tab-split object row, counted from 0 (OpenSRO's
 /// `server/internal/species/species.go`: `ColID`, `ColCodeName`,
 /// `ColTypeID1` to `ColTypeID4`).
@@ -65,7 +70,9 @@ impl fmt::Display for DataError {
 
 impl std::error::Error for DataError {}
 
-/// One row of the object table.
+/// One row of the object table, or of the item table: the two share the
+/// columns read here (OpenSRO's `server/cmd/export-refdata/main.go` reads an
+/// item row's id, code name and type ids at the same positions).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectRow {
     /// The object's id: the reference id a spawn record on the wire starts
@@ -247,7 +254,16 @@ impl Media {
     /// The object table: the index file's part files, in the index's order.
     /// Also returns the part files' names.
     pub fn objects(&self) -> Result<(ObjectTable, Vec<String>), DataError> {
-        let parts = index_names(OBJECT_INDEX, &self.text_table(OBJECT_INDEX)?)?;
+        self.table(OBJECT_INDEX)
+    }
+
+    /// The item table, read the same way from its own index.
+    pub fn items(&self) -> Result<(ObjectTable, Vec<String>), DataError> {
+        self.table(ITEM_INDEX)
+    }
+
+    fn table(&self, index: &str) -> Result<(ObjectTable, Vec<String>), DataError> {
+        let parts = index_names(index, &self.text_table(index)?)?;
         let mut table = ObjectTable::new();
         for part in &parts {
             table.add_part(part, &self.text_table(part)?)?;
@@ -471,6 +487,33 @@ mod tests {
             assert_eq!(table.len(), 2);
             assert_eq!(table.get(200).unwrap().code_name, "OBJ_TWO");
         }
+    }
+
+    #[test]
+    fn reads_the_item_table_from_its_own_index() {
+        let archive = TempArchive::new(
+            &[
+                (OBJECT_INDEX, utf16("objects_a.txt")),
+                (
+                    "objects_a.txt",
+                    utf16(&row("100", "OBJ_ONE", ["1", "2", "2", "0"])),
+                ),
+                (ITEM_INDEX, utf16("items_a.txt")),
+                (
+                    "items_a.txt",
+                    utf16(&row("100", "ITEM_ONE", ["3", "1", "6", "2"])),
+                ),
+            ],
+            false,
+        );
+        let media = archive.open();
+        let (items, parts) = media.items().unwrap();
+        assert_eq!(parts, ["items_a.txt"]);
+        assert_eq!(items.get(100).unwrap().type_ids, [3, 1, 6, 2]);
+        assert_eq!(
+            media.objects().unwrap().0.get(100).unwrap().type_ids,
+            [1, 2, 2, 0]
+        );
     }
 
     #[test]

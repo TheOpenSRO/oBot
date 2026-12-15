@@ -12,12 +12,18 @@
 //! - [`movement`] and [`frame`]: the movement messages, and the conversion
 //!   between the frame the server names and the regions the wire addresses.
 //!
+//! - [`spawn`]: the spawn messages, read with the game's tables.
+//!
 //! What it does today: reach the world, report the entry and the
-//! character's own id, walk the character to a point and stop it. It does
-//! not see the other bodies yet: OpenSRO's server sends those in view after
-//! the entry, as group spawns (`world.go`), which this link does not read.
-//! It counts every message it does not understand
+//! character's own id, walk the character to a point and stop it, and,
+//! given the tables of the player's own game files
+//! ([`ClientlessLink::set_ref_types`]), see the players and the NPCs in
+//! view come and go. Monsters and every other kind of body are not seen
+//! yet. It counts every message it does not understand
 //! ([`ClientlessLink::unhandled`]) so the next ones to add are visible.
+//!
+//! On entering the world it tells the server at once that it is ready to
+//! play, which is when the server puts the character in view of others.
 //!
 //! What a walk does not tell it: OpenSRO's server says nothing when a walk
 //! arrives, and this link does not know the character's speed yet, so it
@@ -29,5 +35,6 @@ pub mod frame;
 pub mod messages;
 pub mod movement;
 mod session;
+pub mod spawn;
 
-pub use session::{ClientError, ClientlessLink, Session};
+pub use session::{ClientError, ClientlessLink, Session, SPAWN_PROBLEM_LIMIT};

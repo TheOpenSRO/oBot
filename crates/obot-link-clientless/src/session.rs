@@ -16,6 +16,7 @@ use crate::codec::CodecError;
 use crate::frame::{wire_angle_toward, Frame as WorldFrame};
 use crate::messages::{self, op, LobbyCharacter, LobbyRequest, LobbyResult, OkReason};
 use crate::movement::{self, MoveEcho, MoveStop, Movement, Source};
+use crate::spawn::{self, GroupBuffer, Mover, Record, RefTypes};
 
 /// Why a step of the login failed.
 #[derive(Debug)]
@@ -246,6 +247,10 @@ impl Session {
                 reason,
             })?;
 
+        // This link has nothing to load, so it is ready at once. The server
+        // holds the character out of view until it hears this.
+        self.send(op::READY_TO_PLAY, Vec::new())?;
+
         self.stream.set_read_timeout(None)?;
         self.stream.set_nonblocking(true)?;
 
@@ -284,6 +289,9 @@ impl Session {
             closed: false,
             unhandled: BTreeMap::new(),
             world_frame: WorldFrame::parse(&entered.frame_region),
+            types: None,
+            group: None,
+            spawn_problems: Vec::new(),
             me: None,
             heading: entered.heading,
             entered,
@@ -307,6 +315,12 @@ pub struct ClientlessLink {
     unhandled: BTreeMap<u16, u64>,
     /// The frame the server named at the entry, when it named one.
     world_frame: Option<WorldFrame>,
+    /// The game's tables, when the caller has given them.
+    types: Option<Box<dyn RefTypes>>,
+    /// The spawn group being received.
+    group: Option<GroupBuffer>,
+    /// Why spawn messages could not be read, oldest first.
+    spawn_problems: Vec<String>,
     /// The character's id, once the server has sent it.
     me: Option<i64>,
     /// The wire angle the character faces, as far as the link knows: from
@@ -315,6 +329,9 @@ pub struct ClientlessLink {
     heading: Option<u16>,
     entered: messages::Entered,
 }
+
+/// The most problems [`ClientlessLink::spawn_problems`] keeps.
+pub const SPAWN_PROBLEM_LIMIT: usize = 32;
 
 fn decode_failed(opcode: u16) -> impl Fn(CodecError) -> LinkError {
     move |e| LinkError::Failed(format!("message 0x{opcode:04x}: {e}"))
@@ -337,6 +354,21 @@ impl ClientlessLink {
         self.closed
     }
 
+    /// Gives the link the game's tables, which it needs to read the spawn
+    /// messages. Without them the bodies in view are not seen, and their
+    /// messages are counted in [`ClientlessLink::unhandled`]. Give them
+    /// before the first [`GameLink::poll`]: the server sends who is in view
+    /// right after the entry.
+    pub fn set_ref_types(&mut self, types: Box<dyn RefTypes>) {
+        self.types = Some(types);
+    }
+
+    /// Why spawn messages could not be read or placed, oldest first, at most
+    /// [`SPAWN_PROBLEM_LIMIT`] of them.
+    pub fn spawn_problems(&self) -> &[String] {
+        &self.spawn_problems
+    }
+
     fn translate(&mut self, frame: &Frame) -> Result<(), LinkError> {
         match frame.opcode {
             op::SELF_ID => {
@@ -357,9 +389,142 @@ impl ClientlessLink {
                     self.count_unhandled(frame.opcode);
                 }
             }
+            spawn::op::GROUP_BEGIN => {
+                let group = GroupBuffer::begin(&frame.data).map_err(decode_failed(frame.opcode))?;
+                self.group = Some(group);
+            }
+            spawn::op::GROUP_DATA => match self.group.as_mut() {
+                Some(group) => {
+                    if !group.push(&frame.data) {
+                        self.group = None;
+                        self.spawn_problem("a group's body passed the size limit".to_owned());
+                    }
+                }
+                None => self.count_unhandled(frame.opcode),
+            },
+            spawn::op::GROUP_END => match self.group.take() {
+                Some(group) => self.on_group(&group)?,
+                None => self.count_unhandled(frame.opcode),
+            },
+            spawn::op::SINGLE_SPAWN => match self.types.take() {
+                Some(types) => {
+                    let read = spawn::decode_single_spawn(&frame.data, types.as_ref());
+                    self.types = Some(types);
+                    match read {
+                        Ok(record) => self.on_spawn(&record),
+                        Err(e) => self.spawn_problem(format!("a single spawn: {e}")),
+                    }
+                }
+                None => self.count_unhandled(frame.opcode),
+            },
+            spawn::op::SINGLE_DESPAWN => {
+                let uid = spawn::decode_single_despawn(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                self.on_despawn(uid);
+            }
             other => self.count_unhandled(other),
         }
         Ok(())
+    }
+
+    fn spawn_problem(&mut self, what: String) {
+        if self.spawn_problems.len() < SPAWN_PROBLEM_LIMIT {
+            self.spawn_problems.push(what);
+        }
+    }
+
+    /// A complete group: ids to remove, or records to read.
+    fn on_group(&mut self, group: &GroupBuffer) -> Result<(), LinkError> {
+        match group.kind() {
+            spawn::GROUP_DESPAWN => {
+                let uids = group
+                    .despawns()
+                    .map_err(decode_failed(spawn::op::GROUP_END))?;
+                for uid in uids {
+                    self.on_despawn(uid);
+                }
+            }
+            spawn::GROUP_SPAWN => {
+                let Some(types) = self.types.take() else {
+                    // No tables: the group cannot be read. Counted once, under
+                    // the opcode that started it.
+                    self.count_unhandled(spawn::op::GROUP_BEGIN);
+                    return Ok(());
+                };
+                let (records, error) = group.spawns(types.as_ref());
+                self.types = Some(types);
+                for record in &records {
+                    self.on_spawn(record);
+                }
+                if let Some(e) = error {
+                    self.spawn_problem(format!(
+                        "a group of {}, after {} read: {e}",
+                        group.count(),
+                        records.len()
+                    ));
+                }
+            }
+            other => self.spawn_problem(format!("a group of kind {other}")),
+        }
+        Ok(())
+    }
+
+    /// A body came into view. The character's own record, should the server
+    /// send it, is not a body in view.
+    fn on_spawn(&mut self, record: &Record) {
+        let body = record.body();
+        if self.is_me(body.uid) {
+            return;
+        }
+        let Some(frame) = self.world_frame else {
+            self.spawn_problem(format!(
+                "object {} cannot be placed: the server named no frame",
+                body.uid
+            ));
+            return;
+        };
+        if body.region & movement::REGION_DUNGEON_BIT != 0 {
+            self.spawn_problem(format!(
+                "object {} is in a dungeon, whose coordinates are not read yet",
+                body.uid
+            ));
+            return;
+        }
+        let id = EntityId(i64::from(body.uid));
+        let position = place(
+            frame,
+            body.region,
+            f64::from(body.x),
+            body.y,
+            f64::from(body.z),
+        );
+        let (kind, name) = match record {
+            Record::Player(player) => (EntityKind::Player, Some(player.name.clone())),
+            Record::Npc(npc) => (EntityKind::Npc, npc.name.clone()),
+        };
+        self.events
+            .push_back(GameEvent::EntityAppeared { id, kind, position });
+        if let Some(name) = name {
+            self.events.push_back(GameEvent::EntityNamed { id, name });
+        }
+        // A body that spawned on its way somewhere says where it is going.
+        if let Mover::ToField {
+            region, x, y, z, ..
+        } = body.mover
+        {
+            let to = place(frame, region, f64::from(x), f32::from(y), f64::from(z));
+            self.events.push_back(GameEvent::EntityMoving {
+                id,
+                from: position,
+                to,
+            });
+        }
+    }
+
+    fn on_despawn(&mut self, uid: u32) {
+        self.events.push_back(GameEvent::EntityGone {
+            id: EntityId(i64::from(uid)),
+        });
     }
 
     fn count_unhandled(&mut self, opcode: u16) {
@@ -585,7 +750,9 @@ mod tests {
     const TIMEOUT: Duration = Duration::from_secs(5);
 
     /// A server that reads one frame and answers it with the frames the
-    /// script gives for that opcode, in the script's order.
+    /// script gives for that opcode, in the script's order. After an answer
+    /// that lets the client into the world it also reads the client's
+    /// ready-to-play.
     struct FakeServer {
         addr: std::net::SocketAddr,
         handle: thread::JoinHandle<Vec<Frame>>,
@@ -599,8 +766,8 @@ mod tests {
             stream.set_read_timeout(Some(TIMEOUT)).unwrap();
             let mut reader = FrameReader::new();
             let mut received = Vec::new();
-            let mut buf = [0u8; 1024];
-            for (expect, answers) in script {
+            let mut next = |stream: &mut TcpStream, expect: u16| -> Frame {
+                let mut buf = [0u8; 1024];
                 let frame = loop {
                     if let Some(frame) = reader.next_frame().unwrap() {
                         break frame;
@@ -610,9 +777,22 @@ mod tests {
                     reader.push(&buf[..n]);
                 };
                 assert_eq!(frame.opcode, expect);
-                received.push(frame);
+                frame
+            };
+            for (expect, answers) in script {
+                received.push(next(&mut stream, expect));
+                let entered = answers
+                    .iter()
+                    .any(|f| f.opcode == op::ENTER_WORLD_RESULT && f.data.first() == Some(&1));
                 for answer in answers {
                     stream.write_all(&answer.encode().unwrap()).unwrap();
+                }
+                // A client that entered the world says at once that it is
+                // ready. Every test that enters checks it here; the frame is
+                // not added to what the test looks at.
+                if entered {
+                    let ready = next(&mut stream, op::READY_TO_PLAY);
+                    assert!(ready.data.is_empty());
                 }
             }
             received
@@ -968,6 +1148,180 @@ mod tests {
             link.act(Action::Stop),
             Err(LinkError::NotConnected)
         ));
+    }
+
+    /// The frames of one spawn group, its body cut in two pieces.
+    fn group_frames(kind: u8, count: u16, body: &[u8]) -> Vec<Frame> {
+        let mut begin = vec![kind];
+        begin.extend_from_slice(&count.to_le_bytes());
+        let (a, b) = body.split_at(body.len() / 2);
+        vec![
+            Frame::new(spawn::op::GROUP_BEGIN, begin),
+            Frame::new(spawn::op::GROUP_DATA, a.to_vec()),
+            Frame::new(spawn::op::GROUP_DATA, b.to_vec()),
+            Frame::new(spawn::op::GROUP_END, vec![]),
+        ]
+    }
+
+    /// What a server sends about three bodies: a group with the character's
+    /// own record, a walking player and a named NPC; a second NPC alone; and
+    /// their removal.
+    fn spawn_script() -> Vec<Frame> {
+        use crate::spawn::tests::{npc_bytes, player_bytes};
+        let region = 0x0102;
+        let mut body = player_bytes(42, "Me", region, (960.0, 0.0, 960.0), None, &[], true);
+        body.extend(player_bytes(
+            77,
+            "Dana",
+            region,
+            (970.0, 5.0, 950.0),
+            Some((region, 960, 0, 960)),
+            &[],
+            true,
+        ));
+        body.extend(npc_bytes(7, region, (960.0, 1.0, 960.0), Some("Smith")));
+        let mut single = npc_bytes(8, region, (961.0, 1.0, 960.0), None);
+        single.push(4);
+        let mut despawns = 77u32.to_le_bytes().to_vec();
+        despawns.extend_from_slice(&8u32.to_le_bytes());
+
+        let mut frames = vec![
+            Frame::new(op::START_RESULT, vec![1]),
+            Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+            Frame::new(op::SELF_ID, 42i64.to_le_bytes().to_vec()),
+        ];
+        frames.extend(group_frames(spawn::GROUP_SPAWN, 3, &body));
+        frames.push(Frame::new(spawn::op::SINGLE_SPAWN, single));
+        frames.push(Frame::new(
+            spawn::op::SINGLE_DESPAWN,
+            7u32.to_le_bytes().to_vec(),
+        ));
+        frames.extend(group_frames(spawn::GROUP_DESPAWN, 2, &despawns));
+        frames
+    }
+
+    #[test]
+    fn sees_bodies_come_and_go_with_the_tables() {
+        let server = serve(vec![(op::START, spawn_script())]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        link.set_ref_types(Box::new(crate::spawn::tests::types()));
+        let events = drain(&mut link);
+
+        let at = |x, y, z| Position { x, y, z };
+        let dana = EntityId(77);
+        assert_eq!(
+            events[3..],
+            [
+                GameEvent::SelfId(EntityId(42)),
+                GameEvent::EntityAppeared {
+                    id: dana,
+                    kind: EntityKind::Player,
+                    position: at(10.0, 5.0, 10.0),
+                },
+                GameEvent::EntityNamed {
+                    id: dana,
+                    name: "Dana".to_owned(),
+                },
+                GameEvent::EntityMoving {
+                    id: dana,
+                    from: at(10.0, 5.0, 10.0),
+                    to: at(0.0, 0.0, 0.0),
+                },
+                GameEvent::EntityAppeared {
+                    id: EntityId(7),
+                    kind: EntityKind::Npc,
+                    position: at(0.0, 1.0, 0.0),
+                },
+                GameEvent::EntityNamed {
+                    id: EntityId(7),
+                    name: "Smith".to_owned(),
+                },
+                GameEvent::EntityAppeared {
+                    id: EntityId(8),
+                    kind: EntityKind::Npc,
+                    position: at(1.0, 1.0, 0.0),
+                },
+                GameEvent::EntityGone { id: EntityId(7) },
+                GameEvent::EntityGone { id: dana },
+                GameEvent::EntityGone { id: EntityId(8) },
+                GameEvent::Disconnected,
+            ]
+        );
+        assert!(link.spawn_problems().is_empty());
+        assert!(link.unhandled().is_empty());
+        server.handle.join().unwrap();
+    }
+
+    #[test]
+    fn without_the_tables_spawns_are_counted_and_removals_still_read() {
+        let server = serve(vec![(op::START, spawn_script())]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        let events = drain(&mut link);
+        assert_eq!(
+            events[3..],
+            [
+                GameEvent::SelfId(EntityId(42)),
+                GameEvent::EntityGone { id: EntityId(7) },
+                GameEvent::EntityGone { id: EntityId(77) },
+                GameEvent::EntityGone { id: EntityId(8) },
+                GameEvent::Disconnected,
+            ]
+        );
+        assert_eq!(link.unhandled().get(&spawn::op::GROUP_BEGIN), Some(&1));
+        assert_eq!(link.unhandled().get(&spawn::op::SINGLE_SPAWN), Some(&1));
+        server.handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_group_it_cannot_finish_is_reported_and_the_rest_goes_on() {
+        use crate::spawn::tests::{npc_bytes, MONSTER_REF};
+        let mut body = npc_bytes(7, 0x0102, (960.0, 1.0, 960.0), None);
+        body.extend_from_slice(&MONSTER_REF.to_le_bytes());
+        body.extend_from_slice(&[0; 30]);
+        let mut frames = vec![
+            Frame::new(op::START_RESULT, vec![1]),
+            Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+        ];
+        frames.extend(group_frames(spawn::GROUP_SPAWN, 2, &body));
+        frames.push(Frame::new(
+            spawn::op::SINGLE_DESPAWN,
+            7u32.to_le_bytes().to_vec(),
+        ));
+        // Pieces of a group that was never started.
+        frames.push(Frame::new(spawn::op::GROUP_DATA, vec![1, 2, 3]));
+        frames.push(Frame::new(spawn::op::GROUP_END, vec![]));
+        let server = serve(vec![(op::START, frames)]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        link.set_ref_types(Box::new(crate::spawn::tests::types()));
+        let events = drain(&mut link);
+        assert_eq!(
+            events[3..],
+            [
+                GameEvent::EntityAppeared {
+                    id: EntityId(7),
+                    kind: EntityKind::Npc,
+                    position: Position {
+                        x: 0.0,
+                        y: 1.0,
+                        z: 0.0
+                    },
+                },
+                GameEvent::EntityGone { id: EntityId(7) },
+                GameEvent::Disconnected,
+            ]
+        );
+        assert_eq!(link.spawn_problems().len(), 1);
+        assert!(
+            link.spawn_problems()[0].contains("not read yet"),
+            "{:?}",
+            link.spawn_problems()
+        );
+        assert_eq!(link.unhandled().get(&spawn::op::GROUP_DATA), Some(&1));
+        assert_eq!(link.unhandled().get(&spawn::op::GROUP_END), Some(&1));
+        server.handle.join().unwrap();
     }
 
     #[test]

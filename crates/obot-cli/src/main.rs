@@ -4,15 +4,16 @@
 //! account's characters, put one in the world and walk it. That is all the
 //! character does there yet; docs/ARCHITECTURE.md has the order of work.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::io::{self, BufRead};
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use obot_core::{Action, Bot, GameLink, Position};
-use obot_data::Media;
+use obot_core::{Action, Bot, EntityId, EntityKind, GameLink, Position};
+use obot_data::{Media, ObjectTable};
+use obot_link_clientless::spawn::RefTypes;
 use obot_link_clientless::{ClientError, Session};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -78,7 +79,8 @@ fn usage() -> String {
          version   print the version and the platform it was built for\n  \
          help      print this text\n\n\
          obot login --user NAME [--addr HOST:PORT] [--character NAME]\n           \
-         [--register] [--stay SECONDS] [--timeout SECONDS] [--walk DX,DZ]\n\n  \
+         [--register] [--stay SECONDS] [--timeout SECONDS] [--walk DX,DZ]\n           \
+         [--media PATH]\n\n  \
          --addr       the server (default 127.0.0.1:15779)\n  \
          --user       the account\n  \
          --character  enter the world as this character; without it, the\n               \
@@ -87,7 +89,9 @@ fn usage() -> String {
          --stay       seconds to stay in the world (default 10)\n  \
          --timeout    seconds to wait for each answer (default 10)\n  \
          --walk       walk by this offset from where the character arrives, then\n               \
-         at the end of the stay ask the server where it has it\n\n  \
+         at the end of the stay ask the server where it has it\n  \
+         --media      the Media.pk2 of your own game files: with it the players\n               \
+         and NPCs in view are reported as they come and go\n\n  \
          The password is read from the {PASSWORD_VAR} environment variable, or,\n  \
          when that is not set, from the first line of standard input. It is\n  \
          never taken from the command line.\n\n\
@@ -98,6 +102,43 @@ fn usage() -> String {
          other action yet.",
         version_line()
     )
+}
+
+/// The object and item tables of the player's own game files, as the link
+/// asks for them.
+struct Tables {
+    objects: ObjectTable,
+    items: ObjectTable,
+}
+
+impl Tables {
+    fn load(media: &str) -> Result<Self, String> {
+        let media = Media::open(media).map_err(|e| e.to_string())?;
+        let (objects, _) = media.objects().map_err(|e| e.to_string())?;
+        let (items, _) = media.items().map_err(|e| e.to_string())?;
+        Ok(Tables { objects, items })
+    }
+}
+
+impl RefTypes for Tables {
+    fn object(&self, ref_id: u32) -> Option<[u8; 4]> {
+        self.objects.get(ref_id).map(|row| row.type_ids)
+    }
+
+    fn item(&self, ref_id: u32) -> Option<[u8; 4]> {
+        self.items.get(ref_id).map(|row| row.type_ids)
+    }
+}
+
+fn kind_word(kind: EntityKind) -> &'static str {
+    match kind {
+        EntityKind::Player => "player",
+        EntityKind::Monster => "monster",
+        EntityKind::Npc => "NPC",
+        EntityKind::Cos => "pet or ride",
+        EntityKind::GroundItem => "item on the ground",
+        _ => "body",
+    }
 }
 
 /// Reads the object table from the player's archive and prints how much of
@@ -133,6 +174,8 @@ struct LoginArgs {
     timeout: Duration,
     /// An offset to walk by, east-west then north-south.
     walk: Option<(f32, f32)>,
+    /// The player's Media.pk2, for the tables the spawn messages need.
+    media: Option<String>,
 }
 
 /// Where `login --walk` is in its walk.
@@ -167,6 +210,7 @@ impl LoginArgs {
         let mut stay = Duration::from_secs(10);
         let mut timeout = Duration::from_secs(10);
         let mut walk = None;
+        let mut media = None;
 
         let mut it = args.iter();
         while let Some(flag) = it.next() {
@@ -183,6 +227,7 @@ impl LoginArgs {
                 "--stay" => stay = seconds(flag, &value()?)?,
                 "--timeout" => timeout = seconds(flag, &value()?)?,
                 "--walk" => walk = Some(offset(flag, &value()?)?),
+                "--media" => media = Some(value()?),
                 "--password" => {
                     return Err(format!(
                         "the password is not taken from the command line; set {PASSWORD_VAR} or type it on standard input"
@@ -206,6 +251,7 @@ impl LoginArgs {
             stay,
             timeout,
             walk,
+            media,
         })
     }
 }
@@ -236,6 +282,18 @@ fn read_password() -> Result<String, String> {
 
 fn run_login(args: &LoginArgs) -> Result<(), String> {
     let password = read_password()?;
+    let tables = match &args.media {
+        Some(media) => {
+            let tables = Tables::load(media)?;
+            println!(
+                "read {} object row(s) and {} item row(s) from your game files",
+                tables.objects.len(),
+                tables.items.len()
+            );
+            Some(tables)
+        }
+        None => None,
+    };
     let fail = |e: ClientError| e.to_string();
 
     let mut session = Session::connect(args.addr.as_str(), args.timeout).map_err(fail)?;
@@ -265,7 +323,10 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
         return Ok(());
     };
 
-    let link = session.enter_world(character).map_err(fail)?;
+    let mut link = session.enter_world(character).map_err(fail)?;
+    if let Some(tables) = tables {
+        link.set_ref_types(Box::new(tables));
+    }
     let entered = link.entered().clone();
     println!(
         "'{character}' is in zone '{}' at {:.1}, {:.1}, {:.1} (frame '{}'), HP {}/{}",
@@ -281,6 +342,7 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
     let mut bot = Bot::new(link);
     let start = Instant::now();
     let mut announced_id = false;
+    let mut in_view: BTreeSet<EntityId> = BTreeSet::new();
     // The walk's steps: ask once the server has named the character, report
     // the leg the server took, and at the end of the stay ask to stop, which
     // makes the server say where it has the character.
@@ -290,6 +352,30 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
     loop {
         let elapsed = start.elapsed();
         bot.step(elapsed).map_err(|e| e.to_string())?;
+        let now: BTreeSet<EntityId> = bot.world().entities().map(|e| e.id).collect();
+        for id in now.difference(&in_view) {
+            if let Some(e) = bot.world().entity(*id) {
+                let name = e
+                    .name
+                    .as_deref()
+                    .map_or(String::new(), |n| format!(" '{n}'"));
+                let going = e.destination.map_or(String::new(), |to| {
+                    format!(", walking to {:.1}, {:.1}, {:.1}", to.x, to.y, to.z)
+                });
+                println!(
+                    "in view: {}{name} (object {}) at {:.1}, {:.1}, {:.1}{going}",
+                    kind_word(e.kind),
+                    id.0,
+                    e.position.x,
+                    e.position.y,
+                    e.position.z
+                );
+            }
+        }
+        for id in in_view.difference(&now) {
+            println!("out of view: object {}", id.0);
+        }
+        in_view = now;
         if !announced_id {
             if let Some(me) = bot.world().me() {
                 println!("the server names the character {}", me.0);
@@ -378,6 +464,9 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
         thread::sleep(Duration::from_millis(20));
     }
 
+    for problem in bot.link().spawn_problems() {
+        println!("a spawn message was not read: {problem}");
+    }
     let unhandled = bot.link().unhandled();
     let total: u64 = unhandled.values().sum();
     println!(
@@ -424,6 +513,7 @@ mod tests {
                 stay: Duration::from_secs(10),
                 timeout: Duration::from_secs(10),
                 walk: None,
+                media: None,
             }
         );
     }

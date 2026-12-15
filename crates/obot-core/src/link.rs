@@ -79,6 +79,14 @@ pub enum GameEvent {
         /// Where it is.
         position: Position,
     },
+    /// A body in view has a name. It follows the body's
+    /// [`GameEvent::EntityAppeared`].
+    EntityNamed {
+        /// Its id.
+        id: EntityId,
+        /// Its name.
+        name: String,
+    },
     /// A body in view stands at a point.
     EntityMoved {
         /// Its id.

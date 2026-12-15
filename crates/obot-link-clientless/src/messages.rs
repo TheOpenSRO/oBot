@@ -18,6 +18,11 @@ pub mod op {
     pub const REGISTER_RESULT: u16 = 0x0004;
     /// Server to client: the character is in the world (`world.go`).
     pub const ENTER_WORLD_RESULT: u16 = 0x0021;
+    /// Client to server: loading is done (`arrival.go`, `OpReadyToPlay`). No
+    /// payload. Until it is sent the server keeps the arrived character out
+    /// of everyone's view, its own included, and a client that never sends
+    /// it is disconnected after 300 seconds.
+    pub const READY_TO_PLAY: u16 = 0x3012;
     /// Server to client: the entering character's own id (`buffs.go`).
     pub const SELF_ID: u16 = 0x00F9;
     /// Client to server: the character lobby (`lobby.go`).
