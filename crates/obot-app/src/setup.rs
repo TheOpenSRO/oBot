@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use obot_core::{
-    Behaviour, Bot, Buffs, Finder, Hunt, Loot, Position, Protect, Revive, Route, Stock, Town,
-    Waypoint,
+    Accept, Behaviour, Bot, Buffs, Finder, Hunt, Loot, PartyFlags, PartyKeeper, Position, Protect,
+    Revive, Route, Stock, Town, Waypoint,
 };
 use obot_link_clientless::{ClientlessLink, Session};
 
@@ -177,6 +177,24 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                 z: point[1],
             });
         out.push(Box::new(Route::new(points)));
+    }
+    if let Some(wanted) = &profile.party {
+        // The profile's check left only these three words.
+        let accept = match wanted.accept.as_str() {
+            "everybody" => Accept::Everybody,
+            "friends" => Accept::Friends,
+            _ => Accept::Nobody,
+        };
+        out.push(Box::new(
+            PartyKeeper::new(accept)
+                .with_friends(wanted.friends.iter().cloned())
+                .inviting(wanted.invite.iter().cloned())
+                .forming(PartyFlags {
+                    exp_share: wanted.exp_share,
+                    item_share: wanted.item_share,
+                    anyone_invites: wanted.anyone_invites,
+                }),
+        ));
     }
     if let Some(wanted) = profile.revive {
         let mut revive = Revive::new();

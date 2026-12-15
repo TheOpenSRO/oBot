@@ -133,7 +133,7 @@ impl<L: GameLink> Bot<L> {
                 }
             }
             if let Some((name, action)) = chosen {
-                self.link.act(action)?;
+                self.link.act(action.clone())?;
                 report.sent.push((name, action));
             }
         }
@@ -194,7 +194,7 @@ mod tests {
         }
         fn decide(&mut self, _world: &World, _now: Duration) -> Option<Action> {
             self.asked.set(self.asked.get() + 1);
-            self.action
+            self.action.clone()
         }
     }
 

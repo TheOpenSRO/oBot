@@ -35,6 +35,12 @@ pub struct View {
     /// How many of the map's units the map shows from its middle to its
     /// nearer edge.
     pub reach: f32,
+    /// The channel the next line of chat goes to.
+    pub chat_channel: pb::ChatChannel,
+    /// Whom a whisper is for, as typed.
+    pub chat_to: String,
+    /// The line of chat being typed.
+    pub chat_text: String,
 }
 
 impl View {
@@ -45,6 +51,9 @@ impl View {
             token,
             page: Page::default(),
             reach: 300.0,
+            chat_channel: pb::ChatChannel::All,
+            chat_to: String::new(),
+            chat_text: String::new(),
         }
     }
 }
@@ -161,7 +170,7 @@ fn top(ui: &mut egui::Ui, model: &Model, view: &mut View, out: &mut Vec<Command>
     });
 }
 
-fn character(ui: &mut egui::Ui, model: &Model) {
+fn character(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
     ui.heading("Character");
     let Some(status) = &model.status else {
         ui.label("Nothing is known yet.");
@@ -209,6 +218,56 @@ fn character(ui: &mut egui::Ui, model: &Model) {
             None => format!("Buff of skill {}", buff.skill),
         });
     }
+    if let Some(invitation) = &status.invitation {
+        ui.separator();
+        ui.strong("Invitation");
+        let by = invitation.by.as_ref().map(|id| (id.space, id.raw));
+        let who = by
+            .and_then(|key| model.entities.get(&key))
+            .map_or_else(|| words::id_words(&invitation.by), label_of);
+        ui.label(format!(
+            "{who} invites the character to {}.",
+            if invitation.join {
+                "join their party"
+            } else {
+                "form a party"
+            }
+        ));
+        ui.label(words::flags_words(&invitation.flags));
+        ui.horizontal(|ui| {
+            if ui.button("Accept").clicked() {
+                out.push(act(A::PartyAnswer(pb::PartyAnswer { accept: true })));
+            }
+            if ui.button("Decline").clicked() {
+                out.push(act(A::PartyAnswer(pb::PartyAnswer { accept: false })));
+            }
+        });
+    }
+    if let Some(party) = &status.party {
+        ui.separator();
+        ui.strong(format!("Party ({})", party.members.len()));
+        ui.label(words::flags_words(&party.flags));
+        let leads = party.leader == status.me;
+        for member in &party.members {
+            ui.horizontal(|ui| {
+                let mut line = words::member_words(member);
+                if member.id == party.leader {
+                    line += " (leader)";
+                }
+                ui.label(line);
+                if leads && member.id != status.me {
+                    if let Some(id) = member.id {
+                        if ui.small_button("Put out").clicked() {
+                            out.push(act(A::PartyKick(id)));
+                        }
+                    }
+                }
+            });
+        }
+        if ui.button("Leave the party").clicked() {
+            out.push(act(A::PartyLeave(pb::PartyLeave {})));
+        }
+    }
     if model.missed > 0 {
         ui.separator();
         ui.label(format!(
@@ -216,6 +275,51 @@ fn character(ui: &mut egui::Ui, model: &Model) {
             model.missed
         ));
     }
+}
+
+/// The line where chat is typed. Enter in the text, or the button, says it.
+fn chat_line(ui: &mut egui::Ui, view: &mut View, out: &mut Vec<Command>) {
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("chat channel")
+            .selected_text(words::channel_words(view.chat_channel as i32))
+            .show_ui(ui, |ui| {
+                for channel in [
+                    pb::ChatChannel::All,
+                    pb::ChatChannel::Party,
+                    pb::ChatChannel::Guild,
+                    pb::ChatChannel::Whisper,
+                ] {
+                    ui.selectable_value(
+                        &mut view.chat_channel,
+                        channel,
+                        words::channel_words(channel as i32),
+                    );
+                }
+            });
+        let whisper = view.chat_channel == pb::ChatChannel::Whisper;
+        if whisper {
+            ui.add(
+                egui::TextEdit::singleline(&mut view.chat_to)
+                    .hint_text("to")
+                    .desired_width(90.0),
+            );
+        }
+        let typed = ui.add(
+            egui::TextEdit::singleline(&mut view.chat_text)
+                .hint_text("say something")
+                .desired_width(ui.available_width() - 60.0),
+        );
+        let entered = typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let ready = !view.chat_text.is_empty() && (!whisper || !view.chat_to.trim().is_empty());
+        if (ui.add_enabled(ready, egui::Button::new("Say")).clicked() || entered) && ready {
+            out.push(act(A::Say(pb::Say {
+                channel: view.chat_channel.into(),
+                to: whisper.then(|| view.chat_to.trim().to_owned()),
+                text: std::mem::take(&mut view.chat_text),
+            })));
+            typed.request_focus();
+        }
+    });
 }
 
 fn log(ui: &mut egui::Ui, model: &Model) {
@@ -296,6 +400,12 @@ fn around(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
         ui.label("Nothing is in view.");
         return;
     }
+    let status = model.status.as_ref();
+    let me_id = status.and_then(|s| s.me);
+    let party = status.and_then(|s| s.party.as_ref());
+    let has_party = party.is_some();
+    let in_party =
+        |id: pb::EntityId| party.is_some_and(|p| p.members.iter().any(|m| m.id == Some(id)));
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -329,6 +439,26 @@ fn around(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
                                 && ui.button("Pick up").clicked()
                             {
                                 out.push(act(A::PickUp(id)));
+                            }
+                            if kind == Some(pb::EntityKind::Player)
+                                && Some(id) != me_id
+                                && !in_party(id)
+                                && ui.button("Invite").clicked()
+                            {
+                                out.push(act(if has_party {
+                                    A::PartyInvite(id)
+                                } else {
+                                    // A party formed from here shares
+                                    // experience; the profile sets another
+                                    // kind.
+                                    A::PartyForm(pb::PartyForm {
+                                        with: Some(id),
+                                        flags: Some(pb::PartyFlags {
+                                            exp_share: true,
+                                            ..pb::PartyFlags::default()
+                                        }),
+                                    })
+                                }));
                             }
                             if let (Some(at), Some(me)) = (e.position, model.me()) {
                                 if ui.button("Walk to").clicked() {
@@ -377,11 +507,16 @@ pub fn draw(ui: &mut egui::Ui, model: &Model, view: &mut View) -> Vec<Command> {
     egui::Panel::top("top").show(ui, |ui| top(ui, model, view, &mut out));
     egui::Panel::left("character")
         .default_size(250.0)
-        .show(ui, |ui| character(ui, model));
+        .show(ui, |ui| character(ui, model, &mut out));
     egui::Panel::bottom("log")
         .resizable(true)
         .default_size(150.0)
-        .show(ui, |ui| log(ui, model));
+        .show(ui, |ui| {
+            if model.link == Link::Connected {
+                chat_line(ui, view, &mut out);
+            }
+            log(ui, model);
+        });
     egui::CentralPanel::default().show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut view.page, Page::Map, "Map");
@@ -444,6 +579,21 @@ mod tests {
         texts.iter().any(|t| t.contains(part))
     }
 
+    fn player(raw: i64) -> pb::EntityId {
+        pb::EntityId {
+            space: pb::IdSpace::Object as i32,
+            raw,
+        }
+    }
+
+    fn member(raw: i64, name: &str) -> pb::PartyMember {
+        pb::PartyMember {
+            id: Some(player(raw)),
+            name: name.to_owned(),
+            ..pb::PartyMember::default()
+        }
+    }
+
     fn connected() -> Model {
         let mut model = Model::default();
         model.apply(Update::Link(Link::Connected));
@@ -463,23 +613,56 @@ mod tests {
             }),
             level: Some(7),
             behaviours: vec!["hunt".to_owned()],
+            me: Some(player(1)),
+            party: Some(pb::Party {
+                id: 3,
+                leader: Some(player(1)),
+                flags: None,
+                members: vec![
+                    member(1, "Me"),
+                    pb::PartyMember {
+                        level: Some(30),
+                        health_tenths: Some(8),
+                        ..member(9, "Ann")
+                    },
+                ],
+            }),
+            invitation: Some(pb::PartyInvitation {
+                by: Some(player(12)),
+                join: true,
+                flags: None,
+            }),
             ..pb::Status::default()
         }));
-        model.apply(Update::Entities(vec![pb::Entity {
-            id: Some(pb::EntityId {
-                space: pb::IdSpace::Monster as i32,
-                raw: 5,
-            }),
-            kind: pb::EntityKind::Monster as i32,
-            name: Some("Ghost".to_owned()),
-            position: Some(pb::Position {
-                x: 40.0,
-                y: 0.0,
-                z: 60.0,
-            }),
-            alive: true,
-            ..pb::Entity::default()
-        }]));
+        model.apply(Update::Entities(vec![
+            pb::Entity {
+                id: Some(pb::EntityId {
+                    space: pb::IdSpace::Monster as i32,
+                    raw: 5,
+                }),
+                kind: pb::EntityKind::Monster as i32,
+                name: Some("Ghost".to_owned()),
+                position: Some(pb::Position {
+                    x: 40.0,
+                    y: 0.0,
+                    z: 60.0,
+                }),
+                alive: true,
+                ..pb::Entity::default()
+            },
+            pb::Entity {
+                id: Some(player(12)),
+                kind: pb::EntityKind::Player as i32,
+                name: Some("Bob".to_owned()),
+                position: Some(pb::Position {
+                    x: 10.0,
+                    y: 0.0,
+                    z: 30.0,
+                }),
+                alive: true,
+                ..pb::Entity::default()
+            },
+        ]));
         model.apply(Update::Inventory(pb::Inventory {
             slots: vec![pb::InventorySlot {
                 slot: 2,
@@ -519,15 +702,25 @@ mod tests {
             "The bot is running",
             "Stop the bot",
             "Behaviours: hunt",
-            "Around (1)",
+            "Around (2)",
             "Bag (1)",
             "Ghost",
+            "Party (2)",
+            "Me (leader)",
+            "Ann, level 30, HP 80%",
+            "Put out",
+            "Leave the party",
+            "Bob invites the character to join their party.",
+            "Accept",
+            "Say",
         ] {
             assert!(has(&texts, part), "{part}: {texts:?}");
         }
         view.page = Page::Around;
         let texts = drawn(&model, &mut view);
-        for part in ["monster", "Ghost", "50", "Attack", "Walk to"] {
+        for part in [
+            "monster", "Ghost", "50", "Attack", "Walk to", "Bob", "Invite",
+        ] {
             assert!(has(&texts, part), "{part}: {texts:?}");
         }
         view.page = Page::Bag;

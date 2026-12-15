@@ -42,6 +42,14 @@ at_present_point = false
 
 [route]
 points = [[0.0, 0.0], [150.0, -300.0], [-200.0, -880.0]]
+
+[party]
+accept = "friends"
+friends = ["Ann"]
+invite = ["Bob"]
+exp_share = true
+item_share = false
+anyone_invites = false
 ```
 
 Only `[server]` is needed; a section that is left out turns that part off.
@@ -69,6 +77,10 @@ Only `[server]` is needed; a section that is left out turns that part off.
 | `revive` | A dead character asks to be revived, at its return point, or with `at_present_point = true` where it lies. |
 
 | `route.points` | The way back, as points of x and z. After the character was put somewhere (at its arrival, after a return scroll, after a death) it joins the route at the nearest point, if one is within 150 units, and walks it to the end without stopping to fight. It gives up when it comes no nearer to a point for 30 seconds. |
+| `party.accept` | Whose invitations to a party are accepted: `nobody` (the default), `friends` or `everybody`. The others are declined. Without a `[party]` section an invitation is left unanswered, and the server drops it after 30 seconds. |
+| `party.friends` | The players `accept = "friends"` means, by name, written exactly as the game writes them. An inviter is known by name only when the bot sees them, which needs `game.media`. |
+| `party.invite` | Players to invite when they are within 600 units, by name; needs `game.media`. Without a party the character forms one with them, which the server allows from level 5; in a party it invites when it is the leader or the party lets anyone invite. One invitation is open at a time, the next goes out 32 seconds after the last unless that one was answered, and the same player is asked again after 2 minutes. |
+| `party.exp_share`, `party.item_share`, `party.anyone_invites` | The kind of party the character forms. One that shares experience holds 8 members, one that does not holds 4. |
 
 A character goes to town only by return scroll. With `game.data` it finds
 its way back to `hunt.area` by itself; a way is looked for again after a

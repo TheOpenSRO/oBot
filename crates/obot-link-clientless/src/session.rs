@@ -8,8 +8,9 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use obot_core::{
-    Action, EntityId, EntityKind, GameEvent, GameLink, Gauge, GroundItem, IdSpace, ItemStack,
-    LinkError, LinkKind, PickUpRefusal, Position,
+    Action, ChatChannel, EntityId, EntityKind, GameEvent, GameLink, Gauge, GroundItem, IdSpace,
+    ItemStack, LinkError, LinkKind, Party, PartyFlags, PartyLeave, PartyMember, PickUpRefusal,
+    Position,
 };
 use obot_wire::{Frame, FrameReader, WireError};
 
@@ -309,6 +310,9 @@ impl Session {
             world_frame: WorldFrame::parse(&entered.frame_region),
             types: None,
             character: character.to_owned(),
+            chat_index: 0,
+            chat_sent: BTreeMap::new(),
+            invitation_kind: None,
             max_hp: non_negative(entered.max_hp),
             attack_target: None,
             bag: BTreeMap::new(),
@@ -378,6 +382,12 @@ pub struct ClientlessLink {
     ground: BTreeMap<i64, GroundItem>,
     /// The character's name, which an attack request carries.
     character: String,
+    /// The number the next line of chat is sent under.
+    chat_index: u8,
+    /// The lines of chat said and not answered yet, by their numbers.
+    chat_sent: BTreeMap<u8, String>,
+    /// The kind of the party invitation that waits for an answer.
+    invitation_kind: Option<u8>,
     /// The character's full health at the entry. A blow's result carries
     /// only what is left.
     max_hp: u32,
@@ -419,6 +429,97 @@ fn health_value(v: i32) -> u32 {
 
 /// The most problems [`ClientlessLink::spawn_problems`] keeps.
 pub const SPAWN_PROBLEM_LIMIT: usize = 32;
+
+/// The channel a number on the wire names.
+fn chat_channel(number: u8) -> ChatChannel {
+    use crate::chat::channel as c;
+    match number {
+        c::ALL => ChatChannel::All,
+        c::WHISPER => ChatChannel::Whisper,
+        c::ALL_GM => ChatChannel::GameMaster,
+        c::PARTY => ChatChannel::Party,
+        c::GUILD => ChatChannel::Guild,
+        c::GLOBAL => ChatChannel::Global,
+        c::NOTICE => ChatChannel::Notice,
+        c::STALL => ChatChannel::Stall,
+        c::UNION => ChatChannel::Union,
+        c::ACADEMY => ChatChannel::Academy,
+        other => ChatChannel::Other(other),
+    }
+}
+
+/// The number a line is said under, for the channels a line can be said
+/// on with the chat's own request.
+fn chat_number(channel: ChatChannel) -> Option<u8> {
+    use crate::chat::channel as c;
+    Some(match channel {
+        ChatChannel::All => c::ALL,
+        ChatChannel::Whisper => c::WHISPER,
+        ChatChannel::GameMaster => c::ALL_GM,
+        ChatChannel::Party => c::PARTY,
+        ChatChannel::Guild => c::GUILD,
+        ChatChannel::Union => c::UNION,
+        ChatChannel::Academy => c::ACADEMY,
+        // A global line is an item's use, a notice is the server's, and a
+        // stall's chat belongs to a stall this link does not open.
+        ChatChannel::Global | ChatChannel::Notice | ChatChannel::Stall | ChatChannel::Other(_) => {
+            return None
+        }
+    })
+}
+
+fn party_flags(bits: u8) -> PartyFlags {
+    use crate::party::flag;
+    PartyFlags {
+        exp_share: bits & flag::EXP_SHARE != 0,
+        item_share: bits & flag::ITEM_SHARE != 0,
+        anyone_invites: bits & flag::ANYONE_INVITES != 0,
+    }
+}
+
+fn party_bits(flags: PartyFlags) -> u8 {
+    use crate::party::flag;
+    let mut bits = 0;
+    if flags.exp_share {
+        bits |= flag::EXP_SHARE;
+    }
+    if flags.item_share {
+        bits |= flag::ITEM_SHARE;
+    }
+    if flags.anyone_invites {
+        bits |= flag::ANYONE_INVITES;
+    }
+    bits
+}
+
+/// A member from a full record. A record without the member's number or
+/// name is not a full one.
+fn party_member(record: crate::party::Record) -> Option<PartyMember> {
+    let tenths = record.hp_mp.map(crate::party::tenths_of_full);
+    Some(PartyMember {
+        id: EntityId::object(i64::from(record.id?)),
+        name: record.name?,
+        level: record.level.map(u32::from),
+        health_tenths: tenths.map(|t| t.0),
+        mana_tenths: tenths.map(|t| t.1),
+        guild: record.guild.filter(|g| !g.is_empty()),
+    })
+}
+
+/// A player's number as the party requests carry it.
+fn player_number(id: EntityId) -> Result<u32, LinkError> {
+    u32::try_from(id.raw)
+        .ok()
+        .filter(|_| id.space == IdSpace::Object)
+        .ok_or_else(|| LinkError::Failed(format!("{id:?} is not a player's id")))
+}
+
+fn party_refusal(code: u16) -> String {
+    match crate::party::refusal_words(code) {
+        Some(words) => words.to_owned(),
+        None => format!("code 0x{code:04x}"),
+    }
+}
 
 fn decode_failed(opcode: u16) -> impl Fn(CodecError) -> LinkError {
     move |e| LinkError::Failed(format!("message 0x{opcode:04x}: {e}"))
@@ -757,6 +858,112 @@ impl ClientlessLink {
                         other => RepairRefusal::Other(other),
                     };
                     self.events.push_back(GameEvent::RepairRefused { reason });
+                }
+            }
+            crate::chat::op::UPDATE => {
+                let line =
+                    crate::chat::decode_update(&frame.data).map_err(decode_failed(frame.opcode))?;
+                self.events.push_back(GameEvent::Chat {
+                    channel: chat_channel(line.channel),
+                    from: (!line.sender.is_empty()).then_some(line.sender),
+                    text: line.text,
+                });
+            }
+            crate::chat::op::RESULT => {
+                let answer =
+                    crate::chat::decode_result(&frame.data).map_err(decode_failed(frame.opcode))?;
+                let text = self.chat_sent.remove(&answer.index);
+                let channel = chat_channel(answer.channel);
+                self.events.push_back(if answer.ok {
+                    GameEvent::ChatSent {
+                        channel,
+                        to: (!answer.target.is_empty()).then_some(answer.target),
+                        text,
+                    }
+                } else {
+                    GameEvent::ChatRefused {
+                        channel,
+                        reason: match crate::chat::refusal_words(answer.code) {
+                            Some(words) => words.to_owned(),
+                            None => format!("code 0x{:04x}", answer.code),
+                        },
+                    }
+                });
+            }
+            crate::party::op::INVITATION => {
+                let invitation = crate::party::decode_invitation(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                if let Some(invitation) = invitation {
+                    self.invitation_kind = Some(invitation.kind);
+                    self.events.push_back(GameEvent::PartyInvited {
+                        by: EntityId::object(i64::from(invitation.inviter)),
+                        join: invitation.kind == crate::party::invite::JOIN,
+                        flags: party_flags(invitation.flags),
+                    });
+                }
+            }
+            crate::party::op::CREATE_ACK
+            | crate::party::op::INVITE_ACK
+            | crate::party::op::JOIN_ACK => {
+                let answer =
+                    crate::party::decode_ack(&frame.data).map_err(decode_failed(frame.opcode))?;
+                // A yes is followed by the party itself.
+                if let Err(code) = answer {
+                    self.invitation_kind = None;
+                    self.events.push_back(GameEvent::PartyRefused {
+                        reason: party_refusal(code),
+                    });
+                }
+            }
+            crate::party::op::INFO => {
+                let info =
+                    crate::party::decode_info(&frame.data).map_err(decode_failed(frame.opcode))?;
+                self.invitation_kind = None;
+                self.events.push_back(GameEvent::PartyJoined(Party {
+                    id: info.id,
+                    leader: EntityId::object(i64::from(info.leader)),
+                    flags: party_flags(info.flags),
+                    members: info.members.into_iter().filter_map(party_member).collect(),
+                }));
+            }
+            crate::party::op::EVENT => {
+                use crate::party::{reason, Event};
+                let event =
+                    crate::party::decode_event(&frame.data).map_err(decode_failed(frame.opcode))?;
+                let player = |id: u32| EntityId::object(i64::from(id));
+                match event {
+                    Some(Event::Dissolved) => self.events.push_back(GameEvent::PartyDissolved),
+                    Some(Event::Joined(record)) => {
+                        if let Some(member) = party_member(record) {
+                            self.events.push_back(GameEvent::PartyMemberJoined(member));
+                        }
+                    }
+                    Some(Event::Left { id, reason }) => {
+                        self.events.push_back(GameEvent::PartyMemberLeft {
+                            id: player(id),
+                            reason: match reason {
+                                reason::LOGOUT => PartyLeave::LoggedOut,
+                                reason::LEAVE => PartyLeave::Left,
+                                reason::SERVER_MOVE => PartyLeave::MovedServer,
+                                reason::KICKED => PartyLeave::Kicked,
+                                other => PartyLeave::Other(other),
+                            },
+                        });
+                    }
+                    Some(Event::Changed { id, record }) => {
+                        let tenths = record.hp_mp.map(crate::party::tenths_of_change);
+                        self.events.push_back(GameEvent::PartyMemberChanged {
+                            id: player(id),
+                            level: record.level.map(u32::from),
+                            health_tenths: tenths.map(|t| t.0),
+                            mana_tenths: tenths.map(|t| t.1),
+                            guild: record.guild,
+                        });
+                    }
+                    Some(Event::Leader(id)) => {
+                        self.events.push_back(GameEvent::PartyLeader(player(id)));
+                    }
+                    None => {}
                 }
             }
             crate::town::op::REVIVE_RESULT => {
@@ -1483,6 +1690,47 @@ impl GameLink for ClientlessLink {
             return Err(LinkError::NotConnected);
         }
         match action {
+            Action::Say { channel, to, text } => {
+                let number = chat_number(channel).ok_or(LinkError::Unsupported)?;
+                let to = match (channel, to) {
+                    (ChatChannel::Whisper, Some(to)) if !to.is_empty() => to,
+                    (ChatChannel::Whisper, _) => {
+                        return Err(LinkError::Failed(
+                            "a whisper needs the name of its receiver".to_owned(),
+                        ));
+                    }
+                    _ => String::new(),
+                };
+                let index = self.chat_index;
+                let payload = crate::chat::send_request(number, index, &to, &text)
+                    .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.send(crate::chat::op::SEND, payload)?;
+                self.chat_index = index.wrapping_add(1);
+                self.chat_sent.insert(index, text);
+                Ok(())
+            }
+            Action::PartyForm { with, flags } => self.send(
+                crate::party::op::CREATE,
+                crate::party::create_request(player_number(with)?, party_bits(flags)),
+            ),
+            Action::PartyInvite { who } => self.send(
+                crate::party::op::INVITE,
+                crate::party::player_request(player_number(who)?),
+            ),
+            Action::PartyAnswer { accept } => {
+                let kind = self.invitation_kind.take().ok_or_else(|| {
+                    LinkError::Failed("no invitation to a party waits for an answer".to_owned())
+                })?;
+                self.send(
+                    crate::party::op::INVITATION,
+                    crate::party::answer(kind, accept),
+                )
+            }
+            Action::PartyLeave => self.send(crate::party::op::LEAVE, Vec::new()),
+            Action::PartyKick { member } => self.send(
+                crate::party::op::KICK,
+                crate::party::player_request(player_number(member)?),
+            ),
             Action::MoveTo(to) => {
                 let frame = self.world_frame.ok_or_else(|| {
                     LinkError::Failed(
@@ -1761,6 +2009,272 @@ mod tests {
             town::slot_request("Bo", 3, 1).unwrap()
         );
         assert_eq!(sent(town::op::REVIVE)[0].data, [1]);
+    }
+
+    #[test]
+    fn chats_and_keeps_company() {
+        use crate::chat::tests::{result_bytes, update_bytes};
+        use crate::chat::{self, channel};
+        use crate::party::tests::{event_bytes, full_record, info_bytes};
+        use crate::party::{self, flag, invite};
+        let server = serve(vec![
+            (
+                op::START,
+                vec![
+                    Frame::new(op::START_RESULT, vec![1]),
+                    Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+                ],
+            ),
+            (
+                chat::op::SEND,
+                vec![
+                    Frame::new(chat::op::RESULT, result_bytes(true, channel::ALL, 0, 0, "")),
+                    Frame::new(
+                        chat::op::UPDATE,
+                        update_bytes(channel::WHISPER, "Ann", "party?"),
+                    ),
+                ],
+            ),
+            (
+                chat::op::SEND,
+                vec![Frame::new(
+                    chat::op::RESULT,
+                    result_bytes(false, channel::WHISPER, 1, 0x0003, "Zed"),
+                )],
+            ),
+            // Forming a party is refused; then an invitation arrives.
+            (
+                party::op::CREATE,
+                vec![
+                    Frame::new(party::op::CREATE_ACK, vec![2, 0x0a, 0x2c]),
+                    Frame::new(
+                        party::op::INVITATION,
+                        vec![invite::JOIN, 9, 0, 0, 0, flag::EXP_SHARE],
+                    ),
+                ],
+            ),
+            // The answer brings the whole party, then news of it.
+            (
+                party::op::INVITATION,
+                vec![
+                    Frame::new(party::op::JOIN_ACK, vec![1, 7, 0, 0, 0]),
+                    Frame::new(
+                        party::op::INFO,
+                        info_bytes(
+                            3,
+                            9,
+                            flag::EXP_SHARE,
+                            &[
+                                full_record(9, "Ann", 30, 0xa8, "Owls"),
+                                full_record(7, "Bo", 5, 0xaa, ""),
+                            ],
+                        ),
+                    ),
+                    Frame::new(party::op::EVENT, event_bytes(6, &[9, 0, 0, 0, 0x04, 0x64])),
+                    Frame::new(party::op::EVENT, event_bytes(9, &[7, 0, 0, 0])),
+                ],
+            ),
+            (
+                party::op::KICK,
+                vec![Frame::new(
+                    party::op::EVENT,
+                    event_bytes(3, &[9, 0, 0, 0, 4]),
+                )],
+            ),
+            (party::op::INVITE, vec![]),
+            (
+                party::op::LEAVE,
+                vec![Frame::new(party::op::EVENT, event_bytes(1, &[0x0b, 0x2c]))],
+            ),
+        ]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        let wait_for = |link: &mut ClientlessLink, want: fn(&GameEvent) -> bool| {
+            let deadline = std::time::Instant::now() + TIMEOUT;
+            loop {
+                assert!(std::time::Instant::now() < deadline, "the event never came");
+                match link.poll().unwrap() {
+                    Some(event) if want(&event) => return event,
+                    Some(_) => {}
+                    None => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        };
+        let ann = EntityId::object(9);
+        let bo = EntityId::object(7);
+
+        // What cannot be said is refused before anything is sent.
+        assert_eq!(
+            link.act(Action::Say {
+                channel: ChatChannel::Whisper,
+                to: None,
+                text: "hi".to_owned(),
+            }),
+            Err(LinkError::Failed(
+                "a whisper needs the name of its receiver".to_owned()
+            ))
+        );
+        assert_eq!(
+            link.act(Action::Say {
+                channel: ChatChannel::Notice,
+                to: None,
+                text: "hi".to_owned(),
+            }),
+            Err(LinkError::Unsupported)
+        );
+        assert!(link.act(Action::PartyAnswer { accept: true }).is_err());
+        assert!(link
+            .act(Action::PartyInvite {
+                who: EntityId::monster(4)
+            })
+            .is_err());
+
+        link.act(Action::Say {
+            channel: ChatChannel::All,
+            to: None,
+            text: "hello".to_owned(),
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::ChatSent { .. })),
+            GameEvent::ChatSent {
+                channel: ChatChannel::All,
+                to: None,
+                text: Some("hello".to_owned()),
+            }
+        );
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::Chat { .. })),
+            GameEvent::Chat {
+                channel: ChatChannel::Whisper,
+                from: Some("Ann".to_owned()),
+                text: "party?".to_owned(),
+            }
+        );
+        link.act(Action::Say {
+            channel: ChatChannel::Whisper,
+            to: Some("Zed".to_owned()),
+            text: "you there?".to_owned(),
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::ChatRefused { .. })),
+            GameEvent::ChatRefused {
+                channel: ChatChannel::Whisper,
+                reason: "that player cannot be found".to_owned(),
+            }
+        );
+
+        let shared = PartyFlags {
+            exp_share: true,
+            item_share: false,
+            anyone_invites: false,
+        };
+        link.act(Action::PartyForm {
+            with: ann,
+            flags: PartyFlags {
+                item_share: true,
+                ..shared
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::PartyRefused { .. })),
+            GameEvent::PartyRefused {
+                reason: "the character's level is too low to form a party".to_owned(),
+            }
+        );
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::PartyInvited { .. })),
+            GameEvent::PartyInvited {
+                by: ann,
+                join: true,
+                flags: shared,
+            }
+        );
+        link.act(Action::PartyAnswer { accept: false }).unwrap();
+        // One answer to one invitation.
+        assert!(link.act(Action::PartyAnswer { accept: false }).is_err());
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::PartyJoined(_))),
+            GameEvent::PartyJoined(Party {
+                id: 3,
+                leader: ann,
+                flags: shared,
+                members: vec![
+                    PartyMember {
+                        id: ann,
+                        name: "Ann".to_owned(),
+                        level: Some(30),
+                        health_tenths: Some(8),
+                        mana_tenths: Some(10),
+                        guild: Some("Owls".to_owned()),
+                    },
+                    PartyMember {
+                        id: bo,
+                        name: "Bo".to_owned(),
+                        level: Some(5),
+                        health_tenths: Some(10),
+                        mana_tenths: Some(10),
+                        guild: None,
+                    },
+                ],
+            })
+        );
+        // A change counts health one above its tenths.
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(
+                e,
+                GameEvent::PartyMemberChanged { .. }
+            )),
+            GameEvent::PartyMemberChanged {
+                id: ann,
+                level: None,
+                health_tenths: Some(3),
+                mana_tenths: Some(6),
+                guild: None,
+            }
+        );
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::PartyLeader(_))),
+            GameEvent::PartyLeader(bo)
+        );
+        link.act(Action::PartyKick { member: ann }).unwrap();
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(
+                e,
+                GameEvent::PartyMemberLeft { .. }
+            )),
+            GameEvent::PartyMemberLeft {
+                id: ann,
+                reason: PartyLeave::Kicked,
+            }
+        );
+        link.act(Action::PartyInvite { who: ann }).unwrap();
+        link.act(Action::PartyLeave).unwrap();
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::PartyDissolved)),
+            GameEvent::PartyDissolved
+        );
+
+        let received = server.handle.join().unwrap();
+        let sent = |opcode: u16| -> Vec<&Frame> {
+            received.iter().filter(|f| f.opcode == opcode).collect()
+        };
+        assert_eq!(
+            sent(chat::op::SEND)[0].data,
+            chat::send_request(channel::ALL, 0, "", "hello").unwrap()
+        );
+        assert_eq!(
+            sent(chat::op::SEND)[1].data,
+            chat::send_request(channel::WHISPER, 1, "Zed", "you there?").unwrap()
+        );
+        assert_eq!(sent(party::op::CREATE)[0].data, [9, 0, 0, 0, 3]);
+        // A no to an invitation into a party.
+        assert_eq!(sent(party::op::INVITATION)[0].data, [2, 0x17, 0x2c]);
+        assert_eq!(sent(party::op::KICK)[0].data, [9, 0, 0, 0]);
+        assert_eq!(sent(party::op::INVITE)[0].data, [9, 0, 0, 0]);
+        assert!(sent(party::op::LEAVE)[0].data.is_empty());
     }
 
     /// A server that reads one frame and answers it with the frames the

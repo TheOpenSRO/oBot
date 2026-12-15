@@ -174,7 +174,10 @@ fn usage() -> String {
          walk X,Z | halt | attack MONSTER | skill ID MONSTER | cast ID\n  \
          learn ID | use SLOT | pickup ITEM\n  \
          buy ITEM QUANTITY | sell SLOT QUANTITY | repair\n  \
-         deposit SLOT QUANTITY | withdraw SLOT QUANTITY | revive [here]\n\n\
+         deposit SLOT QUANTITY | withdraw SLOT QUANTITY | revive [here]\n  \
+         say TEXT | whisper NAME TEXT | party say TEXT\n  \
+         party form PLAYER [exp] [items] [open] | party invite PLAYER\n  \
+         party accept | party decline | party leave | party kick PLAYER\n\n\
          obot nav --data PATH [--map PATH] --frame X/Y --from X,Z [--height Y] --to X,Z [--straight]\n\n  \
          --data       the Data.pk2 of your own game files\n  \
          --map        their Map.pk2, for its list of the map's objects\n  \

@@ -39,6 +39,14 @@
 //!
 //! [route]
 //! points = [[0.0, 0.0], [150.0, -300.0], [-200.0, -880.0]]   # x, z
+//!
+//! [party]
+//! accept = "friends"         # whose invitations: nobody, friends, everybody
+//! friends = ["Ann"]
+//! invite = ["Bob"]           # players to invite when they are near
+//! exp_share = true           # the kind of party to form
+//! item_share = false
+//! anyone_invites = false
 //! ```
 //!
 //! Only `[server]` is needed. A profile holds no password: a key that is
@@ -83,6 +91,8 @@ pub struct Profile {
     /// The way from where the game puts the character to where it should
     /// be; absent for none.
     pub route: Option<RouteProfile>,
+    /// Party keeping; without it invitations are left unanswered.
+    pub party: Option<PartyProfile>,
 }
 
 /// Where and as whom to play.
@@ -227,6 +237,35 @@ pub struct RouteProfile {
     pub points: Vec<Vec<f32>>,
 }
 
+/// Party keeping.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartyProfile {
+    /// Whose invitations are accepted: `nobody`, `friends` or `everybody`.
+    /// The others are declined.
+    #[serde(default = "nobody")]
+    pub accept: String,
+    /// The players `accept = "friends"` means, by name.
+    #[serde(default)]
+    pub friends: Vec<String>,
+    /// The players to invite when they are near, by name.
+    #[serde(default)]
+    pub invite: Vec<String>,
+    /// A party the character forms shares experience.
+    #[serde(default)]
+    pub exp_share: bool,
+    /// A party the character forms shares items.
+    #[serde(default)]
+    pub item_share: bool,
+    /// In a party the character forms any member may invite.
+    #[serde(default)]
+    pub anyone_invites: bool,
+}
+
+fn nobody() -> String {
+    "nobody".to_owned()
+}
+
 impl Profile {
     /// Reads a profile from a TOML text and checks it.
     pub fn parse(text: &str) -> Result<Profile, String> {
@@ -291,6 +330,25 @@ impl Profile {
             return Err(
                 "the profile: game.map needs game.data, which holds the map itself".to_owned(),
             );
+        }
+        if let Some(party) = &self.party {
+            if !["nobody", "friends", "everybody"].contains(&party.accept.as_str()) {
+                return Err("the profile: party.accept is nobody, friends or everybody".to_owned());
+            }
+            if party.accept == "friends" && party.friends.is_empty() {
+                return Err(
+                    "the profile: party.accept = \"friends\" needs names in party.friends"
+                        .to_owned(),
+                );
+            }
+            if party
+                .friends
+                .iter()
+                .chain(&party.invite)
+                .any(String::is_empty)
+            {
+                return Err("the profile: a player's name in [party] is empty".to_owned());
+            }
         }
         if let Some(route) = &self.route {
             let whole = route
@@ -485,6 +543,31 @@ mod tests {
         assert_eq!(profile.game.data.as_deref(), Some("d.pk2"));
         assert_eq!(profile.game.map.as_deref(), Some("m.pk2"));
         assert!(Profile::parse(&format!("{base}map = \"m.pk2\"\n")).is_err());
+    }
+
+    #[test]
+    fn reads_party_keeping() {
+        let base = "[server]\nuser = \"u\"\ncharacter = \"c\"\n";
+        let profile = Profile::parse(&format!(
+            "{base}[party]\naccept = \"friends\"\nfriends = [\"Ann\"]\ninvite = [\"Bob\"]\nexp_share = true\n"
+        ))
+        .unwrap();
+        let party = profile.party.unwrap();
+        assert_eq!(party.accept, "friends");
+        assert_eq!(party.friends, ["Ann"]);
+        assert_eq!(party.invite, ["Bob"]);
+        assert!(party.exp_share && !party.item_share && !party.anyone_invites);
+        // With nothing said, every invitation is declined.
+        let quiet = Profile::parse(&format!("{base}[party]\n")).unwrap();
+        assert_eq!(quiet.party.unwrap().accept, "nobody");
+        for bad in [
+            "[party]\naccept = \"all\"\n",
+            "[party]\naccept = \"friends\"\n",
+            "[party]\ninvite = [\"\"]\n",
+            "[party]\nleader = \"Ann\"\n",
+        ] {
+            assert!(Profile::parse(&format!("{base}{bad}")).is_err(), "{bad}");
+        }
     }
 
     #[test]

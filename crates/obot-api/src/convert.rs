@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use obot_core::{
-    Action, Buff, Entity, EntityId, EntityKind, Gauge, GroundItem, IdSpace, PickUpRefusal,
-    Position, RepairRefusal, RunState, World,
+    Action, Buff, ChatChannel, Entity, EntityId, EntityKind, Gauge, GroundItem, IdSpace,
+    Invitation, Party, PartyFlags, PickUpRefusal, Position, RepairRefusal, RunState, World,
 };
 
 use crate::pb;
@@ -99,6 +99,87 @@ pub fn entity(e: &Entity) -> pb::Entity {
     }
 }
 
+/// A chat channel as the schema has it.
+pub fn chat_channel(channel: ChatChannel) -> pb::ChatChannel {
+    match channel {
+        ChatChannel::All => pb::ChatChannel::All,
+        ChatChannel::Whisper => pb::ChatChannel::Whisper,
+        ChatChannel::GameMaster => pb::ChatChannel::GameMaster,
+        ChatChannel::Party => pb::ChatChannel::Party,
+        ChatChannel::Guild => pb::ChatChannel::Guild,
+        ChatChannel::Global => pb::ChatChannel::Global,
+        ChatChannel::Notice => pb::ChatChannel::Notice,
+        ChatChannel::Stall => pb::ChatChannel::Stall,
+        ChatChannel::Union => pb::ChatChannel::Union,
+        ChatChannel::Academy => pb::ChatChannel::Academy,
+        ChatChannel::Other(_) => pb::ChatChannel::Unspecified,
+    }
+}
+
+/// A chat channel from the schema.
+pub fn chat_channel_from(channel: i32) -> Result<ChatChannel, String> {
+    Ok(match pb::ChatChannel::try_from(channel) {
+        Ok(pb::ChatChannel::All) => ChatChannel::All,
+        Ok(pb::ChatChannel::Whisper) => ChatChannel::Whisper,
+        Ok(pb::ChatChannel::GameMaster) => ChatChannel::GameMaster,
+        Ok(pb::ChatChannel::Party) => ChatChannel::Party,
+        Ok(pb::ChatChannel::Guild) => ChatChannel::Guild,
+        Ok(pb::ChatChannel::Global) => ChatChannel::Global,
+        Ok(pb::ChatChannel::Notice) => ChatChannel::Notice,
+        Ok(pb::ChatChannel::Stall) => ChatChannel::Stall,
+        Ok(pb::ChatChannel::Union) => ChatChannel::Union,
+        Ok(pb::ChatChannel::Academy) => ChatChannel::Academy,
+        _ => return Err("a line needs its channel".to_owned()),
+    })
+}
+
+/// A party's kind as the schema has it.
+pub fn party_flags(flags: PartyFlags) -> pb::PartyFlags {
+    pb::PartyFlags {
+        exp_share: flags.exp_share,
+        item_share: flags.item_share,
+        anyone_invites: flags.anyone_invites,
+    }
+}
+
+fn party_flags_from(flags: Option<&pb::PartyFlags>) -> PartyFlags {
+    flags.map_or_else(PartyFlags::default, |flags| PartyFlags {
+        exp_share: flags.exp_share,
+        item_share: flags.item_share,
+        anyone_invites: flags.anyone_invites,
+    })
+}
+
+/// A party as the schema has it.
+pub fn party(party: &Party) -> pb::Party {
+    pb::Party {
+        id: party.id,
+        leader: Some(entity_id(party.leader)),
+        flags: Some(party_flags(party.flags)),
+        members: party
+            .members
+            .iter()
+            .map(|m| pb::PartyMember {
+                id: Some(entity_id(m.id)),
+                name: m.name.clone(),
+                level: m.level,
+                health_tenths: m.health_tenths.map(u32::from),
+                mana_tenths: m.mana_tenths.map(u32::from),
+                guild: m.guild.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// An invitation to a party as the schema has it.
+pub fn invitation(invitation: Invitation) -> pb::PartyInvitation {
+    pb::PartyInvitation {
+        by: Some(entity_id(invitation.by)),
+        join: invitation.join,
+        flags: Some(party_flags(invitation.flags)),
+    }
+}
+
 /// A buff, in the schema. `now` is the time of the bot's clock.
 pub fn buff(b: Buff, now: Duration) -> pb::Buff {
     pb::Buff {
@@ -132,6 +213,8 @@ pub fn status(world: &World, state: RunState, behaviours: &[&str], now: Duration
         skills: world.skills().collect(),
         buffs: world.buffs().map(|b| buff(b, now)).collect(),
         behaviours: behaviours.iter().map(|name| (*name).to_owned()).collect(),
+        party: world.party().map(party),
+        invitation: world.invitation().map(invitation),
     }
 }
 
@@ -185,6 +268,23 @@ pub fn action(action: &Action) -> Option<pb::ActRequest> {
             quantity,
         }),
         Action::Revive { at_present_point } => A::Revive(pb::Revive { at_present_point }),
+        Action::Say {
+            channel,
+            ref to,
+            ref text,
+        } => A::Say(pb::Say {
+            channel: chat_channel(channel).into(),
+            to: to.clone(),
+            text: text.clone(),
+        }),
+        Action::PartyForm { with, flags } => A::PartyForm(pb::PartyForm {
+            with: Some(entity_id(with)),
+            flags: Some(party_flags(flags)),
+        }),
+        Action::PartyInvite { who } => A::PartyInvite(entity_id(who)),
+        Action::PartyAnswer { accept } => A::PartyAnswer(pb::PartyAnswer { accept }),
+        Action::PartyLeave => A::PartyLeave(pb::PartyLeave {}),
+        Action::PartyKick { member } => A::PartyKick(entity_id(member)),
         _ => return None,
     };
     Some(pb::ActRequest {
@@ -248,6 +348,35 @@ pub fn action_from(request: &pb::ActRequest) -> Result<Action, String> {
         }),
         A::Revive(revive) => Ok(Action::Revive {
             at_present_point: revive.at_present_point,
+        }),
+        A::Say(say) => {
+            let channel = chat_channel_from(say.channel)?;
+            if say.text.is_empty() {
+                return Err("a line needs its text".to_owned());
+            }
+            let to = say.to.clone().filter(|to| !to.is_empty());
+            if channel == ChatChannel::Whisper && to.is_none() {
+                return Err("a whisper needs the name of its receiver".to_owned());
+            }
+            Ok(Action::Say {
+                channel,
+                to,
+                text: say.text.clone(),
+            })
+        }
+        A::PartyForm(form) => Ok(Action::PartyForm {
+            with: entity_id_from(form.with.as_ref().ok_or("a party needs a second player")?)?,
+            flags: party_flags_from(form.flags.as_ref()),
+        }),
+        A::PartyInvite(who) => Ok(Action::PartyInvite {
+            who: entity_id_from(who)?,
+        }),
+        A::PartyAnswer(answer) => Ok(Action::PartyAnswer {
+            accept: answer.accept,
+        }),
+        A::PartyLeave(_) => Ok(Action::PartyLeave),
+        A::PartyKick(member) => Ok(Action::PartyKick {
+            member: entity_id_from(member)?,
         }),
     }
 }
@@ -317,6 +446,32 @@ mod tests {
             },
             Action::Revive {
                 at_present_point: true,
+            },
+            Action::Say {
+                channel: ChatChannel::Whisper,
+                to: Some("Ann".to_owned()),
+                text: "hello".to_owned(),
+            },
+            Action::Say {
+                channel: ChatChannel::Party,
+                to: None,
+                text: "on my way".to_owned(),
+            },
+            Action::PartyForm {
+                with: EntityId::object(9),
+                flags: PartyFlags {
+                    exp_share: true,
+                    item_share: false,
+                    anyone_invites: true,
+                },
+            },
+            Action::PartyInvite {
+                who: EntityId::object(9),
+            },
+            Action::PartyAnswer { accept: true },
+            Action::PartyLeave,
+            Action::PartyKick {
+                member: EntityId::object(9),
             },
         ] {
             let request = action(&action_in).unwrap();

@@ -34,7 +34,7 @@ const ENTITIES_EVERY: Duration = Duration::from_millis(250);
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 
 /// What a caller may ask of the bot.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Command {
     Start,
     Stop,
@@ -366,6 +366,36 @@ impl Pump {
                         reason,
                     }));
                 }
+                GameEvent::Chat {
+                    channel,
+                    from,
+                    text,
+                } => out.push(E::Chat(pb::Chat {
+                    channel: convert::chat_channel(channel).into(),
+                    from,
+                    text,
+                })),
+                GameEvent::ChatSent { channel, to, text } => {
+                    out.push(E::ChatSent(pb::ChatSent {
+                        channel: convert::chat_channel(channel).into(),
+                        to,
+                        text,
+                    }));
+                }
+                GameEvent::ChatRefused { channel, reason } => {
+                    out.push(E::ChatRefused(pb::ChatRefused {
+                        channel: convert::chat_channel(channel).into(),
+                        reason,
+                    }));
+                }
+                GameEvent::PartyInvited { by, join, flags } => {
+                    out.push(E::PartyInvited(convert::invitation(
+                        obot_core::Invitation { by, join, flags },
+                    )));
+                }
+                GameEvent::PartyRefused { reason } => {
+                    out.push(E::PartyRefused(pb::PartyRefused { reason }));
+                }
                 GameEvent::Revived => out.push(E::Revived(pb::Revived {})),
                 GameEvent::ReviveRefused { reason } => {
                     out.push(E::ReviveRefused(pb::ReviveRefused { reason }));
@@ -591,11 +621,12 @@ mod tests {
             .unwrap();
         let asker = hub.clone();
         let walk = Action::MoveTo(at(9.0, 9.0));
+        let asked = walk.clone();
         let asking = std::thread::spawn(move || {
             runtime.block_on(async {
                 asker.ask(Command::Start).await.unwrap();
                 let state = asker.status().state;
-                asker.ask(Command::Act(walk)).await.unwrap();
+                asker.ask(Command::Act(asked)).await.unwrap();
                 state
             })
         });

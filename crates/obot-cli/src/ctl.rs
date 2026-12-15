@@ -56,6 +56,42 @@ fn monster(raw: i64) -> pb::EntityId {
     }
 }
 
+fn player(raw: i64) -> pb::EntityId {
+    pb::EntityId {
+        space: pb::IdSpace::Object.into(),
+        raw,
+    }
+}
+
+fn say(channel: pb::ChatChannel, to: Option<&str>, words: &[&str]) -> Result<Ask, String> {
+    if words.is_empty() {
+        return Err("a line needs its text".to_owned());
+    }
+    Ok(act(A::Say(pb::Say {
+        channel: channel.into(),
+        to: to.map(str::to_owned),
+        text: words.join(" "),
+    })))
+}
+
+/// The kind of party the words after `party form ID` ask for.
+fn party_kind(words: &[&str]) -> Result<pb::PartyFlags, String> {
+    let mut flags = pb::PartyFlags::default();
+    for word in words {
+        match *word {
+            "exp" => flags.exp_share = true,
+            "items" => flags.item_share = true,
+            "open" => flags.anyone_invites = true,
+            other => {
+                return Err(format!(
+                    "party form takes exp, items and open, not '{other}'"
+                ))
+            }
+        }
+    }
+    Ok(flags)
+}
+
 impl Ask {
     fn parse(args: &[&str]) -> Result<Ask, String> {
         match args {
@@ -114,6 +150,18 @@ impl Ask {
             ["revive", "here"] => Ok(act(A::Revive(pb::Revive {
                 at_present_point: true,
             }))),
+            ["say", words @ ..] => say(pb::ChatChannel::All, None, words),
+            ["whisper", to, words @ ..] => say(pb::ChatChannel::Whisper, Some(to), words),
+            ["party", "say", words @ ..] => say(pb::ChatChannel::Party, None, words),
+            ["party", "form", with, kind @ ..] => Ok(act(A::PartyForm(pb::PartyForm {
+                with: Some(player(id("party form", with)?)),
+                flags: Some(party_kind(kind)?),
+            }))),
+            ["party", "invite", who] => Ok(act(A::PartyInvite(player(id("party invite", who)?)))),
+            ["party", "accept"] => Ok(act(A::PartyAnswer(pb::PartyAnswer { accept: true }))),
+            ["party", "decline"] => Ok(act(A::PartyAnswer(pb::PartyAnswer { accept: false }))),
+            ["party", "leave"] => Ok(act(A::PartyLeave(pb::PartyLeave {}))),
+            ["party", "kick", who] => Ok(act(A::PartyKick(player(id("party kick", who)?)))),
             [] => Err("ctl needs a command".to_owned()),
             [other, ..] => Err(format!(
                 "ctl has no command '{other}', or it takes other values"
@@ -200,7 +248,7 @@ async fn carry_out(ask: Ask, client: &mut Client) -> Result<(), String> {
             println!("asked: walk to {}", words::point(&Some(to)));
         }
         Ask::Act(request) => {
-            let asked = words::action_words(&Some(request));
+            let asked = words::action_words(&Some(request.clone()));
             client.act(request).await.map_err(refusal)?;
             println!("asked: {asked}");
         }
@@ -230,6 +278,42 @@ pub(crate) fn ctl(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_chat_and_party_commands() {
+        let said = |args: &[&str]| match Ask::parse(args) {
+            Ok(Ask::Act(request)) => words::action_words(&Some(request)),
+            other => format!("{other:?}"),
+        };
+        assert_eq!(said(&["say", "hello", "there"]), "say to all: hello there");
+        assert_eq!(said(&["whisper", "Ann", "hi"]), "whisper to Ann: hi");
+        assert_eq!(said(&["party", "say", "omw"]), "say to party: omw");
+        assert_eq!(
+            said(&["party", "form", "9", "exp", "open"]),
+            "form a party with object 9 \
+             (shared experience, items each their own, anyone invites)"
+        );
+        assert_eq!(
+            said(&["party", "invite", "9"]),
+            "invite object 9 to the party"
+        );
+        assert_eq!(said(&["party", "accept"]), "accept the invitation");
+        assert_eq!(said(&["party", "decline"]), "decline the invitation");
+        assert_eq!(said(&["party", "leave"]), "leave the party");
+        assert_eq!(
+            said(&["party", "kick", "9"]),
+            "put object 9 out of the party"
+        );
+        for bad in [
+            &["say"][..],
+            &["whisper", "Ann"],
+            &["party", "form", "9", "gold"],
+            &["party", "invite", "Ann"],
+            &["party"],
+        ] {
+            assert!(Ask::parse(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn reads_its_commands() {

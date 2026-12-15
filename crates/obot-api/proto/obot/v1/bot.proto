@@ -105,6 +105,69 @@ message Status {
   repeated Buff buffs = 16;
   // The names of the bot's behaviours, in the order they are asked.
   repeated string behaviours = 17;
+  // The character's party, when it is in one.
+  optional Party party = 18;
+  // The invitation to a party that waits for an answer.
+  optional PartyInvitation invitation = 19;
+}
+
+// A channel of the chat.
+enum ChatChannel {
+  CHAT_CHANNEL_UNSPECIFIED = 0;
+  // Everybody near.
+  CHAT_CHANNEL_ALL = 1;
+  // One player, by name.
+  CHAT_CHANNEL_WHISPER = 2;
+  // A game master's line to everybody near.
+  CHAT_CHANNEL_GAME_MASTER = 3;
+  CHAT_CHANNEL_PARTY = 4;
+  CHAT_CHANNEL_GUILD = 5;
+  // The whole server. A line cannot be said here with Say.
+  CHAT_CHANNEL_GLOBAL = 6;
+  // A notice of the server's.
+  CHAT_CHANNEL_NOTICE = 7;
+  // A stall's own chat.
+  CHAT_CHANNEL_STALL = 8;
+  CHAT_CHANNEL_UNION = 9;
+  CHAT_CHANNEL_ACADEMY = 10;
+}
+
+// The kind of a party.
+message PartyFlags {
+  // Experience is shared. Such a party holds 8 members, one without 4.
+  bool exp_share = 1;
+  // Items are shared.
+  bool item_share = 2;
+  // Any member may invite, not only the leader.
+  bool anyone_invites = 3;
+}
+
+message PartyMember {
+  // The id the member's body in view has.
+  EntityId id = 1;
+  string name = 2;
+  optional uint32 level = 3;
+  // Health and mana in tenths of the whole, 0 to 10.
+  optional uint32 health_tenths = 4;
+  optional uint32 mana_tenths = 5;
+  optional string guild = 6;
+}
+
+message Party {
+  uint32 id = 1;
+  EntityId leader = 2;
+  PartyFlags flags = 3;
+  // The members, the character among them.
+  repeated PartyMember members = 4;
+}
+
+message PartyInvitation {
+  // Who invites.
+  EntityId by = 1;
+  // Whether it is into the inviter's party; otherwise it is to form a new
+  // one with them.
+  bool join = 2;
+  PartyFlags flags = 3;
 }
 
 message InventorySlot {
@@ -172,8 +235,38 @@ message ActRequest {
     Deposit deposit = 12;
     Withdraw withdraw = 13;
     Revive revive = 14;
+    Say say = 15;
+    PartyForm party_form = 16;
+    // Invite a player into the character's party.
+    EntityId party_invite = 17;
+    PartyAnswer party_answer = 18;
+    PartyLeave party_leave = 19;
+    // Put a member out of the party. Only its leader can.
+    EntityId party_kick = 20;
   }
 }
+
+// Say a line in the chat.
+message Say {
+  ChatChannel channel = 1;
+  // Whom a whisper is for.
+  optional string to = 2;
+  string text = 3;
+}
+
+// Form a party with a player: they are invited, and the party exists when
+// they accept.
+message PartyForm {
+  EntityId with = 1;
+  PartyFlags flags = 2;
+}
+
+// Answer the invitation that waits.
+message PartyAnswer {
+  bool accept = 1;
+}
+
+message PartyLeave {}
 
 message StopWalking {}
 
@@ -268,7 +361,37 @@ message Event {
     StoreRefused store_refused = 34;
     Revived revived = 35;
     ReviveRefused revive_refused = 36;
+    Chat chat = 37;
+    ChatSent chat_sent = 38;
+    ChatRefused chat_refused = 39;
+    PartyInvitation party_invited = 40;
+    PartyRefused party_refused = 41;
   }
+}
+
+// A line of chat arrived.
+message Chat {
+  ChatChannel channel = 1;
+  // Who said it. A notice has no speaker.
+  optional string from = 2;
+  string text = 3;
+}
+
+// The server took a line of the character's own.
+message ChatSent {
+  ChatChannel channel = 1;
+  optional string to = 2;
+  optional string text = 3;
+}
+
+message ChatRefused {
+  ChatChannel channel = 1;
+  string reason = 2;
+}
+
+// The server refused forming a party, an invitation, or joining.
+message PartyRefused {
+  string reason = 1;
 }
 
 message AttackLanded {

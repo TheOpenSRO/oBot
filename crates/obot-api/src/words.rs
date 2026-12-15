@@ -47,6 +47,74 @@ pub fn kind_words(kind: i32) -> &'static str {
     }
 }
 
+/// A chat channel's name.
+pub fn channel_words(channel: i32) -> &'static str {
+    match pb::ChatChannel::try_from(channel) {
+        Ok(pb::ChatChannel::All) => "all",
+        Ok(pb::ChatChannel::Whisper) => "whisper",
+        Ok(pb::ChatChannel::GameMaster) => "game master",
+        Ok(pb::ChatChannel::Party) => "party",
+        Ok(pb::ChatChannel::Guild) => "guild",
+        Ok(pb::ChatChannel::Global) => "global",
+        Ok(pb::ChatChannel::Notice) => "notice",
+        Ok(pb::ChatChannel::Stall) => "stall",
+        Ok(pb::ChatChannel::Union) => "union",
+        Ok(pb::ChatChannel::Academy) => "academy",
+        _ => "chat",
+    }
+}
+
+/// A party's kind in words.
+pub fn flags_words(flags: &Option<pb::PartyFlags>) -> String {
+    let flags = flags.unwrap_or_default();
+    let mut words = if flags.exp_share {
+        "shared experience".to_owned()
+    } else {
+        "experience each their own".to_owned()
+    };
+    words += if flags.item_share {
+        ", shared items"
+    } else {
+        ", items each their own"
+    };
+    if flags.anyone_invites {
+        words += ", anyone invites";
+    }
+    words
+}
+
+/// A party member in words.
+pub fn member_words(member: &pb::PartyMember) -> String {
+    let mut words = member.name.clone();
+    if let Some(level) = member.level {
+        words += &format!(", level {level}");
+    }
+    if let Some(tenths) = member.health_tenths {
+        words += &format!(", HP {}%", tenths * 10);
+    }
+    if let Some(tenths) = member.mana_tenths {
+        words += &format!(", MP {}%", tenths * 10);
+    }
+    if let Some(guild) = &member.guild {
+        words += &format!(", of '{guild}'");
+    }
+    words
+}
+
+/// An invitation to a party in words.
+pub fn invitation_words(invitation: &pb::PartyInvitation) -> String {
+    format!(
+        "{} invites the character to {} ({})",
+        id_words(&invitation.by),
+        if invitation.join {
+            "join their party"
+        } else {
+            "form a party"
+        },
+        flags_words(&invitation.flags)
+    )
+}
+
 /// A bot's status in one line.
 pub fn status_words(s: &pb::Status) -> String {
     let state = match pb::RunState::try_from(s.state) {
@@ -86,6 +154,18 @@ pub fn status_words(s: &pb::Status) -> String {
     }
     if !s.behaviours.is_empty() {
         words += &format!("; behaviours {}", s.behaviours.join(", "));
+    }
+    if let Some(party) = &s.party {
+        let members: Vec<String> = party.members.iter().map(member_words).collect();
+        words += &format!(
+            "; in a party of {} ({}): {}",
+            party.members.len(),
+            flags_words(&party.flags),
+            members.join("; ")
+        );
+    }
+    if let Some(invitation) = &s.invitation {
+        words += &format!("; {}", invitation_words(invitation));
     }
     words
 }
@@ -137,6 +217,22 @@ pub fn action_words(request: &Option<pb::ActRequest>) -> String {
         }
         Some(A::Revive(revive)) if revive.at_present_point => "revive here".to_owned(),
         Some(A::Revive(_)) => "revive at the return point".to_owned(),
+        Some(A::Say(say)) => match &say.to {
+            Some(to) => format!("whisper to {to}: {}", say.text),
+            None => format!("say to {}: {}", channel_words(say.channel), say.text),
+        },
+        Some(A::PartyForm(form)) => format!(
+            "form a party with {} ({})",
+            id_words(&form.with),
+            flags_words(&form.flags)
+        ),
+        Some(A::PartyInvite(who)) => format!("invite {} to the party", id_words(&Some(*who))),
+        Some(A::PartyAnswer(answer)) if answer.accept => "accept the invitation".to_owned(),
+        Some(A::PartyAnswer(_)) => "decline the invitation".to_owned(),
+        Some(A::PartyLeave(_)) => "leave the party".to_owned(),
+        Some(A::PartyKick(member)) => {
+            format!("put {} out of the party", id_words(&Some(*member)))
+        }
         None => "an action this build has no word for".to_owned(),
     }
 }
@@ -190,6 +286,24 @@ pub fn event_words(event: &pb::Event) -> String {
         Some(E::StoreRefused(no)) => format!("the storage refused: {}", no.reason),
         Some(E::Revived(_)) => "the character came back from death".to_owned(),
         Some(E::ReviveRefused(no)) => format!("the revive was refused: {}", no.reason),
+        Some(E::Chat(line)) => match &line.from {
+            Some(from) => format!("[{}] {from}: {}", channel_words(line.channel), line.text),
+            None => format!("[{}] {}", channel_words(line.channel), line.text),
+        },
+        Some(E::ChatSent(sent)) => {
+            let text = sent.text.as_deref().unwrap_or("a line");
+            match &sent.to {
+                Some(to) => format!("[{}] to {to}: {text}", channel_words(sent.channel)),
+                None => format!("[{}] said: {text}", channel_words(sent.channel)),
+            }
+        }
+        Some(E::ChatRefused(no)) => format!(
+            "the line to {} was refused: {}",
+            channel_words(no.channel),
+            no.reason
+        ),
+        Some(E::PartyInvited(invitation)) => invitation_words(invitation),
+        Some(E::PartyRefused(no)) => format!("the party refused: {}", no.reason),
         Some(E::ActionSent(sent)) => {
             format!("{}: {}", sent.behaviour, action_words(&sent.action))
         }
@@ -261,6 +375,80 @@ mod tests {
             "an event this build has no word for"
         );
         assert_eq!(kind_words(pb::EntityKind::Npc as i32), "NPC");
+        let chat = |event| {
+            event_words(&pb::Event {
+                seq: 1,
+                event: Some(event),
+            })
+        };
+        assert_eq!(
+            chat(E::Chat(pb::Chat {
+                channel: pb::ChatChannel::Whisper as i32,
+                from: Some("Ann".to_owned()),
+                text: "party?".to_owned(),
+            })),
+            "[whisper] Ann: party?"
+        );
+        assert_eq!(
+            chat(E::Chat(pb::Chat {
+                channel: pb::ChatChannel::Notice as i32,
+                from: None,
+                text: "restart at noon".to_owned(),
+            })),
+            "[notice] restart at noon"
+        );
+        let flags = Some(pb::PartyFlags {
+            exp_share: true,
+            item_share: false,
+            anyone_invites: true,
+        });
+        let ann = pb::EntityId {
+            space: pb::IdSpace::Object as i32,
+            raw: 9,
+        };
+        assert_eq!(
+            chat(E::PartyInvited(pb::PartyInvitation {
+                by: Some(ann),
+                join: true,
+                flags,
+            })),
+            "object 9 invites the character to join their party \
+             (shared experience, items each their own, anyone invites)"
+        );
+        let with_party = pb::Status {
+            party: Some(pb::Party {
+                id: 3,
+                leader: Some(ann),
+                flags,
+                members: vec![pb::PartyMember {
+                    id: Some(ann),
+                    name: "Ann".to_owned(),
+                    level: Some(30),
+                    health_tenths: Some(8),
+                    mana_tenths: None,
+                    guild: Some("Owls".to_owned()),
+                }],
+            }),
+            ..pb::Status::default()
+        };
+        assert!(
+            status_words(&with_party).ends_with(
+                "; in a party of 1 (shared experience, items each their own, anyone invites): \
+                 Ann, level 30, HP 80%, of 'Owls'"
+            ),
+            "{}",
+            status_words(&with_party)
+        );
+        assert_eq!(
+            action_words(&Some(pb::ActRequest {
+                action: Some(A::Say(pb::Say {
+                    channel: pb::ChatChannel::Party as i32,
+                    to: None,
+                    text: "omw".to_owned(),
+                })),
+            })),
+            "say to party: omw"
+        );
         assert_eq!(kind_words(99), "body");
     }
 }

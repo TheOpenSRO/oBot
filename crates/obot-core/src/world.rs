@@ -74,6 +74,92 @@ pub struct Position {
     pub z: f32,
 }
 
+impl Position {
+    /// The straight-line distance to `other`, height included.
+    pub fn distance(self, other: Position) -> f32 {
+        let (dx, dy, dz) = (self.x - other.x, self.y - other.y, self.z - other.z);
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    }
+}
+
+/// The kind of a party. The three settings and the two sizes are as
+/// OpenSRO's server code has them (`server/internal/party`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PartyFlags {
+    /// Experience is shared among the members. Such a party holds 8, one
+    /// without holds 4.
+    pub exp_share: bool,
+    /// Items are shared among the members.
+    pub item_share: bool,
+    /// Any member may invite, not only the leader.
+    pub anyone_invites: bool,
+}
+
+impl PartyFlags {
+    /// How many members a party of this kind holds.
+    pub fn size(self) -> usize {
+        if self.exp_share {
+            8
+        } else {
+            4
+        }
+    }
+}
+
+/// A member of the character's party.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartyMember {
+    /// The member's id, the one their body in view has.
+    pub id: EntityId,
+    /// Their name.
+    pub name: String,
+    /// Their level.
+    pub level: Option<u32>,
+    /// Their health in tenths of the whole, 0 to 10.
+    pub health_tenths: Option<u8>,
+    /// Their mana in tenths of the whole, 0 to 10.
+    pub mana_tenths: Option<u8>,
+    /// Their guild's name, when they have one.
+    pub guild: Option<String>,
+}
+
+/// The character's party.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Party {
+    /// The party's number.
+    pub id: u32,
+    /// Its leader.
+    pub leader: EntityId,
+    /// Its kind.
+    pub flags: PartyFlags,
+    /// Its members, the character among them.
+    pub members: Vec<PartyMember>,
+}
+
+impl Party {
+    /// Whether `id` is a member.
+    pub fn has(&self, id: EntityId) -> bool {
+        self.members.iter().any(|m| m.id == id)
+    }
+
+    /// Whether the party holds as many as its kind allows.
+    pub fn full(&self) -> bool {
+        self.members.len() >= self.flags.size()
+    }
+}
+
+/// An invitation to a party that waits for the character's answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Invitation {
+    /// Who invites.
+    pub by: EntityId,
+    /// Whether it is into the inviter's party; otherwise it is to form a
+    /// new one with them.
+    pub join: bool,
+    /// The kind of party it is or will be.
+    pub flags: PartyFlags,
+}
+
 /// What kind of body an entity is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -211,6 +297,8 @@ pub struct World {
     buffs: BTreeMap<EntityId, BTreeMap<u32, Buff>>,
     clock: Option<Duration>,
     entities: BTreeMap<EntityId, Entity>,
+    party: Option<Party>,
+    invitation: Option<Invitation>,
 }
 
 impl World {
@@ -375,9 +463,81 @@ impl World {
         self.entities.values()
     }
 
+    /// The character's party, when it is in one.
+    pub fn party(&self) -> Option<&Party> {
+        self.party.as_ref()
+    }
+
+    /// The invitation to a party that waits for an answer.
+    pub fn invitation(&self) -> Option<Invitation> {
+        self.invitation
+    }
+
     /// Updates the world with one event.
     pub fn apply(&mut self, event: &GameEvent) {
         match event {
+            // Chat changes nothing the world keeps.
+            GameEvent::Chat { .. } | GameEvent::ChatSent { .. } | GameEvent::ChatRefused { .. } => {
+            }
+            GameEvent::PartyInvited { by, join, flags } => {
+                self.invitation = Some(Invitation {
+                    by: *by,
+                    join: *join,
+                    flags: *flags,
+                });
+            }
+            GameEvent::PartyJoined(party) => {
+                self.invitation = None;
+                self.party = Some(party.clone());
+            }
+            GameEvent::PartyMemberJoined(member) => {
+                if let Some(party) = &mut self.party {
+                    party.members.retain(|m| m.id != member.id);
+                    party.members.push(member.clone());
+                }
+            }
+            GameEvent::PartyMemberLeft { id, .. } => {
+                if self.me == Some(*id) {
+                    self.party = None;
+                } else if let Some(party) = &mut self.party {
+                    party.members.retain(|m| m.id != *id);
+                }
+            }
+            GameEvent::PartyMemberChanged {
+                id,
+                level,
+                health_tenths,
+                mana_tenths,
+                guild,
+            } => {
+                let member = self
+                    .party
+                    .as_mut()
+                    .and_then(|party| party.members.iter_mut().find(|m| m.id == *id));
+                if let Some(member) = member {
+                    if level.is_some() {
+                        member.level = *level;
+                    }
+                    if health_tenths.is_some() {
+                        member.health_tenths = *health_tenths;
+                    }
+                    if mana_tenths.is_some() {
+                        member.mana_tenths = *mana_tenths;
+                    }
+                    if let Some(guild) = guild {
+                        member.guild = (!guild.is_empty()).then(|| guild.clone());
+                    }
+                }
+            }
+            GameEvent::PartyLeader(id) => {
+                if let Some(party) = &mut self.party {
+                    party.leader = *id;
+                }
+            }
+            GameEvent::PartyDissolved => self.party = None,
+            // Whatever was refused, no invitation waits any more: the
+            // server has one open at a time and this ends it.
+            GameEvent::PartyRefused { .. } => self.invitation = None,
             // What came of a trade or a revive is told by the stats and the
             // bag that follow.
             GameEvent::Bought { .. }
@@ -983,5 +1143,91 @@ mod tests {
             id: EntityId::object(9),
         });
         assert_eq!(world.entities().count(), 0);
+    }
+
+    #[test]
+    fn keeps_the_party_it_is_told_of() {
+        let me = EntityId::object(1);
+        let ann = EntityId::object(2);
+        let bob = EntityId::object(3);
+        let member = |id, name: &str| PartyMember {
+            id,
+            name: name.to_owned(),
+            level: Some(5),
+            health_tenths: Some(10),
+            mana_tenths: Some(10),
+            guild: None,
+        };
+        let mut world = World::default();
+        world.apply(&GameEvent::SelfId(me));
+        world.apply(&GameEvent::PartyInvited {
+            by: ann,
+            join: false,
+            flags: PartyFlags::default(),
+        });
+        assert_eq!(world.invitation().map(|i| i.by), Some(ann));
+        world.apply(&GameEvent::PartyJoined(Party {
+            id: 9,
+            leader: ann,
+            flags: PartyFlags::default(),
+            members: vec![member(ann, "Ann"), member(me, "Me")],
+        }));
+        assert_eq!(world.invitation(), None);
+        world.apply(&GameEvent::PartyMemberJoined(member(bob, "Bob")));
+        world.apply(&GameEvent::PartyMemberChanged {
+            id: bob,
+            level: Some(6),
+            health_tenths: Some(3),
+            mana_tenths: None,
+            guild: Some("Owls".to_owned()),
+        });
+        world.apply(&GameEvent::PartyLeader(bob));
+        let party = world.party().unwrap();
+        assert_eq!(party.leader, bob);
+        assert!(!party.full());
+        let got = &party.members[2];
+        assert_eq!(
+            (
+                got.level,
+                got.health_tenths,
+                got.mana_tenths,
+                got.guild.as_deref()
+            ),
+            (Some(6), Some(3), Some(10), Some("Owls"))
+        );
+        world.apply(&GameEvent::PartyMemberLeft {
+            id: ann,
+            reason: crate::link::PartyLeave::Left,
+        });
+        assert!(!world.party().unwrap().has(ann));
+        // The character itself is put out: it has no party.
+        world.apply(&GameEvent::PartyMemberLeft {
+            id: me,
+            reason: crate::link::PartyLeave::Kicked,
+        });
+        assert_eq!(world.party(), None);
+        // A refusal ends the invitation that waited.
+        world.apply(&GameEvent::PartyInvited {
+            by: ann,
+            join: true,
+            flags: PartyFlags::default(),
+        });
+        world.apply(&GameEvent::PartyRefused {
+            reason: "the invitation ran out".to_owned(),
+        });
+        assert_eq!(world.invitation(), None);
+        assert_eq!(
+            Position {
+                x: 0.0,
+                y: 3.0,
+                z: 4.0
+            }
+            .distance(Position {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0
+            }),
+            5.0
+        );
     }
 }

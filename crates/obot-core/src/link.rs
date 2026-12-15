@@ -14,7 +14,9 @@ use std::time::Duration;
 use std::collections::VecDeque;
 use std::fmt;
 
-use crate::world::{EntityId, EntityKind, Gauge, GroundItem, ItemStack, Position};
+use crate::world::{
+    EntityId, EntityKind, Gauge, GroundItem, ItemStack, Party, PartyFlags, PartyMember, Position,
+};
 
 /// How a link reaches the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +36,77 @@ pub enum LinkKind {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum GameEvent {
+    /// A line of chat arrived.
+    Chat {
+        /// Where it was said.
+        channel: ChatChannel,
+        /// Who said it. A notice has no speaker.
+        from: Option<String>,
+        /// What was said.
+        text: String,
+    },
+    /// The server took a line of the character's own.
+    ChatSent {
+        /// Where it was said.
+        channel: ChatChannel,
+        /// Whom a whisper went to.
+        to: Option<String>,
+        /// What was said, when the link still knew which line was meant.
+        text: Option<String>,
+    },
+    /// The server refused a line of the character's own.
+    ChatRefused {
+        /// Where it was to be said.
+        channel: ChatChannel,
+        /// Why, in words.
+        reason: String,
+    },
+    /// A player invites the character to a party.
+    PartyInvited {
+        /// Who invites.
+        by: EntityId,
+        /// Whether the invitation is into the inviter's party; otherwise it
+        /// is to form a new one with them.
+        join: bool,
+        /// The kind of party it is or will be.
+        flags: PartyFlags,
+    },
+    /// The character is in a party: this is all of it.
+    PartyJoined(Party),
+    /// A player joined the character's party.
+    PartyMemberJoined(PartyMember),
+    /// A member left the character's party. When it is the character
+    /// itself, it has no party any more.
+    PartyMemberLeft {
+        /// Who left.
+        id: EntityId,
+        /// How.
+        reason: PartyLeave,
+    },
+    /// Something about a member of the party changed. Only what changed is
+    /// told.
+    PartyMemberChanged {
+        /// Whom it is about.
+        id: EntityId,
+        /// The new level.
+        level: Option<u32>,
+        /// The new health, in tenths of the whole: 0 to 10.
+        health_tenths: Option<u8>,
+        /// The new mana, in tenths of the whole: 0 to 10.
+        mana_tenths: Option<u8>,
+        /// The new guild's name; empty for none.
+        guild: Option<String>,
+    },
+    /// The party has a new leader.
+    PartyLeader(EntityId),
+    /// The party is no more.
+    PartyDissolved,
+    /// The server refused something about a party: forming one, an
+    /// invitation, or joining.
+    PartyRefused {
+        /// Why, in words.
+        reason: String,
+    },
     /// The link has a live connection to the game.
     Connected,
     /// The connection is gone. Everything the bot knew is stale.
@@ -343,9 +416,43 @@ pub enum PickUpRefusal {
 }
 
 /// Something the bot asks the game to do for its character.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Action {
+    /// Say a line in the chat. A whisper names whom it is for.
+    Say {
+        /// Where to say it.
+        channel: ChatChannel,
+        /// Whom a whisper is for.
+        to: Option<String>,
+        /// What to say.
+        text: String,
+    },
+    /// Form a party with a player: they are invited, and the party exists
+    /// when they accept.
+    PartyForm {
+        /// The player to form it with.
+        with: EntityId,
+        /// The kind of party.
+        flags: PartyFlags,
+    },
+    /// Invite a player into the character's party.
+    PartyInvite {
+        /// The player.
+        who: EntityId,
+    },
+    /// Answer the open invitation.
+    PartyAnswer {
+        /// Yes or no.
+        accept: bool,
+    },
+    /// Leave the party.
+    PartyLeave,
+    /// Put a member out of the party. Only its leader can.
+    PartyKick {
+        /// The member.
+        member: EntityId,
+    },
     /// Walk to a point.
     MoveTo(Position),
     /// Stop walking.
@@ -509,4 +616,46 @@ impl GameLink for LoopbackLink {
         self.actions.push(action);
         Ok(())
     }
+}
+
+/// A channel of the chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatChannel {
+    /// Everybody near.
+    All,
+    /// One player, by name.
+    Whisper,
+    /// A game master's line to everybody near.
+    GameMaster,
+    /// The party.
+    Party,
+    /// The guild.
+    Guild,
+    /// The whole server.
+    Global,
+    /// A notice of the server's.
+    Notice,
+    /// A stall's own chat.
+    Stall,
+    /// The guild's union.
+    Union,
+    /// The academy.
+    Academy,
+    /// A channel this build has no name for, by its number on the wire.
+    Other(u8),
+}
+
+/// How a member left a party.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartyLeave {
+    /// By logging out.
+    LoggedOut,
+    /// By leaving.
+    Left,
+    /// By moving to another server.
+    MovedServer,
+    /// The leader put them out.
+    Kicked,
+    /// A way this build has no name for, by its number on the wire.
+    Other(u8),
 }

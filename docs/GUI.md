@@ -34,6 +34,13 @@ printed, not drawn and not stored, so it is asked for again the next time.
   attack a monster, pick an item up or walk to a body.
 - **Bag**: the stacks in the bag by slot, each with a button to use it.
   Items are shown by their number; the app does not read the game's files.
+- **Party**, in the character's panel: the members with their level,
+  health and mana, a button to leave, and for the leader one to put a member
+  out. An invitation shows there with buttons to accept or decline it. In
+  **Around**, a player has a button to invite them; without a party that
+  forms one that shares experience.
+- **The chat line**, above the log: pick the channel (all, party, guild or
+  whisper, which asks for a name), type and press Enter.
 - **The log at the bottom**: what happened, in the words `obot ctl watch`
   uses, the last 400 lines.
 

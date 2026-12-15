@@ -41,6 +41,7 @@
 
 pub mod attack;
 pub mod buff;
+pub mod chat;
 pub mod codec;
 pub mod frame;
 pub mod ground;
@@ -48,6 +49,7 @@ pub mod messages;
 pub mod monster;
 pub mod movement;
 pub mod own;
+pub mod party;
 mod session;
 pub mod skill;
 pub mod spawn;
