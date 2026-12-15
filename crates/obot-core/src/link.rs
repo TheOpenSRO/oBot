@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 
-use crate::world::{EntityId, EntityKind, Gauge, GroundItem, Position};
+use crate::world::{EntityId, EntityKind, Gauge, GroundItem, ItemStack, Position};
 
 /// How a link reaches the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +57,31 @@ pub enum GameEvent {
     Health(Gauge),
     /// The character's mana changed.
     Mana(Gauge),
+    /// The character's gold.
+    Gold(u64),
+    /// The character's level.
+    Level(u32),
+    /// The character's bag, whole: every occupied slot and what it holds.
+    Inventory(Vec<(u8, ItemStack)>),
+    /// One slot of the bag changed; `None` is an emptied slot.
+    InventorySlot {
+        /// The slot.
+        slot: u8,
+        /// What it holds now.
+        stack: Option<ItemStack>,
+    },
+    /// The game accepted the use of an item.
+    ItemUsed {
+        /// The slot it was in, when the link can say.
+        slot: Option<u8>,
+    },
+    /// The game refused the use of an item, and the item is kept.
+    ItemUseRefused {
+        /// The slot it is in, when the link can say.
+        slot: Option<u8>,
+        /// Why, in the game's own words.
+        reason: String,
+    },
     /// The character stands at a point: it was placed there, or its walk
     /// ended there.
     SelfMoved {

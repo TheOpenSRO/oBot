@@ -22,7 +22,9 @@
 //! character and follows them: where they are, where they walk and how
 //! fast, their health, their death ([`monster`]). It attacks a monster and
 //! reports every blow and every refusal ([`attack`]). It sees the items on
-//! the ground and picks them up ([`ground`]). Pets, items on the ground
+//! the ground and picks them up ([`ground`]). It keeps the character's own
+//! health, mana, gold, level and bag current, and uses an item from the bag
+//! ([`own`]). Pets, items on the ground
 //! and every other kind of body are not seen yet. It counts every message it does not understand
 //! ([`ClientlessLink::unhandled`]) so the next ones to add are visible.
 //!
@@ -41,6 +43,7 @@ pub mod ground;
 pub mod messages;
 pub mod monster;
 pub mod movement;
+pub mod own;
 mod session;
 pub mod spawn;
 

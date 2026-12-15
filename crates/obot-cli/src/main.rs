@@ -12,8 +12,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use obot_core::{
-    Action, Behaviour, Bot, EntityId, EntityKind, GameEvent, GameLink, Hunt, IdSpace, Lane, Loot,
-    Position, World,
+    Action, Behaviour, Bot, EntityId, EntityKind, GameEvent, GameLink, Gauge, Hunt, IdSpace, Lane,
+    Loot, Position, Protect, World,
 };
 use obot_data::{Media, ObjectTable};
 use obot_link_clientless::spawn::RefTypes;
@@ -83,7 +83,8 @@ fn usage() -> String {
          help      print this text\n\n\
          obot login --user NAME [--addr HOST:PORT] [--character NAME]\n           \
          [--register] [--stay SECONDS] [--timeout SECONDS] [--walk DX,DZ]\n           \
-         [--media PATH] [--hunt NAME] [--loot]\n\n  \
+         [--media PATH] [--hunt NAME] [--loot]\n           \
+         [--potions PERCENT]\n\n  \
          --addr       the server (default 127.0.0.1:15779)\n  \
          --user       the account\n  \
          --character  enter the world as this character; without it, the\n               \
@@ -98,14 +99,16 @@ fn usage() -> String {
          reported without it\n  \
          --hunt       fight monsters of this name, nearest first, for the stay;\n               \
          'any' fights whatever is nearest. With --walk, the fight starts on the way\n  \
-         --loot       pick up what lies on the ground and the character may take\n\n  \
+         --loot       pick up what lies on the ground and the character may take\n  \
+         --potions    drink a potion from the bag when health or mana is under\n               \
+         this percentage. Needs --media, which says which items are potions\n\n  \
          The password is read from the {PASSWORD_VAR} environment variable, or,\n  \
          when that is not set, from the first line of standard input. It is\n  \
          never taken from the command line.\n\n\
          obot data --media PATH\n\n  \
          --media      the Media.pk2 of your own game files. oBot ships no game\n               \
          data: it reads yours, and prints how many object rows it found.\n\n\
-         In the world the character can walk, stop, fight monsters and pick items up: this build performs no\nother action yet.",
+         In the world the character can walk, stop, fight monsters, pick items up and drink potions: this build performs no\nother action yet.",
         version_line()
     )
 }
@@ -126,6 +129,26 @@ impl Tables {
     }
 }
 
+/// The type ids of the items whose use restores the user's own health and
+/// mana, as OpenSRO's server sorts them (`useitem.go`): 3/3/1 with a last
+/// id of 1 for health, 2 for mana, 3 for both.
+const RECOVERY: [u8; 3] = [3, 3, 1];
+
+impl Tables {
+    /// The ids of the items that restore health, then of those that restore
+    /// mana.
+    fn potions(&self) -> (Vec<i64>, Vec<i64>) {
+        let of = |kinds: [u8; 2]| {
+            self.items
+                .iter()
+                .filter(|row| row.type_ids[..3] == RECOVERY && kinds.contains(&row.type_ids[3]))
+                .map(|row| i64::from(row.id))
+                .collect()
+        };
+        (of([1, 3]), of([2, 3]))
+    }
+}
+
 impl RefTypes for Tables {
     fn object(&self, ref_id: u32) -> Option<[u8; 4]> {
         self.objects.get(ref_id).map(|row| row.type_ids)
@@ -141,6 +164,8 @@ impl RefTypes for Tables {
 struct Narrator {
     /// The body the last blow landed on: its next health is printed.
     hit: Option<EntityId>,
+    /// The health last printed: it is printed again only when it changes.
+    health: Option<Gauge>,
 }
 
 impl Behaviour for Narrator {
@@ -207,7 +232,18 @@ impl Behaviour for Narrator {
                 "the server put the character in zone '{zone}' at {:.1}, {:.1}, {:.1}",
                 position.x, position.y, position.z
             ),
-            GameEvent::Health(h) => println!("the character's HP is {}/{}", h.current, h.max),
+            GameEvent::Health(h) if self.health != Some(*h) => {
+                self.health = Some(*h);
+                println!("the character's HP is {}/{}", h.current, h.max);
+            }
+            GameEvent::ItemUsed { slot } => {
+                let slot = slot.map_or(String::new(), |s| format!(" in slot {s}"));
+                println!("used the item{slot}");
+            }
+            GameEvent::ItemUseRefused { slot, reason } => {
+                let slot = slot.map_or(String::new(), |s| format!(" in slot {s}"));
+                println!("the server refused using the item{slot}: {reason}");
+            }
             _ => {}
         }
     }
@@ -223,6 +259,7 @@ fn action_words(action: &Action) -> String {
         Action::MoveTo(to) => format!("walk to {:.1}, {:.1}", to.x, to.z),
         Action::Attack(target) => format!("attack {}", id_words(*target)),
         Action::PickUp(item) => format!("pick up {}", id_words(*item)),
+        Action::UseItem { slot } => format!("use the item in slot {slot}"),
         other => format!("{other:?}"),
     }
 }
@@ -286,6 +323,8 @@ struct LoginArgs {
     hunt: Option<String>,
     /// Whether to pick up what lies on the ground.
     loot: bool,
+    /// The percentage of health or mana under which to drink a potion.
+    potions: Option<u32>,
 }
 
 /// Where `login --walk` is in its walk.
@@ -323,6 +362,7 @@ impl LoginArgs {
         let mut media = None;
         let mut hunt = None;
         let mut loot = false;
+        let mut potions = None;
 
         let mut it = args.iter();
         while let Some(flag) = it.next() {
@@ -342,6 +382,17 @@ impl LoginArgs {
                 "--media" => media = Some(value()?),
                 "--hunt" => hunt = Some(value()?),
                 "--loot" => loot = true,
+                "--potions" => {
+                    let text = value()?;
+                    let percent: u32 = text
+                        .parse()
+                        .ok()
+                        .filter(|p| (1..=100).contains(p))
+                        .ok_or_else(|| {
+                            format!("--potions takes a percentage from 1 to 100, not '{text}'")
+                        })?;
+                    potions = Some(percent);
+                }
                 "--password" => {
                     return Err(format!(
                         "the password is not taken from the command line; set {PASSWORD_VAR} or type it on standard input"
@@ -368,6 +419,7 @@ impl LoginArgs {
             media,
             hunt,
             loot,
+            potions,
         })
     }
 }
@@ -398,6 +450,13 @@ fn read_password() -> Result<String, String> {
 
 fn run_login(args: &LoginArgs) -> Result<(), String> {
     let password = read_password()?;
+    if args.potions.is_some() && args.media.is_none() {
+        return Err(
+            "--potions needs --media: the game's item table says which items are potions"
+                .to_owned(),
+        );
+    }
+    let mut potion_ids = None;
     let tables = match &args.media {
         Some(media) => {
             let tables = Tables::load(media)?;
@@ -406,6 +465,15 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
                 tables.objects.len(),
                 tables.items.len()
             );
+            if args.potions.is_some() {
+                let (hp, mp) = tables.potions();
+                println!(
+                    "your game files name {} item(s) that restore health and {} that restore mana",
+                    hp.len(),
+                    mp.len()
+                );
+                potion_ids = Some((hp, mp));
+            }
             Some(tables)
         }
         None => None,
@@ -457,7 +525,7 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
 
     let mut bot = Bot::new(link);
     // Whether the bot acts by itself.
-    let acting = args.hunt.is_some() || args.loot;
+    let acting = args.hunt.is_some() || args.loot || args.potions.is_some();
     if let Some(name) = &args.hunt {
         bot.add_behaviour(Box::new(if name.eq_ignore_ascii_case("any") {
             Hunt::any()
@@ -467,6 +535,13 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
     }
     if args.loot {
         bot.add_behaviour(Box::new(Loot::new()));
+    }
+    if let (Some(percent), Some((hp, mp))) = (args.potions, potion_ids) {
+        bot.add_behaviour(Box::new(
+            Protect::new(percent, percent)
+                .with_hp_items(hp)
+                .with_mp_items(mp),
+        ));
     }
     if acting {
         bot.add_behaviour(Box::new(Narrator::default()));
@@ -624,6 +699,15 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
         thread::sleep(Duration::from_millis(20));
     }
 
+    if let (Some(level), Some(gold)) = (bot.world().level(), bot.world().gold()) {
+        println!("at the end: level {level}, {gold} gold");
+    }
+    for (slot, stack) in bot.world().inventory() {
+        println!(
+            "  bag slot {slot}: {} of item {}",
+            stack.quantity, stack.item_id
+        );
+    }
     let mut census: BTreeMap<&'static str, (usize, usize)> = BTreeMap::new();
     for e in bot.world().entities() {
         let (all, walking) = census.entry(kind_word(e.kind)).or_default();
@@ -699,6 +783,7 @@ mod tests {
                 media: None,
                 hunt: None,
                 loot: false,
+                potions: None,
             }
         );
     }

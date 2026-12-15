@@ -13,6 +13,7 @@
 //!   target, walk the script).
 //! - [`hunt`]: the first built-in behaviour, which fights monsters.
 //! - [`loot`]: picks up what lies on the ground.
+//! - [`protect`]: drinks a potion when health or mana runs low.
 //! - [`engine`]: the loop that feeds events to the world and the behaviours
 //!   and sends the actions they choose.
 //!
@@ -24,6 +25,7 @@ pub mod engine;
 pub mod hunt;
 pub mod link;
 pub mod loot;
+pub mod protect;
 pub mod world;
 
 pub use behaviour::{Behaviour, Lane};
@@ -31,4 +33,7 @@ pub use engine::{Bot, RunState, StepReport};
 pub use hunt::Hunt;
 pub use link::{Action, GameEvent, GameLink, LinkError, LinkKind, PickUpRefusal};
 pub use loot::Loot;
-pub use world::{Entity, EntityId, EntityKind, Gauge, GroundItem, IdSpace, Position, World};
+pub use protect::Protect;
+pub use world::{
+    Entity, EntityId, EntityKind, Gauge, GroundItem, IdSpace, ItemStack, Position, World,
+};

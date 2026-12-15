@@ -8,8 +8,8 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use obot_core::{
-    Action, EntityId, EntityKind, GameEvent, GameLink, Gauge, GroundItem, IdSpace, LinkError,
-    LinkKind, PickUpRefusal, Position,
+    Action, EntityId, EntityKind, GameEvent, GameLink, Gauge, GroundItem, IdSpace, ItemStack,
+    LinkError, LinkKind, PickUpRefusal, Position,
 };
 use obot_wire::{Frame, FrameReader, WireError};
 
@@ -20,6 +20,7 @@ use crate::ground;
 use crate::messages::{self, op, LobbyCharacter, LobbyRequest, LobbyResult, OkReason};
 use crate::monster;
 use crate::movement::{self, MoveEcho, MoveStop, Movement, Source};
+use crate::own;
 use crate::spawn::{self, GroupBuffer, Mover, Record, RefTypes};
 
 /// Why a step of the login failed.
@@ -259,6 +260,10 @@ impl Session {
         self.send(monster::op::LIST_REQUEST, monster::list_request())?;
         // And so does what lies on the ground.
         self.send(ground::op::LIST_REQUEST, Vec::new())?;
+        // The character's own numbers and its bag.
+        let named = own::name_request(character).map_err(codec(own::op::STATS))?;
+        self.send(own::op::STATS, named.clone())?;
+        self.send(own::op::BAG_LIST, named)?;
 
         self.stream.set_read_timeout(None)?;
         self.stream.set_nonblocking(true)?;
@@ -302,6 +307,8 @@ impl Session {
             character: character.to_owned(),
             max_hp: non_negative(entered.max_hp),
             attack_target: None,
+            bag: BTreeMap::new(),
+            pending_uses: VecDeque::new(),
             ground: BTreeMap::new(),
             monsters: BTreeMap::new(),
             list_pages: Vec::new(),
@@ -330,6 +337,10 @@ pub struct ClientlessLink {
     unhandled: BTreeMap<u16, u64>,
     /// The frame the server named at the entry, when it named one.
     world_frame: Option<WorldFrame>,
+    /// The bag as the link last reported it.
+    bag: BTreeMap<u8, ItemStack>,
+    /// The slots of the uses asked for and not answered yet, oldest first.
+    pending_uses: VecDeque<u8>,
     /// The items on the ground the link has reported.
     ground: BTreeMap<i64, GroundItem>,
     /// The character's name, which an attack request carries.
@@ -497,6 +508,11 @@ impl ClientlessLink {
                     // Picked up is gone, whether or not the removal that
                     // the server also sends has come.
                     self.on_ground_item_gone(r.id);
+                    // The bag and the gold changed, and the server tells
+                    // them only when asked. A send that fails here is not
+                    // this message's failure: the next read reports a lost
+                    // connection.
+                    let _ = self.ask_own_state();
                 } else {
                     let reason = match r.code {
                         ground::code::TOO_FAR => PickUpRefusal::TooFar,
@@ -508,6 +524,73 @@ impl ClientlessLink {
                     };
                     self.events
                         .push_back(GameEvent::PickUpRefused { id, reason });
+                }
+            }
+            own::op::STATS_RESULT => {
+                let stats = own::decode_stats(&frame.data).map_err(decode_failed(frame.opcode))?;
+                if stats.error.is_empty() {
+                    self.max_hp = non_negative(stats.max_hp);
+                    self.events.push_back(GameEvent::Health(Gauge {
+                        current: non_negative(stats.hp),
+                        max: self.max_hp,
+                    }));
+                    if let Some((mp, max_mp)) = stats.mana {
+                        self.events.push_back(GameEvent::Mana(Gauge {
+                            current: non_negative(mp),
+                            max: non_negative(max_mp),
+                        }));
+                    }
+                    self.events
+                        .push_back(GameEvent::Gold(u64::try_from(stats.gold).unwrap_or(0)));
+                    if let Some(level) = stats.level {
+                        self.events.push_back(GameEvent::Level(non_negative(level)));
+                    }
+                } else {
+                    self.spawn_problem(format!("the stats were refused: {}", stats.error));
+                }
+            }
+            own::op::BAG_LIST_RESULT => {
+                match own::decode_bag(&frame.data).map_err(decode_failed(frame.opcode))? {
+                    Ok(slots) => {
+                        // A slot past what an action can name is left out.
+                        self.bag = slots
+                            .iter()
+                            .filter_map(|s| {
+                                let slot = u8::try_from(s.slot).ok()?;
+                                Some((
+                                    slot,
+                                    ItemStack {
+                                        item_id: s.item_id,
+                                        quantity: s.quantity,
+                                    },
+                                ))
+                            })
+                            .collect();
+                        self.events.push_back(GameEvent::Inventory(
+                            self.bag
+                                .iter()
+                                .map(|(slot, stack)| (*slot, *stack))
+                                .collect(),
+                        ));
+                    }
+                    Err(reason) => self.spawn_problem(format!("the bag was refused: {reason}")),
+                }
+            }
+            own::op::USE_ITEM_RESULT => {
+                let result =
+                    own::decode_use_result(&frame.data).map_err(decode_failed(frame.opcode))?;
+                // Results come in the order of the requests.
+                let slot = self.pending_uses.pop_front();
+                match result {
+                    Err(reason) => self
+                        .events
+                        .push_back(GameEvent::ItemUseRefused { slot, reason }),
+                    Ok(used) => {
+                        self.events.push_back(GameEvent::ItemUsed { slot });
+                        if let Some(used) = used {
+                            self.on_item_used(slot, used);
+                        }
+                    }
                 }
             }
             attack::op::RESULT => {
@@ -646,7 +729,50 @@ impl ClientlessLink {
         }
         self.send(op::READY_TO_PLAY, Vec::new())?;
         self.send(monster::op::LIST_REQUEST, monster::list_request())?;
-        self.send(ground::op::LIST_REQUEST, Vec::new())
+        self.send(ground::op::LIST_REQUEST, Vec::new())?;
+        self.ask_own_state()
+    }
+
+    /// Asks for the character's stats and its bag.
+    fn ask_own_state(&mut self) -> Result<(), LinkError> {
+        let named =
+            own::name_request(&self.character).map_err(|e| LinkError::Failed(e.to_string()))?;
+        self.send(own::op::STATS, named.clone())?;
+        self.send(own::op::BAG_LIST, named)
+    }
+
+    /// What an accepted use reported: the stack that is left, and the
+    /// character's health and mana when the result carries them (a result
+    /// for an item that restores nothing has them too, and a full health of
+    /// 0 is taken as no report).
+    fn on_item_used(&mut self, slot: Option<u8>, used: own::Used) {
+        if let Some(slot) = slot {
+            let left = non_negative(used.remaining);
+            let stack = match self.bag.get(&slot).copied() {
+                Some(stack) if left > 0 => Some(ItemStack {
+                    quantity: left,
+                    ..stack
+                }),
+                _ => None,
+            };
+            match stack {
+                Some(stack) => self.bag.insert(slot, stack),
+                None => self.bag.remove(&slot),
+            };
+            self.events
+                .push_back(GameEvent::InventorySlot { slot, stack });
+        }
+        if used.max_hp > 0 {
+            self.max_hp = non_negative(used.max_hp);
+            self.events.push_back(GameEvent::Health(Gauge {
+                current: non_negative(used.hp),
+                max: self.max_hp,
+            }));
+            self.events.push_back(GameEvent::Mana(Gauge {
+                current: non_negative(used.mp),
+                max: non_negative(used.max_mp),
+            }));
+        }
     }
 
     /// An item on the ground, new or told again.
@@ -1148,6 +1274,13 @@ impl GameLink for ClientlessLink {
                 self.attack_target = Some(target.raw);
                 self.send(attack::op::ATTACK, payload)
             }
+            Action::UseItem { slot } => {
+                let payload = own::use_item_request(&self.character, slot)
+                    .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.send(own::op::USE_ITEM, payload)?;
+                self.pending_uses.push_back(slot);
+                Ok(())
+            }
             Action::PickUp(item) if item.space == IdSpace::GroundItem => {
                 let payload = ground::pick_up_request(&self.character, item.raw)
                     .map_err(|e| LinkError::Failed(e.to_string()))?;
@@ -1183,7 +1316,8 @@ mod tests {
     /// A server that reads one frame and answers it with the frames the
     /// script gives for that opcode, in the script's order. After an answer
     /// that lets the client into the world it also reads the client's
-    /// ready-to-play and its requests for the monsters and the ground items.
+    /// ready-to-play and its requests for the monsters, the ground items,
+    /// the stats and the bag.
     struct FakeServer {
         addr: std::net::SocketAddr,
         handle: thread::JoinHandle<Vec<Frame>>,
@@ -1232,6 +1366,10 @@ mod tests {
                     assert_eq!(list.data, [0x07]);
                     let ground = next(&mut stream, ground::op::LIST_REQUEST);
                     assert!(ground.data.is_empty());
+                    for request in [own::op::STATS, own::op::BAG_LIST] {
+                        let named = next(&mut stream, request);
+                        assert_eq!(named.data, [2, 0, b'B', b'o']);
+                    }
                 }
             }
             received
@@ -2229,6 +2367,141 @@ mod tests {
         assert_eq!(
             received.last().unwrap().data,
             ground::pick_up_request("Bo", 6).unwrap()
+        );
+    }
+
+    #[test]
+    fn keeps_the_character_s_own_state_and_uses_an_item() {
+        use crate::own::tests::{bag_bytes, stats_bytes, use_bytes};
+        let stats = own::Stats {
+            error: String::new(),
+            gold: 120,
+            hp: 60,
+            max_hp: 250,
+            level: Some(5),
+            mana: Some((10, 90)),
+        };
+        let bag = [
+            own::BagSlot {
+                slot: 13,
+                item_id: 4,
+                quantity: 2,
+            },
+            own::BagSlot {
+                slot: 700,
+                item_id: 9,
+                quantity: 1,
+            },
+        ];
+        let used = |hp, remaining| own::Used {
+            hp,
+            max_hp: 250,
+            mp: 10,
+            max_mp: 90,
+            restored_hp: 30,
+            restored_mp: 0,
+            remaining,
+        };
+        let server = serve(vec![
+            (
+                op::START,
+                vec![
+                    Frame::new(op::START_RESULT, vec![1]),
+                    Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+                    Frame::new(own::op::STATS_RESULT, stats_bytes(&stats)),
+                    Frame::new(own::op::BAG_LIST_RESULT, bag_bytes("", &bag)),
+                ],
+            ),
+            (
+                own::op::USE_ITEM,
+                vec![Frame::new(
+                    own::op::USE_ITEM_RESULT,
+                    use_bytes(&Ok(used(90, 1))),
+                )],
+            ),
+            (
+                own::op::USE_ITEM,
+                vec![Frame::new(
+                    own::op::USE_ITEM_RESULT,
+                    use_bytes(&Err("Still have time to reuse the item.".to_owned())),
+                )],
+            ),
+            (
+                own::op::USE_ITEM,
+                vec![Frame::new(
+                    own::op::USE_ITEM_RESULT,
+                    use_bytes(&Ok(used(120, 0))),
+                )],
+            ),
+        ]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        let potion = ItemStack {
+            item_id: 4,
+            quantity: 2,
+        };
+        let hp = |current| GameEvent::Health(Gauge { current, max: 250 });
+        let mp = GameEvent::Mana(Gauge {
+            current: 10,
+            max: 90,
+        });
+
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        let mut before = Vec::new();
+        while !matches!(before.last(), Some(GameEvent::Inventory(_))) {
+            assert!(std::time::Instant::now() < deadline, "the bag never came");
+            match link.poll().unwrap() {
+                Some(event) => before.push(event),
+                None => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        assert_eq!(
+            before[3..],
+            [
+                hp(60),
+                mp.clone(),
+                GameEvent::Gold(120),
+                GameEvent::Level(5),
+                // The slot no action can name is left out.
+                GameEvent::Inventory(vec![(13, potion)]),
+            ]
+        );
+
+        for _ in 0..3 {
+            link.act(Action::UseItem { slot: 13 }).unwrap();
+        }
+        assert_eq!(
+            drain(&mut link),
+            [
+                GameEvent::ItemUsed { slot: Some(13) },
+                GameEvent::InventorySlot {
+                    slot: 13,
+                    stack: Some(ItemStack {
+                        quantity: 1,
+                        ..potion
+                    }),
+                },
+                hp(90),
+                mp.clone(),
+                GameEvent::ItemUseRefused {
+                    slot: Some(13),
+                    reason: "Still have time to reuse the item.".to_owned(),
+                },
+                GameEvent::ItemUsed { slot: Some(13) },
+                GameEvent::InventorySlot {
+                    slot: 13,
+                    stack: None,
+                },
+                hp(120),
+                mp,
+                GameEvent::Disconnected,
+            ]
+        );
+        assert!(link.unhandled().is_empty());
+        let received = server.handle.join().unwrap();
+        assert_eq!(
+            received.last().unwrap().data,
+            own::use_item_request("Bo", 13).unwrap()
         );
     }
 

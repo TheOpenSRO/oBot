@@ -115,6 +115,15 @@ pub struct Entity {
     pub alive: bool,
 }
 
+/// What a slot of the character's bag holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemStack {
+    /// The item's id in the game's item table.
+    pub item_id: i64,
+    /// How many.
+    pub quantity: u32,
+}
+
 /// What an item on the ground is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GroundItem {
@@ -163,6 +172,9 @@ pub struct World {
     destination: Option<Position>,
     health: Option<Gauge>,
     mana: Option<Gauge>,
+    gold: Option<u64>,
+    level: Option<u32>,
+    inventory: BTreeMap<u8, ItemStack>,
     entities: BTreeMap<EntityId, Entity>,
 }
 
@@ -229,6 +241,22 @@ impl World {
         self.mana
     }
 
+    /// The character's gold, once the game has told it.
+    pub fn gold(&self) -> Option<u64> {
+        self.gold
+    }
+
+    /// The character's level, once the game has told it.
+    pub fn level(&self) -> Option<u32> {
+        self.level
+    }
+
+    /// The occupied slots of the character's bag, lowest slot first, as far
+    /// as the game has told them.
+    pub fn inventory(&self) -> impl Iterator<Item = (u8, ItemStack)> + '_ {
+        self.inventory.iter().map(|(slot, stack)| (*slot, *stack))
+    }
+
     /// One visible body.
     pub fn entity(&self, id: EntityId) -> Option<&Entity> {
         self.entities.get(&id)
@@ -267,6 +295,19 @@ impl World {
             }
             GameEvent::Health(gauge) => self.health = Some(*gauge),
             GameEvent::Mana(gauge) => self.mana = Some(*gauge),
+            GameEvent::Gold(gold) => self.gold = Some(*gold),
+            GameEvent::Level(level) => self.level = Some(*level),
+            GameEvent::Inventory(slots) => {
+                self.inventory = slots.iter().copied().collect();
+            }
+            GameEvent::InventorySlot { slot, stack } => match stack {
+                Some(stack) => {
+                    self.inventory.insert(*slot, *stack);
+                }
+                None => {
+                    self.inventory.remove(slot);
+                }
+            },
             GameEvent::SelfMoved { position } => {
                 self.position = Some(*position);
                 self.destination = None;
@@ -312,7 +353,9 @@ impl World {
             GameEvent::AttackLanded { .. }
             | GameEvent::AttackRefused { .. }
             | GameEvent::PickedUp { .. }
-            | GameEvent::PickUpRefused { .. } => {}
+            | GameEvent::PickUpRefused { .. }
+            | GameEvent::ItemUsed { .. }
+            | GameEvent::ItemUseRefused { .. } => {}
             GameEvent::EntityItem { id, item } => {
                 if let Some(entity) = self.entities.get_mut(id) {
                     entity.item = Some(*item);
@@ -354,6 +397,46 @@ mod tests {
             frame: "1/2".to_owned(),
             position: at(x),
         }
+    }
+
+    #[test]
+    fn keeps_the_bag_the_gold_and_the_level_as_told() {
+        let mut world = World::default();
+        let stack = |item_id, quantity| ItemStack { item_id, quantity };
+        world.apply(&GameEvent::Inventory(vec![
+            (9, stack(4, 2)),
+            (3, stack(7, 1)),
+        ]));
+        world.apply(&GameEvent::Gold(120));
+        world.apply(&GameEvent::Level(5));
+        assert_eq!(
+            world.inventory().collect::<Vec<_>>(),
+            [(3, stack(7, 1)), (9, stack(4, 2))]
+        );
+        world.apply(&GameEvent::InventorySlot {
+            slot: 9,
+            stack: Some(stack(4, 1)),
+        });
+        world.apply(&GameEvent::InventorySlot {
+            slot: 3,
+            stack: None,
+        });
+        assert_eq!(world.inventory().collect::<Vec<_>>(), [(9, stack(4, 1))]);
+        // A new arrival changes where the character is, not what it has.
+        world.apply(&GameEvent::EnteredWorld {
+            zone: "town".to_owned(),
+            frame: String::new(),
+            position: Position {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        });
+        assert_eq!(world.inventory().count(), 1);
+        assert_eq!((world.gold(), world.level()), (Some(120), Some(5)));
+        // A new list replaces the old one whole.
+        world.apply(&GameEvent::Inventory(vec![]));
+        assert_eq!(world.inventory().count(), 0);
     }
 
     #[test]
