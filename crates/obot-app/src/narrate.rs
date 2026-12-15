@@ -51,6 +51,13 @@ impl Behaviour for Narrator {
 
     fn on_event(&mut self, world: &World, event: &GameEvent) {
         match event {
+            GameEvent::Struck { by, damage } => {
+                say!(
+                    self,
+                    "{} struck the character: {damage} damage",
+                    id_words(*by)
+                );
+            }
             GameEvent::AttackLanded {
                 target,
                 damage,

@@ -16,6 +16,11 @@
 //!   once: the swing is made when it may.
 //! - The result has grown by appending, so a reader takes the fields that
 //!   are there.
+//!
+//! And a monster's blow (`server/internal/session/monsterstrike.go`): the
+//! server tells everyone in view of each blow a monster strikes at a
+//! character, the character itself included. The message has grown by
+//! appending too; its first 33 bytes are read here.
 
 use crate::codec::{put_string, CodecError, Reader};
 
@@ -25,6 +30,56 @@ pub mod op {
     pub const ATTACK: u16 = 0x0060;
     /// Server to the attacker: a blow's outcome, or a refusal.
     pub const RESULT: u16 = 0x0061;
+    /// Server to everyone in view: a monster's blow at a character.
+    pub const MONSTER_ATTACKED: u16 = 0x007d;
+}
+
+/// The fields every [`op::MONSTER_ATTACKED`] has.
+const BLOW_MIN: usize = 33;
+
+/// One [`op::MONSTER_ATTACKED`]: a monster's blow at a character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonsterBlow {
+    /// The monster.
+    pub monster: i64,
+    /// The character it struck at, by the id the server tells a character
+    /// as its own.
+    pub target: i64,
+    /// What it took; nothing when it was blocked.
+    pub damage: i32,
+    /// Whether the target's shield blocked it.
+    pub blocked: bool,
+    /// Whether it killed the target.
+    pub target_died: bool,
+    /// Whether this is the damage of a lasting state and not a blow.
+    pub status_tick: bool,
+    /// The health the target has left.
+    pub target_hp: i32,
+}
+
+/// Decodes an [`op::MONSTER_ATTACKED`]. What follows the 33 bytes (a wall,
+/// the monster's skill, the blows of a swing, a knock) is not read.
+pub fn decode_monster_blow(data: &[u8]) -> Result<MonsterBlow, CodecError> {
+    if data.len() < BLOW_MIN {
+        return Err(CodecError::Truncated("the blow's fixed fields"));
+    }
+    let i32_at =
+        |at: usize| i32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
+    let i64_at = |at: usize| {
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(&data[at..at + 8]);
+        i64::from_le_bytes(bytes)
+    };
+    let flags = data[20];
+    Ok(MonsterBlow {
+        monster: i64_at(0),
+        target: i64_at(8),
+        damage: i32_at(16),
+        blocked: flags & 0x02 != 0,
+        target_died: flags & 0x04 != 0,
+        status_tick: flags & 0x08 != 0,
+        target_hp: i32_at(21),
+    })
 }
 
 /// The fixed fields every result has after its first.
@@ -105,6 +160,57 @@ pub fn decode_result(data: &[u8]) -> Result<AttackResult, CodecError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A monster's blow as the server writes one with nothing appended.
+    pub(crate) fn blow_bytes(b: &MonsterBlow) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&b.monster.to_le_bytes());
+        out.extend_from_slice(&b.target.to_le_bytes());
+        out.extend_from_slice(&b.damage.to_le_bytes());
+        let mut flags = 0u8;
+        if b.blocked {
+            flags |= 0x02;
+        }
+        if b.target_died {
+            flags |= 0x04;
+        }
+        if b.status_tick {
+            flags |= 0x08;
+        }
+        out.push(flags);
+        out.extend_from_slice(&b.target_hp.to_le_bytes());
+        out.extend_from_slice(&0i64.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn reads_a_monsters_blow_and_what_is_appended_to_it() {
+        let blow = MonsterBlow {
+            monster: 5,
+            target: 7,
+            damage: 12,
+            blocked: false,
+            target_died: true,
+            status_tick: false,
+            target_hp: 0,
+        };
+        let mut bytes = blow_bytes(&blow);
+        assert_eq!(bytes.len(), 33);
+        assert_eq!(decode_monster_blow(&bytes), Ok(blow));
+        // A critical blow's flag and a later build's appended fields change
+        // nothing that is read.
+        bytes[20] |= 0x01;
+        bytes.extend_from_slice(&[9; 17]);
+        assert_eq!(decode_monster_blow(&bytes), Ok(blow));
+        assert!(decode_monster_blow(&bytes[..32]).is_err());
+        let tick = MonsterBlow {
+            blocked: true,
+            target_died: false,
+            status_tick: true,
+            ..blow
+        };
+        assert_eq!(decode_monster_blow(&blow_bytes(&tick)), Ok(tick));
+    }
 
     /// A result as the server writes one that has no wall and no action
     /// block: the error, 34 fixed bytes, the monster, the target type and

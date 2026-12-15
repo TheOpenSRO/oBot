@@ -46,12 +46,17 @@ use crate::behaviour::{Behaviour, Lane};
 use crate::link::{Action, GameEvent};
 use crate::route::{Finder, Leg, Trip, Waypoint};
 use crate::world::{Entity, EntityId, EntityKind, Position, World};
+use std::collections::BTreeMap;
 
 /// How long to wait between two attack requests that got no blow.
 pub const RETRY: Duration = Duration::from_secs(1);
 
 /// How long after a blow the fight is taken to be going on by itself.
 pub const ENGAGED: Duration = Duration::from_secs(5);
+
+/// How long a monster that struck the character is taken to be fighting
+/// it. The time is this behaviour's own choice.
+pub const STRUCK_MEMORY: Duration = Duration::from_secs(10);
 
 /// The distance on the ground at which a blow surely reaches: a player
 /// character's radius of 4 and the 2 units the server allows.
@@ -147,6 +152,11 @@ pub struct Hunt {
     area: Option<(Position, f32)>,
     /// When the walk back to the centre was last asked.
     home_asked_at: Option<Duration>,
+    /// The monsters whose blows at the character were told since the last
+    /// decision.
+    struck_now: Vec<EntityId>,
+    /// The monsters that struck the character, and when each last did.
+    struck: BTreeMap<EntityId, Duration>,
     /// What finds the way back, when there is a map.
     finder: Option<Finder>,
     /// The found way back being walked, and when one was last looked for.
@@ -296,6 +306,18 @@ impl Hunt {
             })
     }
 
+    /// The nearest living monster that struck the character of late,
+    /// whatever its name and wherever it stands: it came to the character.
+    fn nearest_striker(&self, world: &World, from: Position) -> Option<EntityId> {
+        self.struck
+            .keys()
+            .filter_map(|id| world.entity(*id))
+            .min_by(|a, b| {
+                flat_distance(from, a.position).total_cmp(&flat_distance(from, b.position))
+            })
+            .map(|e| e.id)
+    }
+
     fn nearest(&self, world: &World, from: Position) -> Option<EntityId> {
         world
             .entities()
@@ -338,6 +360,11 @@ impl Behaviour for Hunt {
             GameEvent::AttackLanded { target, .. } if Some(*target) == self.target => {
                 self.landed = true;
             }
+            GameEvent::Struck { by, .. } => {
+                if !self.struck_now.contains(by) {
+                    self.struck_now.push(*by);
+                }
+            }
             GameEvent::SkillUsed { skill } => {
                 if self.asked_skill == Some(*skill) {
                     self.asked_skill = None;
@@ -372,6 +399,8 @@ impl Behaviour for Hunt {
             }
             GameEvent::EnteredWorld { .. } => {
                 self.forget_target();
+                self.struck_now.clear();
+                self.struck.clear();
                 self.arrived = true;
                 // Put somewhere else: a way home found before leads from
                 // where the character no longer is.
@@ -381,6 +410,8 @@ impl Behaviour for Hunt {
             }
             GameEvent::LeftWorld | GameEvent::Disconnected => {
                 self.forget_target();
+                self.struck_now.clear();
+                self.struck.clear();
             }
             _ => {}
         }
@@ -394,6 +425,32 @@ impl Behaviour for Hunt {
         if let Some(id) = self.target {
             if !world.entity(id).is_some_and(|e| e.alive) {
                 self.forget_target();
+            }
+        }
+        for id in std::mem::take(&mut self.struck_now) {
+            self.struck.insert(id, now);
+        }
+        self.struck.retain(|id, at| {
+            now.saturating_sub(*at) < STRUCK_MEMORY
+                && world
+                    .entity(*id)
+                    .is_some_and(|e| e.kind == EntityKind::Monster && e.alive)
+        });
+        // A monster that strikes the character goes before one the
+        // character is only walking to. A fight whose blows land is
+        // finished first.
+        let fighting_back = self.target.is_some_and(|id| self.struck.contains_key(&id));
+        let engaged = self.landed
+            || self
+                .landed_at
+                .is_some_and(|at| now.saturating_sub(at) < ENGAGED);
+        if !fighting_back && !(self.target.is_some() && engaged) {
+            if let Some(id) = self.nearest_striker(world, me) {
+                self.forget_target();
+                self.target = Some(id);
+                self.home_asked_at = None;
+                self.home_trip = None;
+                self.home_way_at = None;
             }
         }
         if self.target.is_none() {
@@ -547,6 +604,84 @@ mod tests {
         assert_eq!(hunt.decide(&world, secs(0.1)), Some(Action::Attack(near)));
         assert_eq!(hunt.decide(&world, secs(0.5)), None);
         assert_eq!(hunt.decide(&world, secs(1.1)), Some(Action::Attack(near)));
+    }
+
+    #[test]
+    fn turns_on_the_monster_that_strikes_it() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 100.0, 0.0);
+        let walk = |x: f32, z: f32| Some(Action::MoveTo(Position { x, y: 7.0, z }));
+        let mut hunt = Hunt::named("wolf").within(at(100.0, 0.0), 50.0);
+        assert_eq!(hunt.decide(&world, secs(0.0)), walk(100.0, 0.0));
+        assert_eq!(hunt.target(), Some(wolf));
+
+        // A bear, not the name hunted and outside the area, strikes on the
+        // way: it is fought first.
+        let bear = monster(&mut world, 2, "Bear", 0.0, 4.0);
+        let blow = GameEvent::Struck {
+            by: bear,
+            damage: 9,
+        };
+        hunt.on_event(&world, &blow);
+        assert_eq!(hunt.decide(&world, secs(1.0)), walk(0.0, 4.0));
+        assert_eq!(hunt.target(), Some(bear));
+        assert_eq!(hunt.decide(&world, secs(1.1)), Some(Action::Attack(bear)));
+
+        // Dead, it is forgotten, and the hunt goes on.
+        world.apply(&GameEvent::EntityDied { id: bear });
+        assert_eq!(hunt.decide(&world, secs(3.0)), walk(100.0, 0.0));
+        assert_eq!(hunt.target(), Some(wolf));
+
+        // A blow from a monster that then keeps still is forgotten after
+        // a while: the character does not walk after it for good.
+        let lynx = monster(&mut world, 3, "Lynx", 0.0, 30.0);
+        hunt.on_event(
+            &world,
+            &GameEvent::Struck {
+                by: lynx,
+                damage: 0,
+            },
+        );
+        hunt.decide(&world, secs(4.0));
+        assert_eq!(hunt.target(), Some(lynx));
+        world.apply(&GameEvent::EntityGone { id: lynx });
+        hunt.decide(&world, secs(5.0));
+        assert_eq!(hunt.target(), Some(wolf));
+    }
+
+    #[test]
+    fn finishes_the_fight_it_is_in_before_it_turns() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 3.0, 0.0);
+        let bear = monster(&mut world, 2, "Bear", 0.0, 4.0);
+        let mut hunt = Hunt::any();
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(hunt.decide(&world, secs(0.1)), Some(Action::Attack(wolf)));
+        let landed = GameEvent::AttackLanded {
+            target: wolf,
+            damage: 5,
+            critical: false,
+        };
+        hunt.on_event(&world, &landed);
+        hunt.on_event(
+            &world,
+            &GameEvent::Struck {
+                by: bear,
+                damage: 9,
+            },
+        );
+        assert_eq!(hunt.decide(&world, secs(1.0)), None);
+        assert_eq!(hunt.target(), Some(wolf));
+        // The wolf dead, the bear that struck goes before a nearer monster
+        // that did not.
+        monster(&mut world, 3, "Wolf", 0.0, 1.0);
+        world.apply(&GameEvent::EntityDied { id: wolf });
+        hunt.decide(&world, secs(2.0));
+        assert_eq!(hunt.target(), Some(bear));
+        // Past the memory with no new blow, the nearest is as good.
+        world.apply(&GameEvent::EntityDied { id: bear });
+        hunt.decide(&world, secs(3.0));
+        assert_eq!(hunt.target(), Some(EntityId::monster(3)));
     }
 
     #[test]

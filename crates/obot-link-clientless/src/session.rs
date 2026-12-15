@@ -1573,6 +1573,23 @@ impl ClientlessLink {
                     attack::decode_result(&frame.data).map_err(decode_failed(frame.opcode))?;
                 self.on_attack_result(result);
             }
+            attack::op::MONSTER_ATTACKED => {
+                let blow = attack::decode_monster_blow(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                // Blows at others in view are theirs.
+                if self.me == Some(blow.target) {
+                    if !blow.status_tick {
+                        self.events.push_back(GameEvent::Struck {
+                            by: EntityId::monster(blow.monster),
+                            damage: health_value(blow.damage),
+                        });
+                    }
+                    self.events.push_back(GameEvent::Health(Gauge {
+                        current: health_value(blow.target_hp),
+                        max: self.max_hp,
+                    }));
+                }
+            }
             monster::op::LIST_RESULT => {
                 let page =
                     monster::decode_list_page(&frame.data).map_err(decode_failed(frame.opcode))?;
@@ -4866,6 +4883,45 @@ mod tests {
         assert!(
             first.contains(&GameEvent::SelfId(EntityId::object(7))),
             "{first:?}"
+        );
+
+        // A monster's blow at the character is told with the health it
+        // leaves; one at somebody else in view is not the character's.
+        let blow = |target: i64| {
+            let bytes = attack::tests::blow_bytes(&attack::MonsterBlow {
+                monster: 5,
+                target,
+                damage: 12,
+                blocked: false,
+                target_died: false,
+                status_tick: false,
+                target_hp: 88,
+            });
+            Frame::new(attack::op::MONSTER_ATTACKED, bytes)
+                .encode()
+                .unwrap()
+        };
+        to_link.lock().unwrap().extend_from_slice(&blow(8));
+        to_link.lock().unwrap().extend_from_slice(&blow(7));
+        let mut struck = Vec::new();
+        while let Some(event) = link.poll().unwrap() {
+            struck.push(event);
+        }
+        assert!(
+            matches!(
+                struck[..],
+                [
+                    GameEvent::Struck {
+                        by: EntityId {
+                            space: IdSpace::Monster,
+                            raw: 5
+                        },
+                        damage: 12
+                    },
+                    GameEvent::Health(Gauge { current: 88, .. })
+                ]
+            ),
+            "{struck:?}"
         );
 
         // A request goes out as the client's own; what the client does not

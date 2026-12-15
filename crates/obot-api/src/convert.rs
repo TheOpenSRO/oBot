@@ -463,6 +463,10 @@ pub fn event(event: GameEvent) -> Option<pb::event::Event> {
             damage,
             critical,
         })),
+        GameEvent::Struck { by, damage } => Some(E::Struck(pb::Struck {
+            by: Some(entity_id(by)),
+            damage,
+        })),
         GameEvent::AttackRefused { target, reason } => Some(E::AttackRefused(pb::AttackRefused {
             target: target.map(entity_id),
             reason,

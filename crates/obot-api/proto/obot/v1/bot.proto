@@ -407,6 +407,7 @@ message Event {
     PartyRefused party_refused = 41;
     PetPicked pet_picked = 42;
     PetRefused pet_refused = 43;
+    Struck struck = 44;
   }
 }
 
@@ -452,6 +453,13 @@ message AttackLanded {
   EntityId target = 1;
   uint32 damage = 2;
   bool critical = 3;
+}
+
+// A monster's blow at the character: it landed, or was blocked.
+message Struck {
+  EntityId by = 1;
+  // What it took; nothing when it was blocked.
+  uint32 damage = 2;
 }
 
 message AttackRefused {

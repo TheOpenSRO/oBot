@@ -10,9 +10,10 @@
 //! - Many drops lie only a few seconds, so loot goes before the next fight:
 //!   this behaviour's priority is above [`crate::hunt::Hunt`]'s.
 //!
-//! It does not know when its own walk has arrived (no link reports the
-//! character's speed yet), so it walks to the item and asks until the server
-//! lets it, or until it gives up. The waiting times are its own choices.
+//! With the character's speed known the world follows its walk, and the
+//! pick-up is asked only once the character is within reach. Without it the
+//! behaviour walks to the item and asks until the server lets it, or until
+//! it gives up. The waiting times are its own choices.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -23,6 +24,19 @@ use crate::world::{Entity, EntityId, EntityKind, Position, World};
 
 /// How long to wait between two requests to pick the same item up.
 pub const RETRY: Duration = Duration::from_secs(1);
+
+/// How near the item the character must be, on the ground, before the
+/// pick-up is asked: inside the 10 units OpenSRO's server allows
+/// (`grounditem.PickRange`), which it measures with the height as well.
+pub const REACH: f32 = 8.0;
+
+/// How long a walk that was asked may take to show in the world before it
+/// is asked again.
+const WALK_PATIENCE: Duration = Duration::from_secs(2);
+
+/// How far the walk the world shows may end from the item and still be the
+/// walk to it, in world units.
+const SAME_POINT: f32 = 1.0;
 
 /// How long to try for one item before leaving it.
 pub const GIVE_UP: Duration = Duration::from_secs(20);
@@ -35,6 +49,8 @@ pub struct Loot {
     since: Option<Duration>,
     /// Whether the walk to it was asked.
     walked: bool,
+    /// When that walk was asked.
+    walked_at: Option<Duration>,
     /// When it was last asked for.
     asked_at: Option<Duration>,
     /// Items not to try again: refused for good, or given up on.
@@ -73,6 +89,7 @@ impl Loot {
         self.target = None;
         self.since = None;
         self.walked = false;
+        self.walked_at = None;
         self.asked_at = None;
     }
 
@@ -169,11 +186,27 @@ impl Behaviour for Loot {
         let at = world.entity(id)?.position;
         if !self.walked {
             self.walked = true;
+            self.walked_at = Some(now);
             return Some(Action::MoveTo(Position {
                 x: at.x,
                 y: here.y,
                 z: at.z,
             }));
+        }
+        // On its way: nothing is asked from out of reach. A walk the world
+        // does not show was not taken, or was cut short, and is asked
+        // again.
+        if world.speed().is_some() && flat_distance(here, at) > REACH {
+            let shown = world
+                .destination()
+                .is_some_and(|to| flat_distance(to, at) <= SAME_POINT);
+            let waited = self
+                .walked_at
+                .is_none_or(|asked| now.saturating_sub(asked) >= WALK_PATIENCE);
+            if !shown && waited {
+                self.walked = false;
+            }
+            return None;
         }
         if self
             .asked_at
@@ -258,6 +291,46 @@ mod tests {
         loot.on_event(&world, &picked);
         world.apply(&GameEvent::EntityGone { id: mine });
         assert_eq!(loot.decide(&world, secs(1.3)), walk_to(50.0, 0.0));
+    }
+
+    #[test]
+    fn with_its_speed_known_it_asks_only_once_it_is_within_reach() {
+        let mut world = world_at(0.0, 0.0);
+        let item = drop_item(&mut world, 1, 50.0, 0.0, None);
+        world.apply(&GameEvent::Speed(10.0));
+        world.advance(secs(0.0));
+        let mut loot = Loot::new();
+        assert_eq!(loot.decide(&world, secs(0.0)), walk_to(50.0, 0.0));
+        // The game takes the walk, and the world follows it.
+        world.apply(&GameEvent::SelfMoving {
+            from: world.position().unwrap(),
+            to: Position {
+                x: 50.0,
+                y: 7.0,
+                z: 0.0,
+            },
+        });
+        for tenth in 1..42 {
+            let now = secs(tenth as f32 / 10.0);
+            world.advance(now);
+            assert_eq!(loot.decide(&world, now), None, "asked at {now:?}");
+        }
+        // 42.5 units walked: 7.5 from the item.
+        world.advance(secs(4.25));
+        assert_eq!(loot.decide(&world, secs(4.25)), Some(Action::PickUp(item)));
+    }
+
+    #[test]
+    fn a_walk_to_an_item_that_the_world_does_not_show_is_asked_again() {
+        let mut world = world_at(0.0, 0.0);
+        drop_item(&mut world, 1, 50.0, 0.0, None);
+        world.apply(&GameEvent::Speed(10.0));
+        let mut loot = Loot::new();
+        assert_eq!(loot.decide(&world, secs(0.0)), walk_to(50.0, 0.0));
+        // The game says nothing about the walk.
+        assert_eq!(loot.decide(&world, secs(1.0)), None);
+        assert_eq!(loot.decide(&world, secs(2.1)), None);
+        assert_eq!(loot.decide(&world, secs(2.2)), walk_to(50.0, 0.0));
     }
 
     #[test]

@@ -285,6 +285,13 @@ pub enum GameEvent {
         /// Whether it was a critical blow.
         critical: bool,
     },
+    /// A monster's blow at the character: it landed, or was blocked.
+    Struck {
+        /// The monster.
+        by: EntityId,
+        /// What it took; nothing when it was blocked.
+        damage: u32,
+    },
     /// The game refused an attack.
     AttackRefused {
         /// The body the attack was for, when the game or the link can say.

@@ -140,7 +140,7 @@ answer it, and oBot says that too and plays.
 | `game.media` | The `Media.pk2` of your own game files. With it oBot reads a skill's reuse time and mana cost, and which items are potions. oBot ships no game data. |
 | `game.data` | Their `Data.pk2`, which holds the map. With it the character finds its ways: back to `hunt.area`, and to `town.npc`. Each walk of a found way is one OpenSRO's server lets through, by its own rule, around what stands on the map and over what is walked on. |
 | `game.map` | Their `Map.pk2`, for its list of the map's objects. Without it the list inside `Data.pk2` is used. Needs `game.data`. |
-| `hunt.monsters` | One monster's name, or `any`. |
+| `hunt.monsters` | One monster's name, or `any`. A monster that strikes the character is fought first, whatever its name and wherever it stands, once the fight the character is in is over; the server tells of a monster's blows when its operator has them told (OpenSRO's `-monster-strike-push`). |
 | `hunt.area` | Fight only inside this circle, and walk back to its centre when it is empty. |
 | `hunt.skills` | Skills to use on the monster, the preferred first, by their id in the game's skill table. `reuse_seconds` goes before the reuse time in the game files. |
 | `buffs.skills` | Skills whose buff is kept on the character. |

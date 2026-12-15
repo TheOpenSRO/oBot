@@ -287,6 +287,11 @@ pub fn event_words(event: &pb::Event) -> String {
             blow.damage,
             if blow.critical { " (critical)" } else { "" }
         ),
+        Some(E::Struck(blow)) => format!(
+            "{} struck the character: {} damage",
+            id_words(&blow.by),
+            blow.damage
+        ),
         Some(E::AttackRefused(no)) => format!("the attack was refused: {}", no.reason),
         Some(E::SkillUsed(used)) => format!("used skill {}", used.skill),
         Some(E::SkillRefused(no)) => format!("skill {} was refused: {}", no.skill, no.reason),
