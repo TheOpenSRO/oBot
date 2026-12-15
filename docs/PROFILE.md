@@ -8,6 +8,7 @@ A profile says where a bot plays, as whom, and what it does. `obot run
 addr = "127.0.0.1:15779"   # the default
 user = "account"
 character = "Name"
+device = "obot.device"     # optional: see below
 
 [game]
 media = "/path/to/Media.pk2"
@@ -65,10 +66,17 @@ run = ["python3", "whereami.py"]
 
 Only `[server]` is needed; a section that is left out turns that part off.
 
+oBot always tells the server that it is a bot, before it logs in (OpenSRO's
+`docs/protocol/bot_hello.md`). There is no setting to turn that off. A server
+whose operator allows no bots, or only the game's built-in one, refuses the
+login and oBot says so; a server that predates the declaration does not
+answer it, and oBot says that too and plays.
+
 | Key | What |
 |---|---|
 | `server.addr` | The server. |
 | `server.user`, `server.character` | The account and the character to enter the world as. |
+| `server.device` | A file that holds this installation's device token. oBot makes it, with a random token, when it does not exist, and tells the server the device id the token gives, as OpenSRO's own client does (OpenSRO's `docs/protocol/device_id.md`). An operator can limit the accounts logged in from one device, ban a device, or require an id: without this key oBot sends none, and a server that requires one refuses the login. Keep the file: a new token is a new device. Bots that share the file are one device to the server. The token is 64 characters of `0-9a-f`; it is never printed, only the first twelve characters of the id it gives. |
 | `game.media` | The `Media.pk2` of your own game files. With it oBot reads a skill's reuse time and mana cost, and which items are potions. oBot ships no game data. |
 | `game.data` | Their `Data.pk2`, which holds the map. With it the character finds its ways: back to `hunt.area`, and to `town.npc`. Each walk of a found way is one OpenSRO's server lets through, by its own rule, around what stands on the map and over what is walked on. |
 | `game.map` | Their `Map.pk2`, for its list of the map's objects. Without it the list inside `Data.pk2` is used. Needs `game.data`. |

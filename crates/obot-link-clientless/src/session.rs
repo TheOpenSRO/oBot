@@ -63,6 +63,39 @@ pub enum ClientError {
         /// The code.
         code: u16,
     },
+    /// The server does not take this bot: its operator's policy.
+    BotRefused(crate::bot::Answer),
+}
+
+/// What became of the bot's declaration at the login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Declared {
+    /// Not logged in yet.
+    NotYet,
+    /// The server took note, and this is its operator's policy.
+    Accepted(crate::bot::Policy),
+    /// The server did not answer: it predates the declaration, or speaks
+    /// another version of it. It does not know that this session is a
+    /// bot's.
+    Unanswered,
+}
+
+impl Declared {
+    /// What became of the declaration, in a line for the person running
+    /// the bot.
+    pub fn words(self) -> String {
+        match self {
+            Declared::NotYet => "the bot has not said to the server what it is yet".to_owned(),
+            Declared::Accepted(policy) => format!(
+                "the server knows this is a bot; its policy: {}",
+                policy.words()
+            ),
+            Declared::Unanswered => {
+                "the server did not answer the bot's declaration: it does not know of bots"
+                    .to_owned()
+            }
+        }
+    }
 }
 
 impl fmt::Display for ClientError {
@@ -85,6 +118,13 @@ impl fmt::Display for ClientError {
                     write!(f, " ({text})")?;
                 }
                 Ok(())
+            }
+            ClientError::BotRefused(answer) => {
+                let why = answer
+                    .verdict
+                    .refusal()
+                    .unwrap_or_else(|| "the server refused the bot".to_owned());
+                write!(f, "{why} (its policy: {})", answer.policy.words())
             }
         }
     }
@@ -114,6 +154,9 @@ pub struct Session {
     /// Nothing is thrown away: the link reads them once in the world.
     backlog: VecDeque<Frame>,
     timeout: Duration,
+    declared: Declared,
+    device: Option<[u8; 32]>,
+    hello_sent: bool,
 }
 
 impl Session {
@@ -130,6 +173,9 @@ impl Session {
                         reader: FrameReader::new(),
                         backlog: VecDeque::new(),
                         timeout,
+                        declared: Declared::NotYet,
+                        device: None,
+                        hello_sent: false,
                     });
                 }
                 Err(e) => last = Some(e),
@@ -202,18 +248,92 @@ impl Session {
     /// Creates an account. OpenSRO's own servers allow this from the login
     /// screen.
     pub fn register(&mut self, username: &str, password: &str) -> Result<(), ClientError> {
-        self.ok_reason(
+        self.declare()?;
+        let registered = self.ok_reason(
             "registration",
             op::REGISTER,
             op::REGISTER_RESULT,
             username,
             password,
-        )
+        );
+        self.settle(registered)
     }
 
-    /// Logs in.
+    /// Gives the session the device id it tells the server at the login
+    /// ([`crate::bot::device`]). Without one it sends none, and a server
+    /// that requires one refuses the login.
+    pub fn set_device(&mut self, id: [u8; 32]) {
+        self.device = Some(id);
+    }
+
+    /// Logs in. Before the first of a registration and a login, the link
+    /// tells the server its device id, when it was given one, and says that
+    /// it is a bot ([`crate::bot`]); a server whose operator allows none
+    /// refuses there, with [`ClientError::BotRefused`].
     pub fn login(&mut self, username: &str, password: &str) -> Result<(), ClientError> {
-        self.ok_reason("login", op::LOGIN, op::LOGIN_RESULT, username, password)
+        self.declare()?;
+        let login = self.ok_reason("login", op::LOGIN, op::LOGIN_RESULT, username, password);
+        self.settle(login)
+    }
+
+    /// Sends the device id and the declaration, once a connection.
+    fn declare(&mut self) -> Result<(), ClientError> {
+        use crate::bot;
+        if self.hello_sent {
+            return Ok(());
+        }
+        self.hello_sent = true;
+        if let Some(id) = self.device {
+            self.send(bot::device::HELLO, bot::device::hello(&id))?;
+        }
+        self.send(bot::op::HELLO, bot::hello(bot::kind::NO_CLIENT, true))
+    }
+
+    /// Reads what the server said to the declaration, after the answer to
+    /// the request that followed it, and gives that request's outcome
+    /// unless the bot was refused.
+    fn settle(&mut self, step: Result<(), ClientError>) -> Result<(), ClientError> {
+        use crate::bot;
+        if self.declared != Declared::NotYet {
+            return step;
+        }
+        // The answer to the declaration comes before the request's own. A
+        // server that refuses the bot answers and hangs up, so when the
+        // request failed for want of a connection the answer may still be
+        // unread.
+        let mut answer = self.take(bot::op::ANSWER);
+        if answer.is_none() && matches!(step, Err(ClientError::Closed | ClientError::Io(_))) {
+            answer = self.wait_for(bot::op::ANSWER).ok();
+        }
+        let answer = match answer {
+            Some(frame) => bot::decode_answer(&frame.data).map_err(codec(bot::op::ANSWER))?,
+            None => None,
+        };
+        match answer {
+            Some(answer) if answer.verdict != bot::Verdict::Accepted => {
+                Err(ClientError::BotRefused(answer))
+            }
+            Some(answer) => {
+                self.declared = Declared::Accepted(answer.policy);
+                step
+            }
+            None => {
+                self.declared = Declared::Unanswered;
+                step
+            }
+        }
+    }
+
+    /// What became of the bot's declaration.
+    pub fn declared(&self) -> Declared {
+        self.declared
+    }
+
+    /// Takes the oldest frame with `opcode` out of those that arrived
+    /// while another was awaited.
+    fn take(&mut self, opcode: u16) -> Option<Frame> {
+        let at = self.backlog.iter().position(|f| f.opcode == opcode)?;
+        self.backlog.remove(at)
     }
 
     /// Sends a lobby request and returns the characters its answer lists
@@ -2574,6 +2694,9 @@ mod tests {
                 let mut buf = [0u8; 1024];
                 let frame = loop {
                     if let Some(frame) = reader.next_frame().unwrap() {
+                        if frame.opcode == crate::bot::op::HELLO && expect != frame.opcode {
+                            continue;
+                        }
                         break frame;
                     }
                     let n = stream.read(&mut buf).unwrap();
@@ -2822,6 +2945,154 @@ mod tests {
         let session = Session::connect(server.addr, TIMEOUT).unwrap();
         let err = session.enter_world("Bo").err().unwrap();
         assert_eq!(err.to_string(), "entering the world refused: full");
+        server.handle.join().unwrap();
+    }
+
+    #[test]
+    fn says_that_it_is_a_bot_before_it_logs_in() {
+        use crate::bot;
+        // A server that takes note.
+        let server = serve(vec![
+            (
+                bot::op::HELLO,
+                vec![Frame::new(bot::op::ANSWER, vec![1, 1, 2])],
+            ),
+            (op::LOGIN, vec![Frame::new(op::LOGIN_RESULT, ok())]),
+        ]);
+        let mut session = Session::connect(server.addr, TIMEOUT).unwrap();
+        assert_eq!(session.declared(), Declared::NotYet);
+        session.login("user", "secret").unwrap();
+        assert_eq!(
+            session.declared(),
+            Declared::Accepted(bot::Policy::BuiltInOnly)
+        );
+        assert_eq!(
+            session.declared().words(),
+            "the server knows this is a bot; its policy: only the game's built-in bot is allowed"
+        );
+        let received = server.handle.join().unwrap();
+        assert_eq!(received[0].data, bot::hello(bot::kind::NO_CLIENT, true));
+
+        // With a device id: it goes first, then the declaration, then the
+        // login.
+        let id: [u8; 32] = std::array::from_fn(|i| 0x40 + i as u8);
+        let server = serve(vec![
+            (bot::device::HELLO, vec![]),
+            (
+                bot::op::HELLO,
+                vec![Frame::new(bot::op::ANSWER, vec![1, 1, 1])],
+            ),
+            (op::LOGIN, vec![Frame::new(op::LOGIN_RESULT, ok())]),
+        ]);
+        let mut session = Session::connect(server.addr, TIMEOUT).unwrap();
+        session.set_device(id);
+        session.login("user", "secret").unwrap();
+        let received = server.handle.join().unwrap();
+        assert_eq!(received[0].data, bot::device::hello(&id));
+
+        // A server that predates the declaration: no answer, and the login
+        // goes on.
+        let server = serve(vec![(op::LOGIN, vec![Frame::new(op::LOGIN_RESULT, ok())])]);
+        let mut session = Session::connect(server.addr, TIMEOUT).unwrap();
+        session.login("user", "secret").unwrap();
+        assert_eq!(session.declared(), Declared::Unanswered);
+        server.handle.join().unwrap();
+
+        // An answer of another version says nothing this link relies on.
+        let server = serve(vec![
+            (
+                bot::op::HELLO,
+                vec![Frame::new(bot::op::ANSWER, vec![2, 2, 3])],
+            ),
+            (op::LOGIN, vec![Frame::new(op::LOGIN_RESULT, ok())]),
+        ]);
+        let mut session = Session::connect(server.addr, TIMEOUT).unwrap();
+        session.login("user", "secret").unwrap();
+        assert_eq!(session.declared(), Declared::Unanswered);
+        server.handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_server_that_allows_no_bots_refuses_the_login() {
+        use crate::bot;
+        // The server answers and hangs up, with or without reading the
+        // login that was already on its way.
+        for script in [
+            vec![(
+                bot::op::HELLO,
+                vec![Frame::new(bot::op::ANSWER, vec![1, 2, 3])],
+            )],
+            vec![
+                (
+                    bot::op::HELLO,
+                    vec![Frame::new(bot::op::ANSWER, vec![1, 4, 1])],
+                ),
+                (op::LOGIN, vec![]),
+            ],
+        ] {
+            let server = serve(script);
+            let mut session = Session::connect(server.addr, TIMEOUT).unwrap();
+            let err = session.login("user", "secret").unwrap_err();
+            let ClientError::BotRefused(answer) = &err else {
+                panic!("{err}");
+            };
+            assert!(answer.verdict.refusal().is_some());
+            assert!(err.to_string().contains("its policy: bots are"), "{err}");
+            assert_eq!(session.declared(), Declared::NotYet);
+            server.handle.join().unwrap();
+        }
+        let refused = ClientError::BotRefused(bot::Answer {
+            verdict: bot::Verdict::NoBots,
+            policy: bot::Policy::Refused,
+        });
+        assert_eq!(
+            refused.to_string(),
+            "this server allows no bots (its policy: bots are not allowed)"
+        );
+        // An account is not made either: the declaration goes before a
+        // registration too, once, and the login after it sends no second.
+        let server = serve(vec![
+            (
+                bot::op::HELLO,
+                vec![Frame::new(bot::op::ANSWER, vec![1, 2, 3])],
+            ),
+            (op::REGISTER, vec![]),
+        ]);
+        let mut session = Session::connect(server.addr, TIMEOUT).unwrap();
+        assert!(matches!(
+            session.register("user", "secret"),
+            Err(ClientError::BotRefused(_))
+        ));
+        server.handle.join().unwrap();
+        let server = serve(vec![
+            (
+                bot::op::HELLO,
+                vec![Frame::new(bot::op::ANSWER, vec![1, 1, 1])],
+            ),
+            (op::REGISTER, vec![Frame::new(op::REGISTER_RESULT, ok())]),
+            (op::LOGIN, vec![Frame::new(op::LOGIN_RESULT, ok())]),
+        ]);
+        let mut session = Session::connect(server.addr, TIMEOUT).unwrap();
+        session.register("user", "secret").unwrap();
+        assert_eq!(session.declared(), Declared::Accepted(bot::Policy::Allowed));
+        session.login("user", "secret").unwrap();
+        // The scripted server passes over a hello it does not expect, so
+        // count what the client sent: the three frames and no more.
+        assert_eq!(server.handle.join().unwrap().len(), 3);
+
+        // A refusal still wins when the login itself was answered.
+        let server = serve(vec![
+            (
+                bot::op::HELLO,
+                vec![Frame::new(bot::op::ANSWER, vec![1, 3, 2])],
+            ),
+            (op::LOGIN, vec![Frame::new(op::LOGIN_RESULT, ok())]),
+        ]);
+        let mut session = Session::connect(server.addr, TIMEOUT).unwrap();
+        assert!(matches!(
+            session.login("user", "secret"),
+            Err(ClientError::BotRefused(_))
+        ));
         server.handle.join().unwrap();
     }
 

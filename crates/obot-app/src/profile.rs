@@ -124,6 +124,10 @@ pub struct Server {
     pub user: String,
     /// The character to enter the world as.
     pub character: String,
+    /// The file that holds this installation's device token
+    /// ([`crate::device`]). It is made when it does not exist. Without
+    /// the key the bot tells the server no device id.
+    pub device: Option<String>,
 }
 
 /// The player's own game files.
@@ -349,6 +353,9 @@ impl Profile {
         named("server.addr", &self.server.addr)?;
         named("server.user", &self.server.user)?;
         named("server.character", &self.server.character)?;
+        if let Some(device) = &self.server.device {
+            named("server.device", device)?;
+        }
         let id = |what: &str, id: i64| {
             if id > 0 {
                 Ok(())
@@ -576,6 +583,13 @@ mod tests {
     #[test]
     fn the_least_profile_is_a_server() {
         let profile = Profile::parse("[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n").unwrap();
+        assert_eq!(profile.server.device, None);
+        let with = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\ndevice = \"obot.device\"\n";
+        assert_eq!(
+            Profile::parse(with).unwrap().server.device.as_deref(),
+            Some("obot.device")
+        );
+        assert!(Profile::parse(&with.replace("obot.device", " ")).is_err());
         assert_eq!(profile.server.addr, DEFAULT_ADDR);
         assert_eq!(profile.game, Game::default());
         assert!(profile.hunt.is_none() && profile.loot.is_none() && profile.potions.is_none());

@@ -73,8 +73,15 @@ embedded.
   the embedded link sit on it. No injection and no packet proxy.
 - **Bots say that they are bots.** A bot's session declares itself to the
   server, and the server's operator sets the policy: allowed, built-in only,
-  or refused, with limits per account or address. Honest declaration plus an
-  operator switch replaces the detect-and-evade cycle.
+  or refused, with a limit on the bots playing from one address. Honest
+  declaration plus an operator switch replaces the detect-and-evade cycle.
+  BUILT: OpenSRO's server has it (`docs/protocol/bot_hello.md` there; the
+  server's `-bot-policy` and `-max-bots-per-ip`), and the clientless link
+  declares itself before every login, as a bot with no client. It cannot be
+  turned off. The declaration is what the program says: it is not a
+  detector, and it is not meant as one. The link also sends the device id
+  OpenSRO's client sends, when the profile names a file to keep its token
+  in, so an operator's limits and bans by device hold for a bot too.
 - **Shared data readers.** oBot reads the player's own archives for item,
   skill and monster tables and for the navmesh. OpenSRO's Rust readers
   (`native/src/core`) already do this, and oBot uses them rather than a

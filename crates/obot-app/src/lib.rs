@@ -5,7 +5,9 @@
 //! - [`tables`]: the tables of the player's own game files.
 //! - [`setup`]: from a profile to behaviours, and to a bot in the world.
 //! - [`plugins`]: loading the plugins a profile names.
+//! - [`device`]: the device id a bot tells the server.
 
+pub mod device;
 pub mod map;
 pub mod plugins;
 pub mod profile;

@@ -16,6 +16,9 @@ obot-link-clientless = { workspace = true }
 obot-plugin-host = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+# The device id is a SHA-256 of a random token (device.rs).
+sha2 = "0.10"
+getrandom = "0.2"
 
 [lints]
 workspace = true

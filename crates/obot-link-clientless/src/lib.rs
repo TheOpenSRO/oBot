@@ -40,6 +40,7 @@
 //! say where it has the character.
 
 pub mod attack;
+pub mod bot;
 pub mod buff;
 pub mod chat;
 pub mod codec;
@@ -56,4 +57,4 @@ pub mod skill;
 pub mod spawn;
 pub mod town;
 
-pub use session::{ClientError, ClientlessLink, Session, SPAWN_PROBLEM_LIMIT};
+pub use session::{ClientError, ClientlessLink, Declared, Session, SPAWN_PROBLEM_LIMIT};

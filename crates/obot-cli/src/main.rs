@@ -722,6 +722,7 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
     }
     session.login(&args.user, &password).map_err(fail)?;
     println!("logged in as '{}'", args.user);
+    println!("{}", session.declared().words());
 
     let Some(character) = &args.character else {
         let characters = session.characters().map_err(fail)?;

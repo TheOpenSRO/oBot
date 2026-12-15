@@ -18,7 +18,9 @@ out: OpenSRO supports the bot directly.
 
 - [ ] Log in, pick or create a character, enter the world (clientless: logging in, listing, picking and entering work against a running server; creating a character is encoded but not offered by any command)
 - [ ] Relog after a disconnect; start the bot on login; return to town on login
-- [ ] Clientless play
+- [x] Clientless play (hunting, the town loop, parties, pets and chat run against a running server with no client)
+- [x] The bot says to the server that it is a bot, and plays by the operator's policy (clientless: declared before every registration and login; refused, accepted and unanswered all run against a running server)
+- [x] The device id OpenSRO's client sends, from a token file the profile names (`server.device`)
 - [ ] Switch a running session between clientless and client without losing the character's place
 - [ ] Command-line start with account, character, profile and mode
 - [ ] Profiles: create, rename, delete, switch; one per character by default
@@ -65,8 +67,8 @@ out: OpenSRO supports the bot directly.
 
 ## Pets
 
-- [ ] Attack pet: summon, revive, protect, passive mode
-- [ ] Pick pet: pick by the filter; character picks when the pet is full or away
+- [ ] Attack pet: summon, revive, protect, passive mode (calling it out and setting it on what the character hits work against a running server; revive, protect and passive mode are not built)
+- [ ] Pick pet: pick by the filter; character picks when the pet is full or away (fetching by the loot filter works against a running server; the character taking over when the pet is full or away is not built)
 - [ ] Summon rules by place (town only, training area only)
 
 ## Items
@@ -89,7 +91,7 @@ out: OpenSRO supports the bot directly.
 
 ## Party, guild, academy
 
-- [ ] Party: accept and invite by list or all; party type; leave rules; accept only at the training area
+- [ ] Party: accept and invite by list or all; party type; leave rules; accept only at the training area (accepting from nobody, a list or everybody, inviting a list, and the party type work against a running server; leave rules and accepting only at the training area are not built)
 - [ ] Party matching: form an entry, re-form on a timer, join by number, name or title
 - [ ] Paid party seats: time bought by exchange, kick on non-payment, blacklist
 - [ ] Union party lists
@@ -123,7 +125,7 @@ out: OpenSRO supports the bot directly.
 
 ## Map and statistics
 
-- [ ] World and cave map with the character, monsters, players, drops and the training area
+- [ ] World and cave map with the character, monsters, players, drops and the training area (the desktop app draws the character and the bodies in view as points, with click-to-walk, against a running server; there is no map picture, no cave map and no training area on it)
 - [ ] Set the training area, record a polygon, open storage or a teleporter from the map
 - [ ] Statistics: experience, skill points and gold per hour, kills, drops by item
 
@@ -138,7 +140,7 @@ out: OpenSRO supports the bot directly.
 - [ ] Alerts: unique in range, rare drop, attacked, died, private message, returning to town, transport died; sound, desktop toast, and the API's event stream
 - [ ] Conditions: if-then rules that run whether the bot is started or stopped
 - [ ] Key bindings: start, stop, trace, get position, call a plugin
-- [ ] Chat: every channel, private messages, notes, block list; chat commands from party members
+- [ ] Chat: every channel, private messages, notes, block list; chat commands from party members (saying and hearing every channel and private messages work against a running server, from the command line, the desktop app and plugins; notes, a block list and chat commands are not built)
 - [ ] Remote control and monitoring through the API
 
 ## Scripts
@@ -157,14 +159,14 @@ OPEN: whether oBot reads other bots' script files as they are.
 
 What a plugin must be able to do, as a floor:
 
-- [ ] Events: connected, disconnected, joined the game, teleported, a tick, unloading, chat, and the game events above
+- [ ] Events: connected, disconnected, joined the game, teleported, a tick, unloading, chat, and the game events above (chat and the game events reach plugins of both kinds against a running server, and a plugin compiled to WebAssembly is asked in every step; connecting, disconnecting and teleporting show in the status and are not events of their own)
 - [ ] Read: character, position, inventory and storages, skills and masteries, quests, party, guild, academy, pets, monsters, drops, NPCs and their goods, and the static item, monster and skill tables
 - [ ] Control: start and stop the bot, trace, trade and alchemy; profiles; the training area; movement and path generation; run a script
 - [ ] Register script commands, key bindings and settings pages
-- [ ] Chat on every channel; notifications and log lines
+- [ ] Chat on every channel; notifications and log lines (plugins say and hear every channel, and their log lines are printed by the program that runs the bot; notifications are not built)
 
 Beyond the floor, and the main thing the older plugin interfaces lack:
 
-- [ ] **Actions as calls, not packets:** select a target, cast a skill, use or move an item, talk to an NPC, buy, sell, teleport. A plugin never writes an opcode.
+- [ ] **Actions as calls, not packets:** select a target, cast a skill, use or move an item, talk to an NPC, buy, sell, teleport. A plugin never writes an opcode. (every action a plugin has is a call: walk, attack, cast or use a skill, use an item, pick up, buy, sell, repair, store, chat, the party's and the pets' orders, against a running server; selecting a target, moving an item and teleporting are not built)
 - [ ] Completion results for actions that take time
-- [ ] Other players visible to plugins, as the game shows them to the client
+- [ ] Other players visible to plugins, as the game shows them to the client (with the player's game files a plugin sees the players in view with their names, places and movement; their gear and guild are not read)

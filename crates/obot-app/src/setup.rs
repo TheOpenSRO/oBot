@@ -276,10 +276,28 @@ pub fn enter(
     let plugins = crate::plugins::load(profile, &setup.behaviours, &mut notes)?;
 
     let server = &profile.server;
+    // Before the login: a device file that cannot be read should not cost
+    // one.
+    let device = match &server.device {
+        Some(path) => Some(crate::device::load_or_create(path)?),
+        None => None,
+    };
     let mut session = Session::connect(server.addr.as_str(), timeout).map_err(|e| e.to_string())?;
+    match device {
+        Some(id) => {
+            notes.push(format!(
+                "the server is told this installation's device id (tag {})",
+                crate::device::tag(&id)
+            ));
+            session.set_device(id);
+        }
+        None => notes
+            .push("the server is told no device id: the profile names no server.device".to_owned()),
+    }
     session
         .login(&server.user, password)
         .map_err(|e| e.to_string())?;
+    notes.push(session.declared().words());
     let mut link = session
         .enter_world(&server.character)
         .map_err(|e| e.to_string())?;
