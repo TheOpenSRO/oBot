@@ -8,7 +8,7 @@ use obot_core::{
 };
 use obot_link_clientless::{ClientlessLink, Session};
 
-use crate::map::{MapFiles, Pathfinder};
+use crate::map::{Background, MapFiles, Pathfinder};
 use crate::profile::Profile;
 use crate::tables::Tables;
 
@@ -82,12 +82,25 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
             }
         }
         if let Some(area) = wanted.area {
-            let centre = Position {
-                x: area.x,
-                y: 0.0,
-                z: area.z,
+            hunt = match (area.z, area.y) {
+                (Some(z), _) => hunt.within(
+                    Position {
+                        x: area.x,
+                        y: 0.0,
+                        z,
+                    },
+                    area.radius,
+                ),
+                (None, Some(y)) => {
+                    notes.push(format!(
+                        "the hunting area is around X {}, Y {} as the game's minimap shows them, {} of its units across from its centre",
+                        area.x, y, area.radius
+                    ));
+                    hunt.within_game(area.x, y, area.radius)
+                }
+                // The profile's check refuses it.
+                (None, None) => hunt,
             };
-            hunt = hunt.within(centre, area.radius);
             if let Some(finder) = &finder {
                 hunt = hunt.finding(finder.clone());
                 notes.push(
@@ -298,7 +311,20 @@ pub fn prepare_with(profile: &Profile, files: GameFiles) -> Result<Prepared, Str
         map,
         mut notes,
     } = files;
-    let finder = map.map(|files| Finder::new(Pathfinder::new(files)));
+    // The search looks on a thread of its own: it reads the map's files,
+    // which takes up to seconds, and a step of the bot is not held up.
+    let finder = match map {
+        Some(files) => match Background::new(move || Pathfinder::new(files)) {
+            Ok(background) => Some(Finder::new(background)),
+            Err(why) => {
+                notes.push(format!(
+                    "no ways are found: no thread could be started to look for them ({why})"
+                ));
+                None
+            }
+        },
+        None => None,
+    };
     let setup = behaviours(profile, tables.as_ref(), finder);
     notes.extend(setup.notes);
     // Before the login: a plugin that cannot be loaded should not cost one.

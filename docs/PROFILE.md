@@ -143,7 +143,7 @@ answer it, and oBot says that too and plays.
 | `game.data` | Their `Data.pk2`, which holds the map. With it the character finds its ways: back to `hunt.area`, and to `town.npc`. Each walk of a found way is one OpenSRO's server lets through, by its own rule, around what stands on the map and over what is walked on. |
 | `game.map` | Their `Map.pk2`, for its list of the map's objects. Without it the list inside `Data.pk2` is used. Needs `game.data`. |
 | `hunt.monsters` | One monster's name, or `any`. A monster that strikes the character is fought first, whatever its name and wherever it stands, once the fight the character is in is over; the server tells of a monster's blows when its operator has them told (OpenSRO's `-monster-strike-push`). |
-| `hunt.area` | Fight only inside this circle, and walk back to its centre when it is empty. |
+| `hunt.area` | Fight only inside this circle, and walk back to its centre when it is empty. Either as the game's minimap shows it, `{ x = 6452.0, y = 786.0, radius = 50.0 }`: the centre's X and Y, and the radius in the same units, a tenth of the map's; it is placed in the zone the character is in, and nothing is inside it in a dungeon, where the minimap shows no X and Y. Or in the map's own units, `{ x = 200.0, z = 2700.0, radius = 500.0 }`, in the frame the server names, as `obot nav` takes them. |
 | `hunt.skills` | Skills to use on the monster, the preferred first, by their id in the game's skill table. `reuse_seconds` goes before the reuse time in the game files. |
 | `buffs.skills` | Skills whose buff is kept on the character. |
 | `loot.gold_only` | Pick up gold and leave every item. |

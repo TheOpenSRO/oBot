@@ -62,12 +62,45 @@ pub struct Waypoint {
     pub z: f32,
 }
 
+/// How long a behaviour stands while its way is looked for, before it
+/// walks straight until the way is found. oBot's own choice.
+pub(crate) const WAY_PATIENCE: Duration = Duration::from_secs(5);
+
+/// What a way-finder answers.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Found {
+    /// The points to walk to, in order; the last is the place asked for.
+    Way(Vec<Waypoint>),
+    /// No way is known.
+    NoWay,
+    /// Still looking: the same question, asked again later, is answered
+    /// once the way is known.
+    Looking,
+}
+
+impl Found {
+    /// The way, when one was found.
+    pub fn into_way(self) -> Option<Vec<Waypoint>> {
+        match self {
+            Found::Way(points) => Some(points),
+            Found::NoWay | Found::Looking => None,
+        }
+    }
+}
+
+impl From<Option<Vec<Waypoint>>> for Found {
+    fn from(way: Option<Vec<Waypoint>>) -> Self {
+        way.map_or(Found::NoWay, Found::Way)
+    }
+}
+
 /// Something that finds ways over the game's map.
 pub trait WayFinder {
-    /// The points to walk to, in order, from `from` to `to`, in the zone
-    /// whose frame the game tells as `frame`; the last point is `to`.
-    /// `None` when no way is known.
-    fn way(&mut self, frame: &str, from: Position, to: Waypoint) -> Option<Vec<Waypoint>>;
+    /// The way from `from` to `to`, in the zone whose frame the game tells
+    /// as `frame`. A finder that looks in the background answers
+    /// [`Found::Looking`] until it knows; the question is the frame and
+    /// `to`, asked again from about the same place.
+    fn way(&mut self, frame: &str, from: Position, to: Waypoint) -> Found;
 }
 
 /// A way-finder that several behaviours use.
@@ -81,7 +114,7 @@ impl Finder {
     }
 
     /// Asks for a way. See [`WayFinder::way`].
-    pub fn way(&self, frame: &str, from: Position, to: Waypoint) -> Option<Vec<Waypoint>> {
+    pub fn way(&self, frame: &str, from: Position, to: Waypoint) -> Found {
         self.0.borrow_mut().way(frame, from, to)
     }
 }
@@ -183,6 +216,20 @@ impl Trip {
     }
 }
 
+/// What a trip is planned after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum After {
+    Placed,
+    Stuck,
+}
+
+/// What planning a trip came to.
+enum Next {
+    Trip(Trip),
+    Looking,
+    Nothing,
+}
+
 #[derive(Debug)]
 enum Plan {
     Given(Vec<Waypoint>),
@@ -203,6 +250,8 @@ pub struct Route {
     walked: u32,
     given_up: u32,
     not_found: u32,
+    /// The finder is looking for the way, and what it was asked after.
+    looking: Option<After>,
 }
 
 impl Route {
@@ -215,6 +264,7 @@ impl Route {
             walked: 0,
             given_up: 0,
             not_found: 0,
+            looking: None,
         }
     }
 
@@ -251,7 +301,7 @@ impl Route {
 
     /// The trip from where the character stands, when there is one to
     /// make.
-    fn plan_trip(&mut self, world: &World, me: Position) -> Option<Trip> {
+    fn plan_trip(&mut self, world: &World, me: Position) -> Next {
         match &self.plan {
             Plan::Given(points) => {
                 // Join at the nearest point, the later one when two are as
@@ -266,17 +316,37 @@ impl Route {
                     });
                 nearest
                     .filter(|(_, distance)| *distance <= JOIN_WITHIN)
-                    .map(|(i, _)| Trip::new(points.clone(), i, REACHED, STUCK_AFTER))
+                    .map_or(Next::Nothing, |(i, _)| {
+                        Next::Trip(Trip::new(points.clone(), i, REACHED, STUCK_AFTER))
+                    })
             }
             Plan::Found { to, finder } => {
                 if flat_distance(me, *to) <= THERE {
-                    return None;
+                    return Next::Nothing;
                 }
-                let way = finder.way(world.frame(), me, *to);
-                if way.is_none() {
-                    self.not_found += 1;
+                match finder.way(world.frame(), me, *to) {
+                    Found::Way(points) => Next::Trip(Trip::found(points)),
+                    Found::NoWay => {
+                        self.not_found += 1;
+                        Next::Nothing
+                    }
+                    Found::Looking => Next::Looking,
                 }
-                way.map(Trip::found)
+            }
+        }
+    }
+
+    /// Plans the trip from where the character stands, after `after`.
+    fn plan(&mut self, world: &World, me: Position, after: After) {
+        self.looking = None;
+        self.trip = None;
+        match self.plan_trip(world, me) {
+            Next::Trip(trip) => self.trip = Some(trip),
+            Next::Looking => self.looking = Some(after),
+            Next::Nothing => {
+                if after == After::Stuck {
+                    self.given_up += 1;
+                }
             }
         }
     }
@@ -299,23 +369,27 @@ impl Behaviour for Route {
         if matches!(event, GameEvent::EnteredWorld { .. }) {
             self.placed = true;
             self.trip = None;
+            self.looking = None;
         }
     }
 
     fn holds_lane(&self) -> bool {
-        self.trip.is_some()
+        self.trip.is_some() || self.looking.is_some()
     }
 
     fn decide(&mut self, world: &World, now: Duration) -> Option<Action> {
         let me = world.position()?;
         if world.health().is_some_and(|h| h.current == 0) {
             self.trip = None;
+            self.looking = None;
             return None;
         }
         if self.placed {
             self.placed = false;
             self.more = 0;
-            self.trip = self.plan_trip(world, me);
+            self.plan(world, me, After::Placed);
+        } else if let Some(after) = self.looking {
+            self.plan(world, me, after);
         }
         loop {
             match self.trip.as_mut()?.step(world, me, now) {
@@ -331,9 +405,8 @@ impl Behaviour for Route {
                     self.trip = None;
                     if again {
                         self.more += 1;
-                        self.trip = self.plan_trip(world, me);
-                    }
-                    if self.trip.is_none() {
+                        self.plan(world, me, After::Stuck);
+                    } else {
                         self.given_up += 1;
                     }
                 }
@@ -392,12 +465,12 @@ mod tests {
     }
 
     impl WayFinder for Told {
-        fn way(&mut self, frame: &str, from: Position, to: Waypoint) -> Option<Vec<Waypoint>> {
+        fn way(&mut self, frame: &str, from: Position, to: Waypoint) -> Found {
             self.asked.borrow_mut().push((frame.to_owned(), from, to));
             if self.ways.is_empty() {
-                None
+                Found::NoWay
             } else {
-                self.ways.remove(0)
+                self.ways.remove(0).into()
             }
         }
     }
@@ -543,6 +616,39 @@ mod tests {
         assert_eq!(asked.borrow().len(), 3);
         assert_eq!((route.given_up(), route.not_found()), (1, 1));
         assert!(!route.holds_lane());
+    }
+
+    /// A finder that is still looking the first times it is asked.
+    struct Slow(u32, Vec<Waypoint>);
+
+    impl WayFinder for Slow {
+        fn way(&mut self, _frame: &str, _from: Position, _to: Waypoint) -> Found {
+            if self.0 > 0 {
+                self.0 -= 1;
+                Found::Looking
+            } else {
+                Found::Way(self.1.clone())
+            }
+        }
+    }
+
+    #[test]
+    fn waits_for_a_finder_that_is_still_looking() {
+        let mut world = World::new();
+        let way = vec![
+            Waypoint { x: 50.0, z: 0.0 },
+            Waypoint { x: 100.0, z: 100.0 },
+        ];
+        let to = Waypoint { x: 100.0, z: 100.0 };
+        let mut route = Route::to(to, Finder::new(Slow(2, way)));
+        tell(&mut world, &mut route, entered(0.0, 0.0));
+        // Nothing is walked, and nothing below walks, while it looks.
+        assert_eq!(route.decide(&world, secs(0.0)), None);
+        assert!(route.holds_lane());
+        assert_eq!(route.decide(&world, secs(0.1)), None);
+        assert_eq!(route.decide(&world, secs(0.2)), walk_to(50.0, 0.0));
+        assert!(route.walking());
+        assert_eq!((route.not_found(), route.given_up()), (0, 0));
     }
 
     #[test]

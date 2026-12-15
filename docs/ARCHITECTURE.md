@@ -197,7 +197,12 @@ BUILT, in `obot-nav`, which does no I/O:
 
 The engine has no map. It is handed a `WayFinder`, as it is handed a link;
 `obot-app` makes one over the player's files. The hunt uses it to come
-home and the town run to reach its NPC.
+home and the town run to reach its NPC. `obot-app`'s finder looks on a
+thread of its own: a search reads the map's files the first time it
+crosses a region, which takes up to seconds, and a step of the bot (in the
+game, a frame) is not held up for it. Asked, it answers that it is looking;
+the behaviour stands, asks again at its next decision, and after five
+seconds walks straight until the way comes.
 
 DECIDED, not built: routes between towns and through teleports, a graph on
 top; dungeons, which the server does not walk either.

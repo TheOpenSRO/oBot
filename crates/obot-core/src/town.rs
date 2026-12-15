@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use crate::behaviour::{Behaviour, Lane};
 use crate::link::{Action, GameEvent};
-use crate::route::{Finder, Leg, Trip, Waypoint};
+use crate::route::{Finder, Found, Leg, Trip, Waypoint, WAY_PATIENCE};
 use crate::world::{EntityKind, Position, World};
 
 /// How long the walk to an NPC in view may take before the character
@@ -121,6 +121,8 @@ pub struct Town {
     /// for in this visit.
     trip: Option<Trip>,
     way_asked: bool,
+    /// Since when the way to the NPC is being looked for.
+    looking: Option<Duration>,
     /// No visit starts before this.
     rest_until: Option<Duration>,
     visits: u32,
@@ -163,6 +165,7 @@ impl Town {
             finder: None,
             trip: None,
             way_asked: false,
+            looking: None,
             rest_until: None,
             visits: 0,
             just_visited: false,
@@ -247,6 +250,7 @@ impl Town {
         self.walked_at = None;
         self.trip = None;
         self.way_asked = false;
+        self.looking = None;
     }
 
     fn rest(&mut self, how_long: Duration, now: Duration) {
@@ -350,12 +354,25 @@ impl Town {
             return None;
         }
         if let (Some(finder), false) = (&self.finder, self.way_asked) {
-            self.way_asked = true;
             let to = Waypoint {
                 x: npc.position.x,
                 z: npc.position.z,
             };
-            self.trip = finder.way(world.frame(), me, to).map(Trip::found);
+            match finder.way(world.frame(), me, to) {
+                Found::Looking => {
+                    // It stands while the way is looked for, a while;
+                    // then it walks straight until the way is found.
+                    let since = *self.looking.get_or_insert(now);
+                    if now.saturating_sub(since) < WAY_PATIENCE {
+                        return None;
+                    }
+                }
+                found => {
+                    self.way_asked = true;
+                    self.looking = None;
+                    self.trip = found.into_way().map(Trip::found);
+                }
+            }
         }
         if let Some(trip) = &mut self.trip {
             match trip.step(world, me, now) {
@@ -827,9 +844,57 @@ mod tests {
     struct OneWay(Option<Vec<Waypoint>>);
 
     impl crate::route::WayFinder for OneWay {
-        fn way(&mut self, _frame: &str, _from: Position, _to: Waypoint) -> Option<Vec<Waypoint>> {
-            self.0.take()
+        fn way(&mut self, _frame: &str, _from: Position, _to: Waypoint) -> Found {
+            self.0.take().into()
         }
+    }
+
+    /// A finder still looking the first time it is asked.
+    struct LookingOnce(bool, Vec<Waypoint>);
+
+    impl crate::route::WayFinder for LookingOnce {
+        fn way(&mut self, _frame: &str, _from: Position, _to: Waypoint) -> Found {
+            if std::mem::take(&mut self.0) {
+                Found::Looking
+            } else {
+                Found::Way(self.1.clone())
+            }
+        }
+    }
+
+    #[test]
+    fn stands_while_its_way_to_the_npc_is_looked_for() {
+        let (mut world, town) = start(&[(0, POTION, 0), (1, SCROLL, 1)]);
+        let way = vec![Waypoint { x: 40.0, z: 40.0 }, Waypoint { x: 80.0, z: 0.0 }];
+        let finder = Finder::new(LookingOnce(true, way));
+        let mut town = town.at_npc("Smith").finding(finder);
+        town.decide(&world, secs(0.0));
+        tell(&mut world, &mut town, GameEvent::ItemUsed { slot: Some(1) });
+        tell(&mut world, &mut town, entered(0.0, 0.0));
+        assert_eq!(town.decide(&world, secs(30.0)), None);
+        let npc = EntityId::object(77);
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::EntityAppeared {
+                id: npc,
+                kind: EntityKind::Npc,
+                position: at(80.0, 0.0),
+            },
+        );
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::EntityNamed {
+                id: npc,
+                name: "Smith".to_owned(),
+            },
+        );
+        assert_eq!(town.decide(&world, secs(31.0)), None);
+        assert_eq!(
+            town.decide(&world, secs(31.1)),
+            Some(Action::MoveTo(at(40.0, 40.0)))
+        );
     }
 
     #[test]

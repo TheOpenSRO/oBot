@@ -29,6 +29,7 @@ pub mod link;
 pub mod loot;
 pub mod party;
 pub mod pets;
+pub mod place;
 pub mod protect;
 pub mod revive;
 pub mod route;
@@ -48,7 +49,7 @@ pub use party::{Accept, PartyKeeper};
 pub use pets::Pets;
 pub use protect::Protect;
 pub use revive::Revive;
-pub use route::{Finder, Route, WayFinder, Waypoint};
+pub use route::{Finder, Found, Route, WayFinder, Waypoint};
 pub use town::{Stock, Town};
 pub use world::Buff;
 pub use world::{

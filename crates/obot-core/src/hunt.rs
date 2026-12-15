@@ -44,7 +44,8 @@ use std::time::Duration;
 
 use crate::behaviour::{Behaviour, Lane};
 use crate::link::{Action, GameEvent};
-use crate::route::{Finder, Leg, Trip, Waypoint};
+use crate::place;
+use crate::route::{Finder, Found, Leg, Trip, Waypoint, WAY_PATIENCE};
 use crate::world::{Entity, EntityId, EntityKind, Position, World};
 use std::collections::BTreeMap;
 
@@ -162,6 +163,11 @@ pub struct Hunt {
     /// The found way back being walked, and when one was last looked for.
     home_trip: Option<Trip>,
     home_way_at: Option<Duration>,
+    /// Since when the way back is being looked for.
+    home_looking: Option<Duration>,
+    /// The area as the game's minimap shows it, its centre's X and Y and
+    /// its radius, placed in the character's frame at each decision.
+    game_area: Option<(f32, f32, f32)>,
 }
 
 impl Hunt {
@@ -209,6 +215,16 @@ impl Hunt {
         self
     }
 
+    /// Hunts only inside a circle given as the game's minimap shows it:
+    /// its centre's X and Y, and its radius, in the minimap's units (see
+    /// [`crate::place`]). It is placed in the frame the character is in.
+    /// Where the minimap has no such coordinates, as in a dungeon, no
+    /// monster is inside it and there is no walk back to it.
+    pub fn within_game(mut self, x: f32, y: f32, radius: f32) -> Self {
+        self.game_area = Some((x, y, radius));
+        self
+    }
+
     /// Walks back to the area by the ways this finder finds, and straight
     /// only when it finds none.
     pub fn finding(mut self, finder: Finder) -> Self {
@@ -228,13 +244,26 @@ impl Hunt {
             let due = self
                 .home_way_at
                 .is_none_or(|at| now.saturating_sub(at) >= HOME_WAY_RETRY);
-            if self.home_trip.is_none() && due {
-                self.home_way_at = Some(now);
+            if self.home_trip.is_none() && (due || self.home_looking.is_some()) {
                 let to = Waypoint {
                     x: centre.x,
                     z: centre.z,
                 };
-                self.home_trip = finder.way(world.frame(), me, to).map(Trip::found);
+                match finder.way(world.frame(), me, to) {
+                    Found::Looking => {
+                        // It stands while the way is looked for, a while;
+                        // then it walks straight until the way is found.
+                        let since = *self.home_looking.get_or_insert(now);
+                        if now.saturating_sub(since) < WAY_PATIENCE {
+                            return None;
+                        }
+                    }
+                    found => {
+                        self.home_looking = None;
+                        self.home_way_at = Some(now);
+                        self.home_trip = found.into_way().map(Trip::found);
+                    }
+                }
             }
             if let Some(trip) = &mut self.home_trip {
                 match trip.step(world, me, now) {
@@ -295,6 +324,7 @@ impl Hunt {
     fn wanted(&self, entity: &Entity) -> bool {
         entity.kind == EntityKind::Monster
             && entity.alive
+            && (self.game_area.is_none() || self.area.is_some())
             && self
                 .area
                 .is_none_or(|(centre, radius)| flat_distance(centre, entity.position) <= radius)
@@ -406,6 +436,7 @@ impl Behaviour for Hunt {
                 // where the character no longer is.
                 self.home_trip = None;
                 self.home_way_at = None;
+                self.home_looking = None;
                 self.home_asked_at = None;
             }
             GameEvent::LeftWorld | GameEvent::Disconnected => {
@@ -418,6 +449,10 @@ impl Behaviour for Hunt {
     }
 
     fn decide(&mut self, world: &World, now: Duration) -> Option<Action> {
+        if let Some((x, y, radius)) = self.game_area {
+            self.area = place::from_game(world.frame(), x, y)
+                .map(|(x, z)| (Position { x, y: 0.0, z }, radius * place::GAME_UNIT));
+        }
         if std::mem::take(&mut self.arrived) {
             self.guard_until = Some(now + ARRIVAL_GUARD);
         }
@@ -451,6 +486,7 @@ impl Behaviour for Hunt {
                 self.home_asked_at = None;
                 self.home_trip = None;
                 self.home_way_at = None;
+                self.home_looking = None;
             }
         }
         if self.target.is_none() {
@@ -462,6 +498,7 @@ impl Behaviour for Hunt {
                     // it is found again.
                     self.home_trip = None;
                     self.home_way_at = None;
+                    self.home_looking = None;
                 }
                 None => return self.go_home(world, me, now),
             }
@@ -809,6 +846,71 @@ mod tests {
     }
 
     #[test]
+    fn keeps_to_an_area_given_as_the_minimap_shows_it() {
+        let mut world = World::new();
+        world.apply(&GameEvent::Connected);
+        world.apply(&GameEvent::EnteredWorld {
+            zone: "field".to_owned(),
+            frame: "97/168".to_owned(),
+            position: at(0.0, -1200.0),
+        });
+        // X 6432, Y 1184 is (0, -1280) in this frame, and a radius of 5 is
+        // 50 of the map's units.
+        let outside = monster(&mut world, 1, "Wolf", 0.0, -1210.0);
+        let inside = monster(&mut world, 2, "Wolf", 0.0, -1300.0);
+        let mut hunt = Hunt::any().within_game(6432.0, 1184.0, 5.0);
+        assert!(matches!(
+            hunt.decide(&world, secs(0.0)),
+            Some(Action::MoveTo(to)) if to.z == -1300.0
+        ));
+        assert_eq!(hunt.target(), Some(inside));
+        // In a zone without such coordinates nothing is inside the area,
+        // and there is no walk back to it.
+        let mut dungeon = world_at(0.0, 0.0);
+        monster(&mut dungeon, 3, "Wolf", 5.0, 0.0);
+        let mut hunt = Hunt::any().within_game(6432.0, 1184.0, 5.0);
+        assert_eq!(hunt.decide(&dungeon, secs(0.0)), None);
+        assert_eq!(hunt.target(), None);
+        let _ = outside;
+    }
+
+    /// A finder still looking the first times it is asked.
+    struct Slow(u32, Vec<Waypoint>);
+
+    impl crate::route::WayFinder for Slow {
+        fn way(&mut self, _frame: &str, _from: Position, _to: Waypoint) -> Found {
+            if self.0 > 0 {
+                self.0 -= 1;
+                Found::Looking
+            } else {
+                Found::Way(self.1.clone())
+            }
+        }
+    }
+
+    #[test]
+    fn stands_while_its_way_home_is_looked_for() {
+        let centre = at(0.0, 0.0);
+        let way = vec![Waypoint { x: 300.0, z: 80.0 }, Waypoint { x: 0.0, z: 0.0 }];
+        let walk = |x: f32, z: f32| Some(Action::MoveTo(Position { x, y: 7.0, z }));
+        // Found after two asks: the way's first point.
+        let world = world_at(400.0, 0.0);
+        let mut hunt = Hunt::any()
+            .within(centre, 50.0)
+            .finding(Finder::new(Slow(2, way.clone())));
+        assert_eq!(hunt.decide(&world, secs(0.0)), None);
+        assert_eq!(hunt.decide(&world, secs(0.1)), None);
+        assert_eq!(hunt.decide(&world, secs(0.2)), walk(300.0, 80.0));
+        // Never found: straight home once it has waited long enough.
+        let mut hunt = Hunt::any()
+            .within(centre, 50.0)
+            .finding(Finder::new(Slow(u32::MAX, way)));
+        assert_eq!(hunt.decide(&world, secs(0.0)), None);
+        assert_eq!(hunt.decide(&world, secs(4.9)), None);
+        assert_eq!(hunt.decide(&world, secs(5.0)), walk(0.0, 0.0));
+    }
+
+    #[test]
     fn a_skill_it_cannot_pay_for_is_left_alone() {
         let mut world = world_at(0.0, 0.0);
         let wolf = monster(&mut world, 1, "Wolf", 3.0, 0.0);
@@ -1078,9 +1180,9 @@ mod tests {
     struct SameWay(Vec<Waypoint>, std::rc::Rc<std::cell::Cell<u32>>);
 
     impl crate::route::WayFinder for SameWay {
-        fn way(&mut self, _frame: &str, _from: Position, _to: Waypoint) -> Option<Vec<Waypoint>> {
+        fn way(&mut self, _frame: &str, _from: Position, _to: Waypoint) -> Found {
             self.1.set(self.1.get() + 1);
-            Some(self.0.clone())
+            Found::Way(self.0.clone())
         }
     }
 

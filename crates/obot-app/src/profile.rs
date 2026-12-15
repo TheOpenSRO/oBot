@@ -177,14 +177,21 @@ pub struct HuntProfile {
     pub skills: Vec<SkillUse>,
 }
 
-/// An area on the ground.
+/// An area on the ground: a circle, given either in the map's own units
+/// (`x` and `z`, in the frame the server names) or as the game's minimap
+/// shows it (`x` and `y`, the radius in the minimap's units, a tenth of the
+/// map's).
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Area {
-    /// The centre's x.
+    /// The centre's x: the map's, or with `y` the minimap's X.
     pub x: f32,
-    /// The centre's z.
-    pub z: f32,
+    /// The centre's z, in the map's own units.
+    #[serde(default)]
+    pub z: Option<f32>,
+    /// The centre's Y as the game's minimap shows it.
+    #[serde(default)]
+    pub y: Option<f32>,
     /// The radius.
     pub radius: f32,
 }
@@ -441,7 +448,14 @@ impl Profile {
         if let Some(hunt) = &self.hunt {
             named("hunt.monsters", &hunt.monsters)?;
             if let Some(area) = hunt.area {
-                let whole = area.x.is_finite() && area.z.is_finite() && area.radius.is_finite();
+                let Some(second) = (match (area.z, area.y) {
+                    (Some(z), None) => Some(z),
+                    (None, Some(y)) => Some(y),
+                    _ => None,
+                }) else {
+                    return Err("the profile: hunt.area takes z, for the map's own coordinates, or y, for the game's as its minimap shows them: one of the two".to_owned());
+                };
+                let whole = area.x.is_finite() && second.is_finite() && area.radius.is_finite();
                 if !whole || area.radius <= 0.0 {
                     return Err("the profile: hunt.area needs a radius above 0".to_owned());
                 }
@@ -649,7 +663,8 @@ mod tests {
             hunt.area,
             Some(Area {
                 x: -200.0,
-                z: -880.0,
+                z: Some(-880.0),
+                y: None,
                 radius: 250.0
             })
         );
@@ -746,7 +761,24 @@ mod tests {
             })
         );
         let base = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n";
+        // An area as the minimap shows it.
+        let game = Profile::parse(&format!(
+            "{base}[hunt]\narea = {{ x = 6452.0, y = 786.0, radius = 50.0 }}\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            game.hunt.unwrap().area,
+            Some(Area {
+                x: 6452.0,
+                z: None,
+                y: Some(786.0),
+                radius: 50.0
+            })
+        );
         for more in [
+            // Both kinds of coordinates, or neither.
+            "[hunt]\narea = { x = 1.0, y = 2.0, z = 3.0, radius = 4.0 }\n",
+            "[hunt]\narea = { x = 1.0, radius = 4.0 }\n",
             // Without the game files.
             "[town]\n",
             "[game]\nmedia = \"m.pk2\"\n[town]\nstock = [{ item = 4, at_least = 5, up_to = 4 }]\n",

@@ -6,9 +6,10 @@
 [hunt]
 # One monster's name, or "any".
 monsters = "any"
-# Fight only inside this circle (the map's x and z), and walk back to its
-# centre when it is empty.
-#area = { x = 0.0, z = 0.0, radius = 250.0 }
+# Fight only inside this circle, and walk back to its centre when it is
+# empty: its centre's X and Y as the minimap shows them, and its radius in
+# the same units.
+#area = { x = 6400.0, y = 1000.0, radius = 30.0 }
 # Skills to use on the monster, the preferred first, by their id in the
 # game's skill table. Without any, the plain attack.
 #skills = [{ id = 3 }, { id = 41, reuse_seconds = 4.0 }]

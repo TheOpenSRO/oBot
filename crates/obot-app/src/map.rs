@@ -7,7 +7,10 @@
 //! object kinds is `object.ifo` in `Map.pk2`, or `navmesh\object.ifo` in
 //! `Data.pk2` without it; the objects' own files are in `Data.pk2`.
 
-use obot_core::{Position, WayFinder, Waypoint};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::thread::{self, JoinHandle};
+
+use obot_core::{Found, Position, WayFinder, Waypoint};
 use obot_data::GameFiles;
 use obot_nav::{find_path, mesh_path, walk, Cache, Frame, ObjectIndex, Source};
 pub use obot_nav::{NoPath, WalkEnd};
@@ -120,10 +123,240 @@ impl Pathfinder {
 }
 
 impl WayFinder for Pathfinder {
-    fn way(&mut self, frame: &str, from: Position, to: Waypoint) -> Option<Vec<Waypoint>> {
-        let way = self
-            .find(frame, (from.x, from.z), Some(from.y), (to.x, to.z))
-            .ok()?;
-        Some(way.into_iter().map(|(x, z)| Waypoint { x, z }).collect())
+    fn way(&mut self, frame: &str, from: Position, to: Waypoint) -> Found {
+        match self.find(frame, (from.x, from.z), Some(from.y), (to.x, to.z)) {
+            Ok(way) => Found::Way(way.into_iter().map(|(x, z)| Waypoint { x, z }).collect()),
+            Err(_) => Found::NoWay,
+        }
+    }
+}
+
+/// How far from where a way was asked from the character may stand when
+/// the answer is taken, in the map's units; farther, it is looked for
+/// again from there. oBot's own choice.
+pub const STALE: f32 = 30.0;
+
+/// One question to a way-finder: the frame and the place.
+#[derive(Debug, Clone, PartialEq)]
+struct Question {
+    frame: String,
+    to: Waypoint,
+}
+
+struct Ask {
+    question: Question,
+    from: Position,
+}
+
+struct Answer {
+    question: Question,
+    from: Position,
+    way: Option<Vec<Waypoint>>,
+}
+
+/// A way-finder that looks on a thread of its own.
+///
+/// A search reads the map's regions and objects from the archive the first
+/// time it crosses them, which takes up to seconds; on the caller's thread
+/// it would hold the caller up, and the built-in bot's caller is a frame of
+/// the game. Here the first ask of a way starts the search and is answered
+/// [`Found::Looking`], and the same question asked again is answered with
+/// the way once it is found, once. The finder is made on the thread and
+/// stays there, with what it has read. Dropped, it waits for the search
+/// under way to end.
+pub struct Background {
+    asks: Option<Sender<Ask>>,
+    answers: Receiver<Answer>,
+    thread: Option<JoinHandle<()>>,
+    looking: Vec<Question>,
+    answered: Vec<Answer>,
+}
+
+impl Background {
+    /// Starts the thread and makes the finder on it with `make`.
+    pub fn new<W, F>(make: F) -> std::io::Result<Self>
+    where
+        W: WayFinder,
+        F: FnOnce() -> W + Send + 'static,
+    {
+        let (asks, asked) = mpsc::channel::<Ask>();
+        let (answer, answers) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("obot-ways".to_owned())
+            .spawn(move || {
+                let mut finder = make();
+                for ask in asked {
+                    let way = finder
+                        .way(&ask.question.frame, ask.from, ask.question.to)
+                        .into_way();
+                    let told = answer.send(Answer {
+                        question: ask.question,
+                        from: ask.from,
+                        way,
+                    });
+                    if told.is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Background {
+            asks: Some(asks),
+            answers,
+            thread: Some(thread),
+            looking: Vec::new(),
+            answered: Vec::new(),
+        })
+    }
+}
+
+impl WayFinder for Background {
+    fn way(&mut self, frame: &str, from: Position, to: Waypoint) -> Found {
+        loop {
+            match self.answers.try_recv() {
+                Ok(answer) => {
+                    self.looking.retain(|q| *q != answer.question);
+                    self.answered.retain(|a| a.question != answer.question);
+                    self.answered.push(answer);
+                }
+                Err(TryRecvError::Empty) => break,
+                // The thread is gone: nothing more will be found.
+                Err(TryRecvError::Disconnected) => {
+                    self.looking.clear();
+                    self.asks = None;
+                    break;
+                }
+            }
+        }
+        let question = Question {
+            frame: frame.to_owned(),
+            to,
+        };
+        if let Some(i) = self.answered.iter().position(|a| a.question == question) {
+            let answer = self.answered.swap_remove(i);
+            let moved =
+                ((answer.from.x - from.x).powi(2) + (answer.from.z - from.z).powi(2)).sqrt();
+            if moved <= STALE {
+                return answer.way.into();
+            }
+        }
+        if self.looking.contains(&question) {
+            return Found::Looking;
+        }
+        let asked = self.asks.as_ref().is_some_and(|asks| {
+            asks.send(Ask {
+                question: question.clone(),
+                from,
+            })
+            .is_ok()
+        });
+        if !asked {
+            return Found::NoWay;
+        }
+        self.looking.push(question);
+        Found::Looking
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        // Without a sender the thread's loop ends, after the search under
+        // way.
+        self.asks = None;
+        if let Some(thread) = self.thread.take() {
+            // A thread that panicked has nothing left to end.
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn here(x: f32, z: f32) -> Position {
+        Position { x, y: 0.0, z }
+    }
+
+    /// Looks only when let through; finds a way from where it was asked
+    /// to the place, or none to a place with a negative x.
+    struct Gated(Receiver<()>);
+
+    impl WayFinder for Gated {
+        fn way(&mut self, _frame: &str, from: Position, to: Waypoint) -> Found {
+            if self.0.recv().is_err() || to.x < 0.0 {
+                return Found::NoWay;
+            }
+            Found::Way(vec![
+                Waypoint {
+                    x: from.x,
+                    z: from.z,
+                },
+                to,
+            ])
+        }
+    }
+
+    /// Asks until the answer is not "looking", for at most 5 seconds.
+    fn answer(finder: &mut Background, from: Position, to: Waypoint) -> Found {
+        for _ in 0..500 {
+            match finder.way("1/2", from, to) {
+                Found::Looking => thread::sleep(Duration::from_millis(10)),
+                found => return found,
+            }
+        }
+        Found::Looking
+    }
+
+    #[test]
+    fn looks_on_a_thread_of_its_own() {
+        let (go, gate) = mpsc::channel();
+        let mut finder = Background::new(move || Gated(gate)).unwrap();
+        let to = Waypoint { x: 10.0, z: 0.0 };
+        let start = Waypoint { x: 0.0, z: 0.0 };
+        assert_eq!(finder.way("1/2", here(0.0, 0.0), to), Found::Looking);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(finder.way("1/2", here(0.0, 0.0), to), Found::Looking);
+        go.send(()).unwrap();
+        assert_eq!(
+            answer(&mut finder, here(0.0, 0.0), to),
+            Found::Way(vec![start, to])
+        );
+        // An answer is taken once: asked again, it is looked for again.
+        // The character went far meanwhile: that answer is dropped and the
+        // way looked for from where it stands. (A third pass covers an
+        // answer that came only after the far ask.)
+        assert_eq!(finder.way("1/2", here(0.0, 0.0), to), Found::Looking);
+        for _ in 0..3 {
+            go.send(()).unwrap();
+        }
+        thread::sleep(Duration::from_millis(100));
+        let far = here(100.0, 0.0);
+        assert_eq!(
+            answer(&mut finder, far, to),
+            Found::Way(vec![Waypoint { x: 100.0, z: 0.0 }, to])
+        );
+        // No way is told as none.
+        let nowhere = Waypoint { x: -5.0, z: 0.0 };
+        go.send(()).unwrap();
+        assert_eq!(answer(&mut finder, far, nowhere), Found::NoWay);
+    }
+
+    /// Breaks on its first search.
+    struct Broken;
+
+    impl WayFinder for Broken {
+        fn way(&mut self, _frame: &str, _from: Position, _to: Waypoint) -> Found {
+            panic!("broken on purpose");
+        }
+    }
+
+    #[test]
+    fn a_finder_that_broke_finds_nothing() {
+        let mut finder = Background::new(|| Broken).unwrap();
+        let to = Waypoint { x: 10.0, z: 0.0 };
+        assert_eq!(finder.way("1/2", here(0.0, 0.0), to), Found::Looking);
+        assert_eq!(answer(&mut finder, here(0.0, 0.0), to), Found::NoWay);
+        assert_eq!(finder.way("1/2", here(0.0, 0.0), to), Found::NoWay);
     }
 }
