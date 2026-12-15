@@ -43,6 +43,8 @@ struct Slot {
     news: Option<News>,
     /// When a cast was noticed to have taken effect, until its buff shows.
     used_at: Option<Duration>,
+    /// The mana a cast costs, when the caller knows it.
+    mana: Option<u32>,
 }
 
 /// The buff-keeping behaviour. See the module text.
@@ -65,7 +67,17 @@ impl Buffs {
             set_aside: false,
             news: None,
             used_at: None,
+            mana: None,
         });
+        self
+    }
+
+    /// Tells the mana a cast of an added skill costs: the skill is then
+    /// left alone while the character has less.
+    pub fn skill_mana(mut self, id: i64, mana: u32) -> Self {
+        for slot in self.skills.iter_mut().filter(|s| s.id == id) {
+            slot.mana = Some(mana);
+        }
         self
     }
 }
@@ -131,6 +143,8 @@ impl Behaviour for Buffs {
                 && now >= s.ready_at
                 && world.knows_skill(s.id)
                 && !world.has_buff(s.id)
+                && s.mana
+                    .is_none_or(|cost| world.mana().is_none_or(|m| m.current >= cost))
         })?;
         slot.ready_at = now + RETRY;
         Some(Action::CastSkill { skill: slot.id })
@@ -223,6 +237,17 @@ mod tests {
         assert_eq!(buffs.decide(&world, secs(2.9)), None);
         assert_eq!(buffs.decide(&world, secs(3.2)), None);
         assert_eq!(buffs.decide(&world, secs(60.0)), None);
+    }
+
+    #[test]
+    fn a_cast_it_cannot_pay_for_waits_for_the_mana() {
+        let mut world = world(&[7]);
+        let mana = |current| GameEvent::Mana(Gauge { current, max: 100 });
+        let mut buffs = Buffs::new().with_skill(7).skill_mana(7, 40);
+        world.apply(&mana(10));
+        assert_eq!(buffs.decide(&world, secs(0.0)), None);
+        world.apply(&mana(40));
+        assert_eq!(buffs.decide(&world, secs(0.1)), cast(7));
     }
 
     #[test]

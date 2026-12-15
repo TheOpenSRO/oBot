@@ -39,12 +39,29 @@ pub struct Loot {
     asked_at: Option<Duration>,
     /// Items not to try again: refused for good, or given up on.
     left: BTreeSet<EntityId>,
+    /// Take gold and nothing else.
+    gold_only: bool,
+    /// The ids, in the game's item table, of items to leave lying.
+    skip: BTreeSet<i64>,
 }
 
 impl Loot {
     /// Picks up everything the character may pick, nearest first.
     pub fn new() -> Self {
         Loot::default()
+    }
+
+    /// Takes gold and leaves every item.
+    pub fn gold_only(mut self) -> Self {
+        self.gold_only = true;
+        self
+    }
+
+    /// Leaves the items of these ids, in the game's item table, lying.
+    /// Gold is always taken.
+    pub fn skipping(mut self, ids: impl IntoIterator<Item = i64>) -> Self {
+        self.skip.extend(ids);
+        self
     }
 
     /// The item being gone for now.
@@ -70,9 +87,13 @@ impl Loot {
     fn wanted(&self, entity: &Entity, me: Option<EntityId>) -> bool {
         entity.kind == EntityKind::GroundItem
             && !self.left.contains(&entity.id)
-            && entity.item.is_some_and(|item| match item.owner {
-                None => true,
-                Some(owner) => me.is_some_and(|me| me.raw == owner),
+            && entity.item.is_some_and(|item| {
+                let mine = match item.owner {
+                    None => true,
+                    Some(owner) => me.is_some_and(|me| me.raw == owner),
+                };
+                let chosen = item.gold || (!self.gold_only && !self.skip.contains(&item.item_id));
+                mine && chosen
             })
     }
 }
@@ -304,6 +325,50 @@ mod tests {
         // The one it left is not taken again.
         world.apply(&GameEvent::EntityGone { id: far });
         assert_eq!(loot.decide(&world, secs(21.0)), None);
+    }
+
+    #[test]
+    fn takes_what_its_filter_lets_through() {
+        use crate::world::GroundItem;
+        let mut world = World::new();
+        world.apply(&GameEvent::Connected);
+        world.apply(&GameEvent::EnteredWorld {
+            zone: "field".to_owned(),
+            frame: String::new(),
+            position: Position {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        });
+        // Nearest first: a potion, a sword, gold.
+        for (raw, item_id, gold, x) in [(1, 4, false, 1.0), (2, 9, false, 2.0), (3, 1, true, 3.0)] {
+            let id = EntityId::ground_item(raw);
+            world.apply(&GameEvent::EntityAppeared {
+                id,
+                kind: EntityKind::GroundItem,
+                position: Position { x, y: 0.0, z: 0.0 },
+            });
+            world.apply(&GameEvent::EntityItem {
+                id,
+                item: GroundItem {
+                    item_id,
+                    quantity: 1,
+                    gold,
+                    owner: None,
+                },
+            });
+        }
+        let first = |mut loot: Loot| {
+            loot.decide(&world, Duration::ZERO);
+            loot.target().map(|id| id.raw)
+        };
+        assert_eq!(first(Loot::new()), Some(1));
+        assert_eq!(first(Loot::new().skipping([4])), Some(2));
+        assert_eq!(first(Loot::new().skipping([4, 9])), Some(3));
+        assert_eq!(first(Loot::new().gold_only()), Some(3));
+        // Gold is taken whatever its item id is.
+        assert_eq!(first(Loot::new().skipping([1, 4, 9])), Some(3));
     }
 
     #[test]

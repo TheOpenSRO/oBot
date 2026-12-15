@@ -11,6 +11,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub mod skills;
+pub use skills::{SkillRow, SkillTable, SKILL_INDEX};
+
 use opensro_native::core::pk2::Archive;
 use opensro_native::core::tables;
 
@@ -260,6 +263,17 @@ impl Media {
     /// The item table, read the same way from its own index.
     pub fn items(&self) -> Result<(ObjectTable, Vec<String>), DataError> {
         self.table(ITEM_INDEX)
+    }
+
+    /// The skill table, read from its own index. Also returns the part
+    /// files' names.
+    pub fn skills(&self) -> Result<(SkillTable, Vec<String>), DataError> {
+        let parts = index_names(SKILL_INDEX, &self.text_table(SKILL_INDEX)?)?;
+        let mut table = SkillTable::new();
+        for part in &parts {
+            table.add_part(part, &self.text_table(part)?)?;
+        }
+        Ok((table, parts))
     }
 
     fn table(&self, index: &str) -> Result<(ObjectTable, Vec<String>), DataError> {

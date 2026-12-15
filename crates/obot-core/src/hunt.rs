@@ -14,6 +14,9 @@
 //!   not ready, or that the character cannot pay for, is refused in words
 //!   and costs nothing.
 //!
+//! It can be given an area, a centre and a radius: then it takes only
+//! monsters inside, and walks back to the centre when there is none.
+//!
 //! Skills are given to it by id, in the order to prefer them. It uses the
 //! first that the character knows and that it takes to be ready, whenever
 //! the character is at its monster, and attacks plainly otherwise. It does
@@ -56,6 +59,13 @@ pub const NEAR: f32 = 6.0;
 /// How long after an arrival in the world nothing can be attacked.
 pub const ARRIVAL_GUARD: Duration = Duration::from_secs(6);
 
+/// How close to its area's centre the character is taken to be home.
+const HOME_NEAR: f32 = 10.0;
+
+/// How long to wait before asking the walk home again when the world does
+/// not show it.
+const HOME_RETRY: Duration = Duration::from_secs(5);
+
 /// How long a walk that was asked may take to show in the world before it
 /// is asked again.
 const WALK_PATIENCE: Duration = Duration::from_secs(2);
@@ -97,6 +107,8 @@ struct SkillSlot {
     /// Refused in a way another try will not change.
     set_aside: bool,
     news: Option<SkillNews>,
+    /// The mana a use costs, when the caller knows it.
+    mana: Option<u32>,
 }
 
 /// How far a monster's point may be from the point last walked to before
@@ -127,6 +139,10 @@ pub struct Hunt {
     arrived: bool,
     /// Nothing is asked of the server's fighting before this time.
     guard_until: Option<Duration>,
+    /// The area to hunt in: its centre and its radius on the ground.
+    area: Option<(Position, f32)>,
+    /// When the walk back to the centre was last asked.
+    home_asked_at: Option<Duration>,
 }
 
 impl Hunt {
@@ -152,8 +168,50 @@ impl Hunt {
             ready_at: Duration::ZERO,
             set_aside: false,
             news: None,
+            mana: None,
         });
         self
+    }
+
+    /// Tells the mana a use of an added skill costs: the skill is then
+    /// left alone while the character has less.
+    pub fn skill_mana(mut self, id: i64, mana: u32) -> Self {
+        for slot in self.skills.iter_mut().filter(|s| s.id == id) {
+            slot.mana = Some(mana);
+        }
+        self
+    }
+
+    /// Keeps the hunt to the monsters within `radius` of `centre` on the
+    /// ground, and brings the character back to the centre when there is
+    /// none.
+    pub fn within(mut self, centre: Position, radius: f32) -> Self {
+        self.area = Some((centre, radius));
+        self
+    }
+
+    /// The walk back to the area's centre, when the character is away from
+    /// it and the walk is not under way.
+    fn go_home(&mut self, world: &World, me: Position, now: Duration) -> Option<Action> {
+        let (centre, _) = self.area?;
+        if flat_distance(me, centre) <= HOME_NEAR {
+            return None;
+        }
+        let shown = world
+            .destination()
+            .is_some_and(|d| flat_distance(d, centre) <= SAME_POINT);
+        let due = self
+            .home_asked_at
+            .is_none_or(|at| !shown && now.saturating_sub(at) >= HOME_RETRY);
+        if !due {
+            return None;
+        }
+        self.home_asked_at = Some(now);
+        Some(Action::MoveTo(Position {
+            x: centre.x,
+            y: me.y,
+            z: centre.z,
+        }))
     }
 
     /// Takes in what was heard about the skills since the last decision.
@@ -188,6 +246,9 @@ impl Hunt {
     fn wanted(&self, entity: &Entity) -> bool {
         entity.kind == EntityKind::Monster
             && entity.alive
+            && self
+                .area
+                .is_none_or(|(centre, radius)| flat_distance(centre, entity.position) <= radius)
             && self.name.as_deref().is_none_or(|want| {
                 entity
                     .name
@@ -292,7 +353,13 @@ impl Behaviour for Hunt {
             }
         }
         if self.target.is_none() {
-            self.target = Some(self.nearest(world, me)?);
+            match self.nearest(world, me) {
+                Some(id) => {
+                    self.target = Some(id);
+                    self.home_asked_at = None;
+                }
+                None => return self.go_home(world, me, now),
+            }
         }
         let id = self.target?;
         let point = aim(world.entity(id)?);
@@ -352,11 +419,13 @@ impl Behaviour for Hunt {
         {
             return None;
         }
-        if let Some(slot) = self
-            .skills
-            .iter_mut()
-            .find(|s| !s.set_aside && now >= s.ready_at && world.knows_skill(s.id))
-        {
+        if let Some(slot) = self.skills.iter_mut().find(|s| {
+            !s.set_aside
+                && now >= s.ready_at
+                && world.knows_skill(s.id)
+                && s.mana
+                    .is_none_or(|cost| world.mana().is_none_or(|m| m.current >= cost))
+        }) {
             // Until the server answers, the skill is not asked again.
             slot.ready_at = now + RETRY;
             self.asked_at = Some(now);
@@ -518,6 +587,62 @@ mod tests {
         assert_eq!(hunt.decide(&world, secs(1.5)), None);
         hunt.on_event(&world, &GameEvent::SkillUsed { skill: 77 });
         assert_eq!(hunt.decide(&world, secs(1.6)), Some(Action::Attack(wolf)));
+    }
+
+    #[test]
+    fn keeps_to_its_area_and_walks_home_when_it_is_empty() {
+        let mut world = world_at(0.0, 0.0);
+        let outside = monster(&mut world, 1, "Wolf", 30.0, 0.0);
+        let inside = monster(&mut world, 2, "Wolf", 190.0, 0.0);
+        let centre = at(200.0, 0.0);
+        let mut hunt = Hunt::any().within(centre, 50.0);
+        // The nearer one is outside the area.
+        assert!(matches!(
+            hunt.decide(&world, secs(0.0)),
+            Some(Action::MoveTo(to)) if to.x == 190.0
+        ));
+        assert_eq!(hunt.target(), Some(inside));
+        world.apply(&GameEvent::EntityGone { id: inside });
+        // Nothing inside: home, asked once while the world shows the walk.
+        let home = Some(Action::MoveTo(Position {
+            x: 200.0,
+            y: 7.0,
+            z: 0.0,
+        }));
+        assert_eq!(hunt.decide(&world, secs(1.0)), home);
+        assert_eq!(hunt.target(), None);
+        assert_eq!(hunt.decide(&world, secs(2.0)), None);
+        // The world never showed it: asked again after a while.
+        assert_eq!(hunt.decide(&world, secs(6.1)), home);
+        world.apply(&GameEvent::SelfMoving {
+            from: at(0.0, 0.0),
+            to: centre,
+        });
+        assert_eq!(hunt.decide(&world, secs(30.0)), None);
+        // At home it stays.
+        world.apply(&GameEvent::SelfMoved { position: centre });
+        assert_eq!(hunt.decide(&world, secs(40.0)), None);
+        let _ = outside;
+    }
+
+    #[test]
+    fn a_skill_it_cannot_pay_for_is_left_alone() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 3.0, 0.0);
+        knowing(&mut world, &[8]);
+        let mana = |current| GameEvent::Mana(crate::world::Gauge { current, max: 100 });
+        let mut hunt = Hunt::any().with_skill(8, None).skill_mana(8, 40);
+        world.apply(&mana(39));
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(hunt.decide(&world, secs(0.1)), Some(Action::Attack(wolf)));
+        world.apply(&mana(40));
+        assert_eq!(
+            hunt.decide(&world, secs(1.2)),
+            Some(Action::UseSkill {
+                skill: 8,
+                target: wolf
+            })
+        );
     }
 
     fn knowing(world: &mut World, skills: &[i64]) {

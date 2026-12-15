@@ -15,7 +15,7 @@ use obot_core::{
     Action, Behaviour, Bot, Buffs, EntityId, EntityKind, GameEvent, GameLink, Gauge, Hunt, IdSpace,
     Lane, Loot, Position, Protect, World,
 };
-use obot_data::{Media, ObjectTable};
+use obot_data::{Media, ObjectTable, SkillTable};
 use obot_link_clientless::spawn::RefTypes;
 use obot_link_clientless::{ClientError, Session};
 
@@ -85,7 +85,8 @@ fn usage() -> String {
          [--register] [--stay SECONDS] [--timeout SECONDS] [--walk DX,DZ]\n           \
          [--media PATH] [--hunt NAME] [--loot]\n           \
          [--potions PERCENT] [--skill ID[:SECONDS]]... [--learn ID]...\n           \
-         [--buff ID]...\n\n  \
+         [--buff ID]... [--area X,Z,RADIUS]\n           \
+         [--loot-gold-only] [--loot-skip ID]...\n\n  \
          --addr       the server (default 127.0.0.1:15779)\n  \
          --user       the account\n  \
          --character  enter the world as this character; without it, the\n               \
@@ -109,7 +110,13 @@ fn usage() -> String {
          Give the flag again for more skills, the one you prefer first\n  \
          --learn      learn this skill on arrival. Give it again for more\n  \
          --buff       keep this skill's buff on the character: use the skill on\n               \
-         the character itself whenever its buff is missing. Give it again for more\n\n  \
+         the character itself whenever its buff is missing. Give it again for more\n  \
+         --area       with --hunt: fight only the monsters within RADIUS of the point\n               \
+         X,Z, and walk back to it when there is none\n  \
+         --loot-gold-only  pick up gold and leave every item\n  \
+         --loot-skip  with --loot: leave the items of this id. Give it again for more\n\n  \
+         With --media, a skill's reuse time and its cost in mana are read from\n  \
+         your game files.\n\n  \
          The password is read from the {PASSWORD_VAR} environment variable, or,\n  \
          when that is not set, from the first line of standard input. It is\n  \
          never taken from the command line.\n\n\
@@ -126,6 +133,8 @@ fn usage() -> String {
 struct Tables {
     objects: ObjectTable,
     items: ObjectTable,
+    /// The skill table, when the files have one this build can read.
+    skills: Option<SkillTable>,
 }
 
 impl Tables {
@@ -133,7 +142,20 @@ impl Tables {
         let media = Media::open(media).map_err(|e| e.to_string())?;
         let (objects, _) = media.objects().map_err(|e| e.to_string())?;
         let (items, _) = media.items().map_err(|e| e.to_string())?;
-        Ok(Tables { objects, items })
+        // The world is read without the skill table, so its absence is
+        // told and not fatal.
+        let skills = match media.skills() {
+            Ok((skills, _)) => Some(skills),
+            Err(e) => {
+                println!("the skill table was not read: {e}");
+                None
+            }
+        };
+        Ok(Tables {
+            objects,
+            items,
+            skills,
+        })
     }
 }
 
@@ -383,6 +405,28 @@ struct LoginArgs {
     learn: Vec<i64>,
     /// The skills whose buffs to keep on the character.
     buffs: Vec<i64>,
+    /// The area to hunt in: the centre's x and z, and the radius.
+    area: Option<(f32, f32, f32)>,
+    /// Whether to leave every item but gold.
+    loot_gold_only: bool,
+    /// The ids of items to leave lying.
+    loot_skip: Vec<i64>,
+}
+
+/// Reads `--area`'s value: the centre's x and z, and the radius.
+fn area_arg(text: &str) -> Result<(f32, f32, f32), String> {
+    let bad = || format!("--area takes X,Z,RADIUS, not '{text}'");
+    let parts: Vec<f32> = text
+        .split(',')
+        .map(|part| part.trim().parse::<f32>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| bad())?;
+    match parts[..] {
+        [x, z, radius] if x.is_finite() && z.is_finite() && radius.is_finite() && radius > 0.0 => {
+            Ok((x, z, radius))
+        }
+        _ => Err(bad()),
+    }
 }
 
 /// Reads `--skill`'s value: an id, or an id and its reuse time in seconds.
@@ -444,6 +488,9 @@ impl LoginArgs {
         let mut skills = Vec::new();
         let mut learn = Vec::new();
         let mut buffs = Vec::new();
+        let mut area = None;
+        let mut loot_gold_only = false;
+        let mut loot_skip = Vec::new();
 
         let mut it = args.iter();
         while let Some(flag) = it.next() {
@@ -463,6 +510,20 @@ impl LoginArgs {
                 "--media" => media = Some(value()?),
                 "--hunt" => hunt = Some(value()?),
                 "--loot" => loot = true,
+                "--loot-gold-only" => {
+                    loot = true;
+                    loot_gold_only = true;
+                }
+                "--loot-skip" => {
+                    let text = value()?;
+                    loot_skip.push(
+                        text.parse()
+                            .ok()
+                            .filter(|id| *id > 0)
+                            .ok_or_else(|| format!("--loot-skip takes an item id, not '{text}'"))?,
+                    );
+                }
+                "--area" => area = Some(area_arg(&value()?)?),
                 "--skill" => skills.push(skill_arg(&value()?)?),
                 "--learn" | "--buff" => {
                     let text = value()?;
@@ -518,6 +579,9 @@ impl LoginArgs {
             skills,
             learn,
             buffs,
+            area,
+            loot_gold_only,
+            loot_skip,
         })
     }
 }
@@ -548,6 +612,12 @@ fn read_password() -> Result<String, String> {
 
 fn run_login(args: &LoginArgs) -> Result<(), String> {
     let password = read_password()?;
+    if args.area.is_some() && args.hunt.is_none() {
+        return Err("--area needs --hunt: it is the area to hunt in".to_owned());
+    }
+    if !args.loot_skip.is_empty() && !args.loot {
+        return Err("--loot-skip needs --loot".to_owned());
+    }
     if !args.skills.is_empty() && args.hunt.is_none() {
         return Err("--skill needs --hunt: a skill is used on the monster being fought".to_owned());
     }
@@ -558,6 +628,8 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
         );
     }
     let mut potion_ids = None;
+    // What the game files say of the skills named: reuse time and mana.
+    let mut skill_facts: BTreeMap<i64, (Option<Duration>, u32)> = BTreeMap::new();
     let tables = match &args.media {
         Some(media) => {
             let tables = Tables::load(media)?;
@@ -566,6 +638,26 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
                 tables.objects.len(),
                 tables.items.len()
             );
+            if let Some(skills) = &tables.skills {
+                let named = args.skills.iter().map(|(id, _)| id).chain(&args.buffs);
+                for id in named {
+                    let row = u32::try_from(*id).ok().and_then(|id| skills.get(id));
+                    match row {
+                        Some(row) => {
+                            println!(
+                                "skill {id} is {} in your game files: reuse {:.1} s, {} mana",
+                                row.code_name,
+                                f64::from(row.reuse_ms) / 1000.0,
+                                row.mana
+                            );
+                            let reuse = (row.reuse_ms > 0)
+                                .then(|| Duration::from_millis(u64::from(row.reuse_ms)));
+                            skill_facts.insert(*id, (reuse, row.mana));
+                        }
+                        None => println!("skill {id} is not in your game files"),
+                    }
+                }
+            }
             if args.potions.is_some() {
                 let (hp, mp) = tables.potions();
                 println!(
@@ -638,6 +730,9 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
         let mut buffs = Buffs::new();
         for id in &args.buffs {
             buffs = buffs.with_skill(*id);
+            if let Some((_, mana)) = skill_facts.get(id) {
+                buffs = buffs.skill_mana(*id, *mana);
+            }
         }
         bot.add_behaviour(Box::new(buffs));
     }
@@ -648,12 +743,24 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
             Hunt::named(name)
         };
         for (id, reuse) in &args.skills {
-            hunt = hunt.with_skill(*id, *reuse);
+            let facts = skill_facts.get(id);
+            // A reuse time given on the command line goes before the files'.
+            hunt = hunt.with_skill(*id, reuse.or(facts.and_then(|f| f.0)));
+            if let Some((_, mana)) = facts {
+                hunt = hunt.skill_mana(*id, *mana);
+            }
+        }
+        if let Some((x, z, radius)) = args.area {
+            hunt = hunt.within(Position { x, y: 0.0, z }, radius);
         }
         bot.add_behaviour(Box::new(hunt));
     }
     if args.loot {
-        bot.add_behaviour(Box::new(Loot::new()));
+        let mut loot = Loot::new().skipping(args.loot_skip.iter().copied());
+        if args.loot_gold_only {
+            loot = loot.gold_only();
+        }
+        bot.add_behaviour(Box::new(loot));
     }
     if let (Some(percent), Some((hp, mp))) = (args.potions, potion_ids) {
         bot.add_behaviour(Box::new(
@@ -882,6 +989,15 @@ mod tests {
     }
 
     #[test]
+    fn reads_an_area() {
+        assert_eq!(area_arg("-200,-880,150"), Ok((-200.0, -880.0, 150.0)));
+        assert_eq!(area_arg("1.5, 2, 3"), Ok((1.5, 2.0, 3.0)));
+        for bad in ["", "1,2", "1,2,3,4", "1,2,0", "1,2,-3", "a,2,3", "1,2,inf"] {
+            assert!(area_arg(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn reads_a_skill_with_and_without_its_reuse_time() {
         assert_eq!(skill_arg("31"), Ok((31, None)));
         assert_eq!(
@@ -920,6 +1036,9 @@ mod tests {
                 skills: vec![],
                 learn: vec![],
                 buffs: vec![],
+                area: None,
+                loot_gold_only: false,
+                loot_skip: vec![],
             }
         );
     }
