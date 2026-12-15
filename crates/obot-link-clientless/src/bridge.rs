@@ -149,6 +149,28 @@ pub struct Arrival {
 }
 
 impl Arrival {
+    /// The arrival as the link keeps one, whichever way it came.
+    pub(crate) fn entered(&self) -> crate::messages::Entered {
+        crate::messages::Entered {
+            zone: self.zone.clone(),
+            x: self.x,
+            y: self.y,
+            z: self.z,
+            gender: String::new(),
+            hp: self.hp,
+            max_hp: self.max_hp,
+            others: Vec::new(),
+            frame_region: self.frame_region.clone(),
+            restored: None,
+            seated: Vec::new(),
+            other_headings: Vec::new(),
+            // The page gives the heading in radians; the wire's own angle
+            // is learned at the character's first stop.
+            heading: None,
+            unread_tail: 0,
+        }
+    }
+
     /// Decodes the payload.
     pub fn decode(data: &[u8]) -> Result<Self, CodecError> {
         let mut r = Reader::new(data);

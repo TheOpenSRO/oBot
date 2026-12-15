@@ -53,6 +53,7 @@ of them.
 | `crates/obot-cli` | The `obot` program. |
 | `crates/obot-gui` | The desktop app, an API client. |
 | `crates/obot-plugin-host` | Runs WebAssembly plugins as behaviours, in a sandbox. |
+| `crates/obot-godot` | The bot as a library the game loads: the built-in bot. The one crate with an `unsafe` line (Godot's entry point). |
 | `crates/obot-plugin` | What a plugin in Rust is written against. |
 | `crates/obot-plugin-example` | An example plugin, built for `wasm32-unknown-unknown`. |
 | `python/` | The API for Python: the `obot` package, for plugins that are programs. |

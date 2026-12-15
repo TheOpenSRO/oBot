@@ -357,11 +357,36 @@ impl Profile {
         // print beside it: a file may hold what should not be shown.
         let profile: Profile =
             toml::from_str(text).map_err(|e| format!("the profile: {}", e.message()))?;
-        profile.check()?;
+        profile.check(true)?;
         Ok(profile)
     }
 
-    fn check(&self) -> Result<(), String> {
+    /// Reads the profile of the bot inside a client. The client is logged
+    /// in and says which character it plays, so such a profile has no
+    /// `[server]` and no `[bridge]`; one that has is refused, since it was
+    /// written for a program.
+    pub fn parse_embedded(text: &str, character: &str) -> Result<Profile, String> {
+        let mut table: toml::Table =
+            toml::from_str(text).map_err(|e| format!("the profile: {}", e.message()))?;
+        for section in ["server", "bridge"] {
+            if table.contains_key(section) {
+                return Err(format!(
+                    "the profile: [{section}] is for the obot program; the game's own bot plays the character the game plays"
+                ));
+            }
+        }
+        let mut server = toml::Table::new();
+        server.insert("character".to_owned(), character.into());
+        table.insert("server".to_owned(), server.into());
+        let profile: Profile = table
+            .try_into()
+            .map_err(|e: toml::de::Error| format!("the profile: {}", e.message()))?;
+        profile.check(false)?;
+        Ok(profile)
+    }
+
+    /// `entry`: whether the profile must say how to reach the world.
+    fn check(&self, entry: bool) -> Result<(), String> {
         let named = |what: &str, text: &str| {
             if text.trim().is_empty() {
                 Err(format!("the profile: {what} is empty"))
@@ -376,7 +401,8 @@ impl Profile {
                 named("bridge.token", &bridge.token)?;
                 named("bridge.addr", &bridge.addr)?;
             }
-            None => named("server.user", &self.server.user)?,
+            None if entry => named("server.user", &self.server.user)?,
+            None => {}
         }
         named("server.character", &self.server.character)?;
         if let Some(device) = &self.server.device {

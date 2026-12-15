@@ -96,7 +96,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     for note in notes {
         println!("{note}");
     }
-    bot.add_behaviour(Box::new(Narrator::default()));
+    bot.add_behaviour(Box::new(Narrator::printing()));
     bot.start();
     let start = Instant::now();
     loop {

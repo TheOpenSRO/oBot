@@ -5,15 +5,17 @@
 //! - [`tables`]: the tables of the player's own game files.
 //! - [`setup`]: from a profile to behaviours, and to a bot in the world.
 //! - [`plugins`]: loading the plugins a profile names.
+//! - [`narrate`]: what a bot meets and does, in words.
 //! - [`device`]: the device id a bot tells the server.
 
 pub mod device;
 pub mod map;
+pub mod narrate;
 pub mod plugins;
 pub mod profile;
 pub mod setup;
 pub mod tables;
 
 pub use profile::Profile;
-pub use setup::{behaviours, enter, Setup};
+pub use setup::{behaviours, enter, prepare, Prepared, Setup};
 pub use tables::Tables;

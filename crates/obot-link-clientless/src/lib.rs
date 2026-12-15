@@ -58,4 +58,4 @@ pub mod skill;
 pub mod spawn;
 pub mod town;
 
-pub use session::{ClientError, ClientlessLink, Declared, Session, SPAWN_PROBLEM_LIMIT};
+pub use session::{ClientError, ClientlessLink, Declared, Pipe, Session, SPAWN_PROBLEM_LIMIT};

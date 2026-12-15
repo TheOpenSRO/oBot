@@ -11,11 +11,9 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use obot_app::narrate::{action_words, id_words, kind_word, Narrator};
 use obot_app::Tables;
-use obot_core::{
-    Action, Behaviour, Bot, Buffs, EntityId, EntityKind, GameEvent, GameLink, Gauge, Hunt, IdSpace,
-    Lane, Loot, Position, Protect, World,
-};
+use obot_core::{Action, Bot, Buffs, EntityId, GameLink, Hunt, Loot, Position, Protect};
 use obot_data::Media;
 use obot_link_clientless::{ClientError, Session};
 
@@ -195,205 +193,6 @@ fn usage() -> String {
         listen = obot_api::DEFAULT_LISTEN,
         token = serve::TOKEN_VAR,
     )
-}
-
-/// Prints what the fight does. It never acts.
-#[derive(Default)]
-struct Narrator {
-    /// The body the last blow landed on: its next health is printed.
-    hit: Option<EntityId>,
-    /// The health last printed: it is printed again only when it changes.
-    health: Option<Gauge>,
-}
-
-impl Behaviour for Narrator {
-    fn name(&self) -> &str {
-        "narrator"
-    }
-
-    fn lane(&self) -> Lane {
-        Lane::Instant
-    }
-
-    fn priority(&self) -> i32 {
-        0
-    }
-
-    fn on_event(&mut self, world: &World, event: &GameEvent) {
-        match event {
-            GameEvent::AttackLanded {
-                target,
-                damage,
-                critical,
-            } => {
-                let critical = if *critical { " (critical)" } else { "" };
-                self.hit = Some(*target);
-                println!(
-                    "a blow landed on {}: {damage} damage{critical}",
-                    id_words(*target)
-                );
-            }
-            GameEvent::AttackRefused { target, reason } => {
-                let target = target.map_or(String::new(), |t| format!(" on {}", id_words(t)));
-                println!("the server refused the attack{target}: {reason}");
-            }
-            GameEvent::EntityHealth { id, health } if self.hit == Some(*id) => {
-                self.hit = None;
-                println!(
-                    "  {} has HP {}/{}",
-                    id_words(*id),
-                    health.current,
-                    health.max
-                );
-            }
-            GameEvent::PickedUp {
-                id,
-                item_id,
-                quantity,
-                gold,
-            } => {
-                let what = if *gold {
-                    format!("{quantity} gold")
-                } else {
-                    format!("{quantity} of item {item_id}")
-                };
-                println!("picked up {}: {what}", id_words(*id));
-            }
-            GameEvent::PickUpRefused { id, reason } => {
-                println!(
-                    "the server refused picking up {}: {reason:?}",
-                    id_words(*id)
-                );
-            }
-            GameEvent::EntityDied { id } => println!("{} died", id_words(*id)),
-            GameEvent::EnteredWorld { zone, position, .. } => println!(
-                "the server put the character in zone '{zone}' at {:.1}, {:.1}, {:.1}",
-                position.x, position.y, position.z
-            ),
-            GameEvent::Health(h) if self.health != Some(*h) => {
-                self.health = Some(*h);
-                println!("the character's HP is {}/{}", h.current, h.max);
-            }
-            GameEvent::Skills { known, points, .. } => {
-                let list = known
-                    .iter()
-                    .map(i64::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let list = if list.is_empty() {
-                    "no skill".to_owned()
-                } else {
-                    format!("skill(s) {list}")
-                };
-                println!("the character knows {list} and has {points} skill point(s)");
-            }
-            GameEvent::SkillUsed { skill } => println!("used skill {skill}"),
-            GameEvent::SkillRefused { skill, reason } => {
-                println!("the server refused skill {skill} on the character: {reason}");
-            }
-            GameEvent::BuffStarted {
-                owner,
-                skill,
-                remaining,
-                ..
-            } if Some(*owner) == world.me() => {
-                let lasts = remaining.map_or(String::new(), |r| {
-                    format!(", {:.0} s left", r.as_secs_f32())
-                });
-                println!("the character has the buff of skill {skill}{lasts}");
-            }
-            GameEvent::BuffEnded { owner, tokens } if Some(*owner) == world.me() => {
-                println!("{} buff(s) of the character ended", tokens.len());
-            }
-            GameEvent::EntitySpeed { id, speed } if Some(*id) == world.me() => {
-                println!("the character's run speed is {speed:.0}");
-            }
-            GameEvent::SkillLearned { skill } => println!("learned skill {skill}"),
-            GameEvent::SkillLearnRefused { skill, reason } => {
-                let skill = skill.map_or(String::new(), |s| format!(" skill {s}"));
-                println!("the server refused learning{skill}: {reason}");
-            }
-            GameEvent::ItemUsed { slot } => {
-                let slot = slot.map_or(String::new(), |s| format!(" in slot {s}"));
-                println!("used the item{slot}");
-            }
-            GameEvent::ItemUseRefused { slot, reason } => {
-                let slot = slot.map_or(String::new(), |s| format!(" in slot {s}"));
-                println!("the server refused using the item{slot}: {reason}");
-            }
-            GameEvent::Bought { item, quantity } => println!("bought {quantity} of item {item}"),
-            GameEvent::BuyRefused { reason, .. } => {
-                println!("the server refused the buy: {reason}")
-            }
-            GameEvent::Sold { gold, .. } => match gold {
-                Some(gold) => println!("sold, for {gold} gold"),
-                None => println!("sold"),
-            },
-            GameEvent::SellRefused { reason, .. } => {
-                println!("the server refused the sale: {reason}");
-            }
-            GameEvent::Repaired { gold_spent } => println!("repaired, for {gold_spent} gold"),
-            GameEvent::RepairRefused { reason } => {
-                println!("the server refused the repair: {reason:?}");
-            }
-            GameEvent::Revived => println!("the character came back from death"),
-            GameEvent::ReviveRefused { reason } => {
-                println!("the server refused the revive: {reason}");
-            }
-            _ => {}
-        }
-    }
-
-    fn decide(&mut self, _world: &World, _now: Duration) -> Option<Action> {
-        None
-    }
-}
-
-/// An action as a person reads it.
-fn action_words(action: &Action) -> String {
-    match action {
-        Action::MoveTo(to) => format!("walk to {:.1}, {:.1}", to.x, to.z),
-        Action::Attack(target) => format!("attack {}", id_words(*target)),
-        Action::PickUp(item) => format!("pick up {}", id_words(*item)),
-        Action::UseItem { slot } => format!("use the item in slot {slot}"),
-        Action::UseSkill { skill, target } => {
-            format!("use skill {skill} on {}", id_words(*target))
-        }
-        Action::CastSkill { skill } => format!("use skill {skill} on the character"),
-        Action::LearnSkill { skill } => format!("learn skill {skill}"),
-        Action::Buy { item, quantity } => format!("buy {quantity} of item {item}"),
-        Action::Sell { slot, quantity } => format!("sell {quantity} from slot {slot}"),
-        Action::RepairAll => "have everything repaired".to_owned(),
-        Action::Deposit { slot, quantity } => format!("store {quantity} from bag slot {slot}"),
-        Action::Withdraw { slot, quantity } => {
-            format!("take {quantity} from storage slot {slot}")
-        }
-        Action::Revive {
-            at_present_point: true,
-        } => "revive here".to_owned(),
-        Action::Revive { .. } => "revive at the return point".to_owned(),
-        other => format!("{other:?}"),
-    }
-}
-
-/// An id as a person reads it: the number and the space it is from.
-fn id_words(id: EntityId) -> String {
-    match id.space {
-        IdSpace::Monster => format!("monster {}", id.raw),
-        IdSpace::GroundItem => format!("ground item {}", id.raw),
-        _ => format!("object {}", id.raw),
-    }
-}
-
-fn kind_word(kind: EntityKind) -> &'static str {
-    match kind {
-        EntityKind::Player => "player",
-        EntityKind::Monster => "monster",
-        EntityKind::Npc => "NPC",
-        EntityKind::Cos => "pet or ride",
-        EntityKind::GroundItem => "item on the ground",
-        _ => "body",
-    }
 }
 
 /// Reads the object table from the player's archive and prints how much of
@@ -812,7 +611,7 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
         ));
     }
     if acting {
-        bot.add_behaviour(Box::new(Narrator::default()));
+        bot.add_behaviour(Box::new(Narrator::printing()));
         // With a walk, the bot starts once the server has taken it.
         if args.walk.is_none() {
             bot.start();

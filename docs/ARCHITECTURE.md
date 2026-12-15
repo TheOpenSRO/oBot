@@ -59,7 +59,7 @@ together with the link code that produces or performs it.
 |---|---|---|---|
 | Clientless | bot farms, weak machines, servers | speaks OpenSRO's wire itself (`obot-wire`) | BUILT as far as walking and seeing players: log in, character list, start, the arrival, ready-to-play, the character's id, a walk to a point, a stop, the spawn messages for players and NPCs (which need the tables of `obot-data`), OpenSRO's own monster messages (list, spawn, leg, leaving, damage, death), the plain attack and its results, a relocation (the return after a death), the items on the ground with their pick-up, the character's own stats and bag with the use of an item, its skills (which it knows, learning one, using one on a monster or on itself), and the buffs and run speeds of the bodies in view. No other action; pets and the character's own speed are not read yet |
 | Bridge | the desktop app beside a visible client | a local connection to the client's bot bridge | BUILT: `[bridge]` in a profile attaches to a running client (OpenSRO v0.1.680 or later, its bot bridge turned on in its options). The client hands the link every game frame it receives, so the world is read by the same code as with no client; the link asks for actions with the requests a client sends, which the client carries out itself as if the player had clicked (it walks into reach, keeps its cooldowns and its selection) and never forwards. It is the clientless link's code with a different first step (`Session::attach`) and the few requests that differ. Hunting, picking up, skills, potions, buying, repair, withdrawing, chat, parties and pets go through; selling and depositing do not yet (the client's own requests for them name the NPC and are answered with messages the link does not read) |
-| Embedded | the built-in bot | in the client's process, as a GDExtension | DECIDED |
+| Embedded | the built-in bot | in the client's process, as a GDExtension | THE LIBRARY IS BUILT (`crates/obot-godot`): the bridge link's code over memory in place of a socket (`ClientlessLink::embedded`), behind one class the game's scripts call (`OBotEmbedded`: frames in, requests out, a step per frame, the lines for a window). The client's side, which loads it, hosts it and shows its window, is OpenSRO's and is being built there |
 
 Order of work: clientless first (it needs nothing from the client and is
 testable against a local server from day one), then the bridge, then
@@ -227,6 +227,6 @@ that.
 | `obot-nav` | navmesh path finding | BUILT within one zone's regions: see Navigation |
 | `obot-gui` | desktop app | BUILT in part: see The desktop app |
 | `obot-plugin-host` | runs WebAssembly plugins as behaviours | BUILT: see Plugins |
+| `obot-godot` | the library an OpenSRO client loads: the built-in bot | BUILT: see the Embedded link |
 | `obot-plugin` | what a plugin in Rust is written against | BUILT |
 | `obot-plugin-example` | an example plugin | BUILT |
-| `obot-godot` | GDExtension for the embedded link | DECIDED |

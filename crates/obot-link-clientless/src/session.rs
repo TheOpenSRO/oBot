@@ -439,22 +439,7 @@ impl Session {
         } else {
             Declared::Unanswered
         };
-        let entered = messages::Entered {
-            zone: arrival.zone.clone(),
-            x: arrival.x,
-            y: arrival.y,
-            z: arrival.z,
-            gender: String::new(),
-            hp: arrival.hp,
-            max_hp: arrival.max_hp,
-            others: Vec::new(),
-            frame_region: arrival.frame_region.clone(),
-            restored: None,
-            seated: Vec::new(),
-            other_headings: Vec::new(),
-            heading: None,
-            unread_tail: 0,
-        };
+        let entered = arrival.entered();
         let state = BridgeState {
             server_knows: arrival.server_knows,
             ..BridgeState::default()
@@ -479,6 +464,83 @@ impl Session {
         self.stream.set_read_timeout(None)?;
         self.stream.set_nonblocking(true)?;
 
+        Ok(ClientlessLink::build(
+            Box::new(self.stream),
+            self.reader,
+            self.backlog,
+            entered,
+            character,
+            bridge,
+        ))
+    }
+}
+
+/// How a link's frames travel: a socket to a server or to a client's
+/// bridge, or, inside a client's own process, the client's memory.
+pub trait Pipe {
+    /// Sends all of `bytes`.
+    fn send_all(&mut self, bytes: &[u8]) -> io::Result<()>;
+    /// Reads what has arrived, without waiting: `WouldBlock` when there is
+    /// nothing, `Ok(0)` when the other side is gone.
+    fn read_now(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+}
+
+/// A socket that was set not to block.
+impl Pipe for TcpStream {
+    fn send_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        // A write must go out whole, so it is allowed to wait.
+        let written = self
+            .set_nonblocking(false)
+            .and_then(|()| self.write_all(bytes));
+        let restored = self.set_nonblocking(true);
+        written.and(restored)
+    }
+
+    fn read_now(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.read(buf)
+    }
+}
+
+impl ClientlessLink {
+    /// The link of the bot inside an OpenSRO client's own process: the
+    /// client hands it the frames it receives and takes its requests, as
+    /// its bridge does for a program beside it ([`crate::bridge`]), with no
+    /// socket between them. `arrival` is the character as the client has
+    /// it; `pipe` carries the frames and the requests, in the game's
+    /// framing.
+    pub fn embedded(
+        arrival: &crate::bridge::Arrival,
+        pipe: Box<dyn Pipe + Send>,
+    ) -> Result<Self, LinkError> {
+        let state = BridgeState {
+            server_knows: arrival.server_knows,
+            embedded: true,
+            ..BridgeState::default()
+        };
+        let mut link = ClientlessLink::build(
+            pipe,
+            FrameReader::new(),
+            VecDeque::new(),
+            arrival.entered(),
+            &arrival.name,
+            Some(state),
+        );
+        let me = i64::from(arrival.id);
+        link.me = Some(me);
+        link.events
+            .push_back(GameEvent::SelfId(EntityId::object(me)));
+        link.ask_arrival_lists()?;
+        Ok(link)
+    }
+
+    fn build(
+        stream: Box<dyn Pipe + Send>,
+        reader: FrameReader,
+        backlog: VecDeque<Frame>,
+        entered: messages::Entered,
+        character: &str,
+        bridge: Option<BridgeState>,
+    ) -> Self {
         let mut events = VecDeque::new();
         events.push_back(GameEvent::Connected);
         events.push_back(GameEvent::EnteredWorld {
@@ -507,10 +569,10 @@ impl Session {
             });
         }
 
-        Ok(ClientlessLink {
-            stream: self.stream,
-            reader: self.reader,
-            backlog: self.backlog,
+        ClientlessLink {
+            stream,
+            reader,
+            backlog,
             events,
             closed: false,
             unhandled: BTreeMap::new(),
@@ -539,7 +601,7 @@ impl Session {
             heading: entered.heading,
             entered,
             bridge,
-        })
+        }
     }
 }
 
@@ -561,7 +623,7 @@ fn non_negative(v: i32) -> u32 {
 
 /// A character in the world over OpenSRO's wire, with no game client.
 pub struct ClientlessLink {
-    stream: TcpStream,
+    stream: Box<dyn Pipe + Send>,
     reader: FrameReader,
     backlog: VecDeque<Frame>,
     events: VecDeque<GameEvent>,
@@ -2120,12 +2182,7 @@ impl ClientlessLink {
         let bytes = Frame { opcode, data }
             .encode()
             .map_err(|e| LinkError::Failed(e.to_string()))?;
-        let written = self
-            .stream
-            .set_nonblocking(false)
-            .and_then(|()| self.stream.write_all(&bytes));
-        let restored = self.stream.set_nonblocking(true);
-        written.and(restored).map_err(|e| {
+        self.stream.send_all(&bytes).map_err(|e| {
             self.close();
             LinkError::Failed(format!("connection error: {e}"))
         })
@@ -2158,7 +2215,7 @@ impl ClientlessLink {
         self.drain_reader()?;
         let mut buf = [0u8; 8192];
         loop {
-            match self.stream.read(&mut buf) {
+            match self.stream.read_now(&mut buf) {
                 Ok(0) => {
                     self.close();
                     break;
@@ -2198,10 +2255,10 @@ impl Drop for ClientlessLink {
 
 impl GameLink for ClientlessLink {
     fn kind(&self) -> LinkKind {
-        if self.bridge.is_some() {
-            LinkKind::Bridge
-        } else {
-            LinkKind::Clientless
+        match &self.bridge {
+            Some(bridge) if bridge.embedded => LinkKind::Embedded,
+            Some(_) => LinkKind::Bridge,
+            None => LinkKind::Clientless,
         }
     }
 
@@ -2397,6 +2454,8 @@ impl GameLink for ClientlessLink {
 struct BridgeState {
     /// Whether the server answered the client's declaration of the bot.
     server_knows: bool,
+    /// Whether the link is inside the client's own process.
+    embedded: bool,
     /// The last skill asked for, and whether on the character itself. A
     /// refusal by the bridge names only the request's opcode.
     last_skill: Option<(i64, bool)>,
@@ -4732,6 +4791,107 @@ mod tests {
         skill_request.push(1);
         assert_eq!(received[7].data, skill_request);
         assert_eq!(received.len(), 10);
+    }
+
+    /// Bytes in memory, as inside a client's process.
+    struct Memory {
+        to_link: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        from_link: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+
+    impl Pipe for Memory {
+        fn send_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+            self.from_link.lock().unwrap().extend_from_slice(bytes);
+            Ok(())
+        }
+
+        fn read_now(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let mut waiting = self.to_link.lock().unwrap();
+            if waiting.is_empty() {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let n = buf.len().min(waiting.len());
+            buf[..n].copy_from_slice(&waiting[..n]);
+            waiting.drain(..n);
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn plays_inside_a_clients_process() {
+        use crate::bridge;
+
+        let mut payload = vec![2, 0, b'B', b'o'];
+        payload.extend_from_slice(&7u32.to_le_bytes());
+        payload.extend_from_slice(&[1, 0, b'z', 3, 0, b'1', b'/', b'2']);
+        payload.extend_from_slice(&[0; 24]);
+        payload.push(1);
+        let arrival = bridge::Arrival::decode(&payload).unwrap();
+        let to_link = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let from_link = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let pipe = Memory {
+            to_link: to_link.clone(),
+            from_link: from_link.clone(),
+        };
+        let mut link = ClientlessLink::embedded(&arrival, Box::new(pipe)).unwrap();
+        assert_eq!(link.kind(), LinkKind::Embedded);
+        assert_eq!(link.server_knows_of_the_bot(), Some(true));
+
+        let sent = |from: &std::sync::Mutex<Vec<u8>>| -> Vec<u16> {
+            let mut reader = FrameReader::new();
+            reader.push(&std::mem::take(&mut *from.lock().unwrap()));
+            let mut out = Vec::new();
+            while let Some(frame) = reader.next_frame().unwrap() {
+                out.push(frame.opcode);
+            }
+            out
+        };
+        // The lists of an arrival, and no attach: there is nothing to
+        // attach to.
+        assert_eq!(
+            sent(&from_link),
+            [
+                monster::op::LIST_REQUEST,
+                ground::op::LIST_REQUEST,
+                own::op::STATS,
+                own::op::BAG_LIST,
+                skill::op::STATE,
+            ]
+        );
+        let mut first = Vec::new();
+        while let Some(event) = link.poll().unwrap() {
+            first.push(event);
+        }
+        assert_eq!(first[0], GameEvent::Connected);
+        assert!(
+            first.contains(&GameEvent::SelfId(EntityId::object(7))),
+            "{first:?}"
+        );
+
+        // A request goes out as the client's own; what the client does not
+        // carry out comes back as that request's refusal.
+        link.act(Action::Attack(EntityId::monster(5))).unwrap();
+        assert_eq!(sent(&from_link), [attack::op::ATTACK]);
+        let mut refused = attack::op::ATTACK.to_le_bytes().to_vec();
+        refused.push(1);
+        to_link
+            .lock()
+            .unwrap()
+            .extend_from_slice(&Frame::new(bridge::op::REFUSED, refused).encode().unwrap());
+        let mut events = Vec::new();
+        while let Some(event) = link.poll().unwrap() {
+            events.push(event);
+        }
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, GameEvent::AttackRefused { .. })),
+            "{events:?}"
+        );
+        // Dropped, it says that it lets go, as it does to a bridge: the
+        // client's host reads it as the bot's end.
+        drop(link);
+        assert_eq!(sent(&from_link), [bridge::op::DETACH]);
     }
 
     #[test]

@@ -1,0 +1,147 @@
+//! The class the game's scripts see. It converts arguments and results and
+//! does nothing else: the bot is [`crate::host`].
+
+use std::time::Duration;
+
+use godot::prelude::*;
+
+use crate::host::Embedded;
+
+/// The game's built-in bot. One object is one bot of the character the
+/// client plays; the client makes it when the player turns the bot on and
+/// frees it when the character leaves the world.
+#[derive(GodotClass)]
+#[class(base = RefCounted, init)]
+pub struct OBotEmbedded {
+    host: Option<Embedded>,
+    error: String,
+}
+
+#[godot_api]
+impl OBotEmbedded {
+    /// The interface number ([`crate::API`]).
+    #[func]
+    fn api(&self) -> i64 {
+        crate::API
+    }
+
+    /// The library's name and version.
+    #[func]
+    fn version(&self) -> GString {
+        GString::from(concat!("oBot ", env!("CARGO_PKG_VERSION")))
+    }
+
+    /// Makes the bot, stopped. `profile` is the profile's text, `arrival`
+    /// the payload of the bridge's ARRIVAL message, `media` and `data` the
+    /// paths of the client's `Media.pk2` and `Data.pk2` (empty for none).
+    /// False, with `last_error()` set, when it cannot be made.
+    #[func]
+    fn start(
+        &mut self,
+        profile: GString,
+        arrival: PackedByteArray,
+        media: GString,
+        data: GString,
+    ) -> bool {
+        let path = |text: &GString| Some(text.to_string()).filter(|p| !p.is_empty());
+        let (media, data) = (path(&media), path(&data));
+        match Embedded::start(
+            &profile.to_string(),
+            arrival.as_slice(),
+            media.as_deref(),
+            data.as_deref(),
+        ) {
+            Ok(host) => {
+                self.host = Some(host);
+                self.error.clear();
+                true
+            }
+            Err(why) => {
+                self.host = None;
+                self.error = why;
+                false
+            }
+        }
+    }
+
+    /// Why the last `start` or `step` failed; empty when it did not.
+    #[func]
+    fn last_error(&self) -> GString {
+        GString::from(self.error.as_str())
+    }
+
+    /// Whether there is a bot.
+    #[func]
+    fn is_started(&self) -> bool {
+        self.host.is_some()
+    }
+
+    /// Takes frames the client received, in the game's framing.
+    #[func]
+    fn feed(&mut self, frames: PackedByteArray) {
+        if let Some(host) = &mut self.host {
+            host.feed(frames.as_slice());
+        }
+    }
+
+    /// Steps the bot and gives back the requests for the client to carry
+    /// out, in the game's framing. `now_msec` is the engine's tick count.
+    /// A bot that fails is ended, with `last_error()` set.
+    #[func]
+    fn step(&mut self, now_msec: i64) -> PackedByteArray {
+        let Some(host) = &mut self.host else {
+            return PackedByteArray::new();
+        };
+        let now = Duration::from_millis(u64::try_from(now_msec).unwrap_or(0));
+        match host.step(now) {
+            Ok(requests) => PackedByteArray::from(requests),
+            Err(why) => {
+                self.host = None;
+                self.error = why;
+                PackedByteArray::new()
+            }
+        }
+    }
+
+    /// Lets the behaviours act, or stops them.
+    #[func]
+    fn set_running(&mut self, on: bool) {
+        if let Some(host) = &mut self.host {
+            host.set_running(on);
+        }
+    }
+
+    /// Whether the behaviours act.
+    #[func]
+    fn is_running(&self) -> bool {
+        self.host.as_ref().is_some_and(Embedded::running)
+    }
+
+    /// The behaviours' names, in the order they are asked.
+    #[func]
+    fn behaviours(&self) -> PackedStringArray {
+        let names = self.host.as_ref().map(Embedded::behaviours);
+        packed(names.unwrap_or_default())
+    }
+
+    /// The lines said since the last call, for the game's window.
+    #[func]
+    fn take_lines(&mut self) -> PackedStringArray {
+        let lines = self.host.as_mut().map(Embedded::take_lines);
+        packed(lines.unwrap_or_default())
+    }
+
+    /// Ends the bot.
+    #[func]
+    fn stop(&mut self) {
+        self.host = None;
+    }
+}
+
+fn packed(lines: Vec<String>) -> PackedStringArray {
+    let mut out = PackedStringArray::new();
+    for line in lines {
+        out.push(&GString::from(line.as_str()));
+    }
+    out
+}

@@ -229,15 +229,17 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
     }
 }
 
-/// Reads the profile's game files, connects, logs in, puts the character
-/// in the world and gives the bot its behaviours. The bot is returned
-/// stopped. The second value is what there is to tell the person running
-/// it.
-pub fn enter(
-    profile: &Profile,
-    password: &str,
-    timeout: Duration,
-) -> Result<(Bot<ClientlessLink>, Vec<String>), String> {
+/// A profile made ready, before there is a link: the player's tables, the
+/// behaviours and the plugins.
+pub struct Prepared {
+    tables: Option<Tables>,
+    behaviours: Vec<Box<dyn Behaviour>>,
+    /// What there is to tell the person running the bot.
+    pub notes: Vec<String>,
+}
+
+/// Reads the profile's game files and makes its behaviours and plugins.
+pub fn prepare(profile: &Profile) -> Result<Prepared, String> {
     let mut notes = Vec::new();
     let tables = match &profile.game.media {
         Some(media) => {
@@ -274,25 +276,51 @@ pub fn enter(
     notes.extend(setup.notes);
     // Before the login: a plugin that cannot be loaded should not cost one.
     let plugins = crate::plugins::load(profile, &setup.behaviours, &mut notes)?;
+    let behaviours = setup.behaviours.into_iter().chain(plugins).collect();
+    Ok(Prepared {
+        tables,
+        behaviours,
+        notes,
+    })
+}
 
+impl Prepared {
+    /// The bot of a character that is in the world, stopped.
+    pub fn bot(self, mut link: ClientlessLink) -> Bot<ClientlessLink> {
+        if let Some(tables) = self.tables {
+            link.set_ref_types(Box::new(tables));
+        }
+        let mut bot = Bot::new(link);
+        for behaviour in self.behaviours {
+            bot.add_behaviour(behaviour);
+        }
+        bot
+    }
+}
+
+/// Reads the profile's game files, connects, logs in, puts the character
+/// in the world and gives the bot its behaviours. The bot is returned
+/// stopped. The second value is what there is to tell the person running
+/// it.
+pub fn enter(
+    profile: &Profile,
+    password: &str,
+    timeout: Duration,
+) -> Result<(Bot<ClientlessLink>, Vec<String>), String> {
+    // Before the login: a plugin that cannot be loaded should not cost one.
+    let mut prepared = prepare(profile)?;
+    let mut notes = std::mem::take(&mut prepared.notes);
     let server = &profile.server;
-    let mut link = match &profile.bridge {
+    let link = match &profile.bridge {
         Some(bridge) => attach(bridge, &server.character, timeout, &mut notes)?,
         None => log_in(profile, password, timeout, &mut notes)?,
     };
-    if let Some(tables) = tables {
-        link.set_ref_types(Box::new(tables));
-    }
     let entered = link.entered();
     notes.push(format!(
         "'{}' is in zone '{}' at {:.1}, {:.1}, {:.1}",
         server.character, entered.zone, entered.x, entered.y, entered.z
     ));
-    let mut bot = Bot::new(link);
-    for behaviour in setup.behaviours.into_iter().chain(plugins) {
-        bot.add_behaviour(behaviour);
-    }
-    Ok((bot, notes))
+    Ok((prepared.bot(link), notes))
 }
 
 /// Logs in to the server with no client and enters the world.
