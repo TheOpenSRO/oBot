@@ -14,6 +14,49 @@ use std::fmt;
 pub mod skills;
 pub use skills::{SkillRow, SkillTable, SKILL_INDEX};
 
+/// The table of the names of skills and equipment, as the game's client
+/// reads it (OpenSRO's client, `ui/hud/hud_panels.gd`,
+/// `SKILL_NAME_TABLE_PATH`).
+pub const SKILL_NAMES: &str = "textdata_equip&skill.txt";
+
+/// The column of a name table that holds the English text when it holds
+/// any (OpenSRO's client, `ui/ui_text_table.gd`, `COL_ENGLISH`).
+const COL_ENGLISH: usize = 8;
+/// The first column of a name table that holds a language.
+const FIRST_LANGUAGE_COL: usize = 3;
+
+/// A name table's rows: each key's text, chosen as OpenSRO's client
+/// chooses it (`ui/ui_text_table.gd`): only rows whose column 0 reads 1;
+/// the first row of a key; column 8 when it holds Latin text that is not
+/// "0", else the first such column after it, else the first from column 3.
+/// A row with none is left out.
+pub fn name_table(file: &str, data: &[u8]) -> Result<BTreeMap<String, String>, DataError> {
+    let usable = |text: &str| {
+        let text = text.trim();
+        !text.is_empty() && text != "0" && text.chars().any(|c| c.is_ascii_alphabetic())
+    };
+    let mut out = BTreeMap::new();
+    for cols in rows(file, data)? {
+        if cols.len() < 2 || tables::strip(&cols[0]) != "1" {
+            continue;
+        }
+        let key = tables::strip(&cols[1]);
+        if key.is_empty() || out.contains_key(key) {
+            continue;
+        }
+        let pick = |from: usize| cols.iter().skip(from).find(|text| usable(text));
+        let text = cols
+            .get(COL_ENGLISH)
+            .filter(|text| usable(text))
+            .or_else(|| pick(COL_ENGLISH + 1))
+            .or_else(|| pick(FIRST_LANGUAGE_COL));
+        if let Some(text) = text {
+            out.insert(key.to_owned(), text.trim().to_owned());
+        }
+    }
+    Ok(out)
+}
+
 use opensro_native::core::pk2::Archive;
 use opensro_native::core::tables;
 
@@ -342,6 +385,11 @@ impl Media {
         Ok((table, parts))
     }
 
+    /// The names of skills and equipment, by key. See [`name_table`].
+    pub fn skill_names(&self) -> Result<BTreeMap<String, String>, DataError> {
+        name_table(SKILL_NAMES, &self.text_table(SKILL_NAMES)?)
+    }
+
     fn table(&self, index: &str) -> Result<(ObjectTable, Vec<String>), DataError> {
         let parts = index_names(index, &self.text_table(index)?)?;
         let mut table = ObjectTable::new();
@@ -465,6 +513,27 @@ mod tests {
         assert_eq!(table.get(101).unwrap().type_ids, [1, 1, 0, 0]);
         assert!(table.get(102).is_none());
         assert_eq!(table.iter().map(|r| r.id).collect::<Vec<_>>(), [100, 101]);
+    }
+
+    #[test]
+    fn a_name_is_chosen_as_the_client_chooses_it() {
+        let text = [
+            "1\tSN_A\t\t\t\t\t\t\tBloody Strike",
+            // Column 8 is "0": the first Latin text after it.
+            "1\tSN_B\t\t\t\t\t\t\t0\t\tWind Cut",
+            // Nothing from column 8 on: the first from column 3.
+            "1\tSN_C\t\t\u{d55c}\tHeavy Blow",
+            // A later row of the same key, a row out of service, no text.
+            "1\tSN_A\t\t\t\t\t\t\tOther",
+            "0\tSN_D\t\t\t\t\t\t\tHidden",
+            "1\tSN_E\t\t\t\t\t\t\t0",
+        ]
+        .join("\r\n");
+        let names = name_table("t", &utf16(&text)).unwrap();
+        assert_eq!(names.get("SN_A").map(String::as_str), Some("Bloody Strike"));
+        assert_eq!(names.get("SN_B").map(String::as_str), Some("Wind Cut"));
+        assert_eq!(names.get("SN_C").map(String::as_str), Some("Heavy Blow"));
+        assert_eq!(names.len(), 3);
     }
 
     #[test]

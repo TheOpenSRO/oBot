@@ -24,6 +24,9 @@ const COL_MASTERY: usize = 34;
 const COL_MASTERY_LEVEL: usize = 36;
 const COL_LEARN_SP: usize = 46;
 const COL_CONSUME_MP: usize = 53;
+/// The skill's name, as a key of the skill-name table (`UI_SkillName`, an
+/// `SN_SKILL_*` key: OpenSRO's client, `ui/hud/hud_panels.gd`).
+const COL_NAME: usize = 62;
 /// The exporter takes a row for a skill only when it reaches past this
 /// column.
 const COL_LAST: usize = 62;
@@ -53,6 +56,9 @@ pub struct SkillRow {
     pub learn_sp: u32,
     /// The mana a use costs.
     pub mana: u32,
+    /// The key of the skill's name in the skill-name table
+    /// ([`crate::SKILL_NAMES`]).
+    pub name_key: String,
 }
 
 /// The skill table: every row of every part file, by id.
@@ -121,7 +127,13 @@ impl SkillTable {
             mastery_level: number(cols, COL_MASTERY_LEVEL)?,
             learn_sp: number(cols, COL_LEARN_SP)?,
             mana: number(cols, COL_CONSUME_MP)?,
+            name_key: tables::strip(cols.get(COL_NAME)?).to_owned(),
         })
+    }
+
+    /// Adds one row, in place of any of the same id.
+    pub fn insert(&mut self, row: SkillRow) {
+        self.rows.insert(row.id, row);
     }
 
     /// The row of an id.
@@ -213,6 +225,7 @@ mod tests {
                 mastery_level: 12,
                 learn_sp: 15,
                 mana: 98,
+                name_key: "0".to_owned(),
             })
         );
         let plain = table.get(32).unwrap();

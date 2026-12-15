@@ -18,10 +18,10 @@ map = "/path/to/Map.pk2"
 [hunt]
 monsters = "any"           # the default; or one monster's name
 area = { x = -200.0, z = -880.0, radius = 250.0 }
-skills = [{ id = 3 }, { id = 41, reuse_seconds = 4.0 }]
+skills = [{ name = "Strike Smash" }, { id = 41, reuse_seconds = 4.0 }]
 
 [buffs]
-skills = [113]
+skills = ["Castle Shield", 113]
 
 [loot]
 gold_only = false
@@ -147,8 +147,8 @@ answer it, and oBot says that too and plays.
 | `hunt.skip_ranks` | Ranks of monsters to leave alone: `"champion"`, `"unique"`, `"giant"`, `"titan"`, `"elite"`, as the server tells a monster's rank. One that strikes the character is still fought. |
 | `hunt.prefer` | Names of monsters to hunt before the others, the nearest of them first. |
 | `hunt.area` | Fight only inside this circle, and walk back to its centre when it is empty. Either as the game's minimap shows it, `{ x = 6452.0, y = 786.0, radius = 50.0 }`: the centre's X and Y, and the radius in the same units, a tenth of the map's; it is placed in the zone the character is in, and nothing is inside it in a dungeon, where the minimap shows no X and Y. Or in the map's own units, `{ x = 200.0, z = 2700.0, radius = 500.0 }`, in the frame the server names, as `obot nav` takes them. |
-| `hunt.skills` | Skills to use on the monster, the preferred first, by their id in the game's skill table. `reuse_seconds` goes before the reuse time in the game files. |
-| `buffs.skills` | Skills whose buff is kept on the character. |
+| `hunt.skills` | Skills to use on the monster, the preferred first: each `{ id = 3 }`, its id in the game's skill table, or `{ name = "Strike Smash" }`, its name as the game shows it or its code name (`SKILL_...`), in any case. A name stands for every level of the skill, and the highest the character knows is used: OpenSRO's server keeps every level a character learned. A name needs `game.media`, which holds the names; oBot tells at the start how many levels it found. `reuse_seconds` goes before the reuse time in the game files. |
+| `buffs.skills` | Skills whose buff is kept on the character, each an id (`113`) or a name (`"Castle Shield"`), as for `hunt.skills`. |
 | `loot.gold_only` | Pick up gold and leave every item. |
 | `loot.skip` | Item ids to leave lying. |
 | `loot.leave` | Kinds of item to leave lying: `"equipment"`, `"potions"` (those that restore health or mana), `"return_scrolls"`, `"other"` (everything else). Gold is always picked up. Needs `game.media`. |

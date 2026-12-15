@@ -10,9 +10,11 @@ monsters = "any"
 # empty: its centre's X and Y as the minimap shows them, and its radius in
 # the same units.
 #area = { x = 6400.0, y = 1000.0, radius = 30.0 }
-# Skills to use on the monster, the preferred first, by their id in the
-# game's skill table. Without any, the plain attack.
-#skills = [{ id = 3 }, { id = 41, reuse_seconds = 4.0 }]
+# Skills to use on the monster, the preferred first, by their name as the
+# game shows it or by their id in the game's skill table (the Bot window
+# lists the character's). A name uses the highest level the character
+# knows. Without any, the plain attack.
+#skills = [{ name = "Strike Smash" }, { id = 41, reuse_seconds = 4.0 }]
 
 [loot]
 # true: pick up gold and leave every item.
@@ -25,9 +27,9 @@ gold_only = false
 health_below = 60
 mana_below = 30
 
-# Skills whose buff is kept on the character.
+# Skills whose buff is kept on the character, by name or id.
 #[buffs]
-#skills = [113]
+#skills = ["Castle Shield", 113]
 
 # A dead character asks to be revived at its return point.
 #[revive]

@@ -45,6 +45,9 @@ struct Slot {
     used_at: Option<Duration>,
     /// The mana a cast costs, when the caller knows it.
     mana: Option<u32>,
+    /// The ids of the same skill's higher levels: the slot is passed over
+    /// while the character knows one of them.
+    higher: Vec<i64>,
 }
 
 /// The buff-keeping behaviour. See the module text.
@@ -68,7 +71,21 @@ impl Buffs {
             news: None,
             used_at: None,
             mana: None,
+            higher: Vec::new(),
         });
+        self
+    }
+
+    /// Tells that added skills are levels of one skill, the highest first:
+    /// only the highest the character knows is cast. (OpenSRO's server
+    /// keeps every level a character learned as known: `skill.Store`'s
+    /// `Learn` adds the level and keeps the ones before it.)
+    pub fn same_skill(mut self, levels: &[i64]) -> Self {
+        for (i, id) in levels.iter().enumerate() {
+            for slot in self.skills.iter_mut().filter(|s| s.id == *id) {
+                slot.higher = levels[..i].to_vec();
+            }
+        }
         self
     }
 
@@ -142,6 +159,7 @@ impl Behaviour for Buffs {
                 && s.used_at.is_none()
                 && now >= s.ready_at
                 && world.knows_skill(s.id)
+                && !s.higher.iter().any(|h| world.knows_skill(*h))
                 && !world.has_buff(s.id)
                 && s.mana
                     .is_none_or(|cost| world.mana().is_none_or(|m| m.current >= cost))
@@ -208,6 +226,18 @@ mod tests {
             tokens: vec![1],
         });
         assert_eq!(buffs.decide(&world, secs(60.0)), cast(7));
+    }
+
+    #[test]
+    fn of_the_levels_of_one_skill_casts_the_highest_known() {
+        let world = world(&[10, 11]);
+        let mut buffs = Buffs::new()
+            .with_skill(12)
+            .with_skill(11)
+            .with_skill(10)
+            .same_skill(&[12, 11, 10]);
+        assert_eq!(buffs.decide(&world, secs(0.0)), cast(11));
+        assert_eq!(buffs.decide(&world, secs(0.1)), None);
     }
 
     #[test]

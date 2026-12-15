@@ -378,6 +378,11 @@ pub enum GameEvent {
         /// Its level; 0 when the server does not know it.
         level: u32,
     },
+    /// The character earned experience: what one kill of its own gave.
+    ExpGained {
+        /// How much.
+        exp: i64,
+    },
     /// A body in view died.
     EntityDied {
         /// Its id.

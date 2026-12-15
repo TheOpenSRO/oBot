@@ -5,7 +5,7 @@
 //! out, in the same framing. Both are what a program beside the client
 //! exchanges with the client's bot bridge.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -13,6 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use obot_app::narrate::{action_words, Narrator};
+use obot_app::stats::Stats;
 use obot_app::{GameFiles, Profile};
 use obot_core::{Bot, RunState};
 use obot_link_clientless::bridge::Arrival;
@@ -90,6 +91,9 @@ pub struct Embedded {
     stage: Stage,
     wires: Arc<Mutex<Wires>>,
     lines: Lines,
+    stats: Stats,
+    /// Every skill's name and level in the game files, by id.
+    skill_list: BTreeMap<i64, (String, u32)>,
 }
 
 impl Embedded {
@@ -139,6 +143,8 @@ impl Embedded {
             },
             wires,
             lines,
+            stats: Stats::default(),
+            skill_list: BTreeMap::new(),
         })
     }
 
@@ -167,7 +173,9 @@ impl Embedded {
         let Some(link) = link.take() else {
             return Err("the bot was made twice".to_owned());
         };
+        self.skill_list = prepared.skill_list();
         let mut bot = prepared.bot(*link);
+        bot.add_behaviour(self.stats.behaviour());
         let narrated = self.lines.clone();
         bot.add_behaviour(Box::new(Narrator::new(move |line| narrated.say(line))));
         if *wanted {
@@ -231,6 +239,30 @@ impl Embedded {
                 .map(str::to_owned)
                 .collect(),
         }
+    }
+
+    /// What this run came to, as (what, how much) pairs.
+    pub fn stats(&self) -> Vec<(String, String)> {
+        self.stats.lines()
+    }
+
+    /// The skills the character knows: id, name and level, by id; none
+    /// while the game files are read.
+    pub fn skills(&self) -> Vec<(i64, String, u32)> {
+        let Stage::Ready(bot) = &self.stage else {
+            return Vec::new();
+        };
+        bot.world()
+            .skills()
+            .map(|id| {
+                let (name, level) = self
+                    .skill_list
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| (format!("skill {id}"), 0));
+                (id, name, level)
+            })
+            .collect()
     }
 
     /// The lines said since the last call.

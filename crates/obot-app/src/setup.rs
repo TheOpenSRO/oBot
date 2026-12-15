@@ -9,7 +9,7 @@ use obot_core::{
 use obot_link_clientless::{ClientlessLink, Session};
 
 use crate::map::{Background, MapFiles, Pathfinder};
-use crate::profile::Profile;
+use crate::profile::{Profile, SkillRef};
 use crate::tables::Tables;
 
 /// The behaviours a profile asks for, and what there is to tell about
@@ -22,6 +22,21 @@ pub struct Setup {
     pub notes: Vec<String>,
 }
 
+/// The ids a skill's name stands for in the game files, every level of it,
+/// the highest first; it is told what was found.
+fn skill_ids(tables: Option<&Tables>, name: &str, notes: &mut Vec<String>) -> Vec<i64> {
+    let ids = tables.map(|t| t.skills_named(name)).unwrap_or_default();
+    if ids.is_empty() {
+        notes.push(format!("no skill is named \"{name}\" in your game files"));
+    } else {
+        notes.push(format!(
+            "\"{name}\" is {} level(s) of a skill in your game files; the one the character knows is used",
+            ids.len()
+        ));
+    }
+    ids
+}
+
 /// Builds the behaviours of a profile. `tables` are the player's game
 /// files, when the profile names them: reuse times, mana costs and which
 /// items are potions come from there.
@@ -30,9 +45,15 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
     let mut notes = Vec::new();
     let skill_table = tables.and_then(|t| t.skills.as_ref());
     // What the game files say of a skill: its reuse time and its mana cost.
-    let mut facts = |id: i64| {
+    // `tell`: say it, for a skill the profile names by its id.
+    let facts = |id: i64, notes: &mut Vec<String>, tell: bool| {
         let row = u32::try_from(id).ok().and_then(|id| skill_table?.get(id));
         match row {
+            Some(row) if !tell => {
+                let reuse =
+                    (row.reuse_ms > 0).then(|| Duration::from_millis(u64::from(row.reuse_ms)));
+                Some((reuse, row.mana))
+            }
             Some(row) => {
                 notes.push(format!(
                     "skill {id} is {} in your game files: reuse {:.1} s, {} mana",
@@ -45,7 +66,7 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                 Some((reuse, row.mana))
             }
             None => {
-                if skill_table.is_some() {
+                if tell && skill_table.is_some() {
                     notes.push(format!("skill {id} is not in your game files"));
                 }
                 None
@@ -55,11 +76,18 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
 
     if !profile.buffs.skills.is_empty() {
         let mut buffs = Buffs::new();
-        for id in &profile.buffs.skills {
-            buffs = buffs.with_skill(*id);
-            if let Some((_, mana)) = facts(*id) {
-                buffs = buffs.skill_mana(*id, mana);
+        for skill in &profile.buffs.skills {
+            let (ids, tell) = match skill {
+                SkillRef::Id(id) => (vec![*id], true),
+                SkillRef::Name(name) => (skill_ids(tables, name, &mut notes), false),
+            };
+            for id in &ids {
+                buffs = buffs.with_skill(*id);
+                if let Some((_, mana)) = facts(*id, &mut notes, tell) {
+                    buffs = buffs.skill_mana(*id, mana);
+                }
             }
+            buffs = buffs.same_skill(&ids);
         }
         out.push(Box::new(buffs));
     }
@@ -81,16 +109,24 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                     .copied(),
             );
         for skill in &wanted.skills {
-            let known = facts(skill.id);
-            // A reuse time in the profile goes before the files'.
-            let reuse = skill
-                .reuse_seconds
-                .map(Duration::from_secs_f32)
-                .or(known.and_then(|k| k.0));
-            hunt = hunt.with_skill(skill.id, reuse);
-            if let Some((_, mana)) = known {
-                hunt = hunt.skill_mana(skill.id, mana);
+            let (ids, tell) = match (skill.id, &skill.name) {
+                (Some(id), _) => (vec![id], true),
+                (None, Some(name)) => (skill_ids(tables, name, &mut notes), false),
+                (None, None) => (Vec::new(), false),
+            };
+            for &id in &ids {
+                let known = facts(id, &mut notes, tell);
+                // A reuse time in the profile goes before the files'.
+                let reuse = skill
+                    .reuse_seconds
+                    .map(Duration::from_secs_f32)
+                    .or(known.and_then(|k| k.0));
+                hunt = hunt.with_skill(id, reuse);
+                if let Some((_, mana)) = known {
+                    hunt = hunt.skill_mana(id, mana);
+                }
             }
+            hunt = hunt.same_skill(&ids);
         }
         if let Some(area) = wanted.area {
             hunt = match (area.z, area.y) {
@@ -378,6 +414,15 @@ pub fn prepare_with(profile: &Profile, files: GameFiles) -> Result<Prepared, Str
 }
 
 impl Prepared {
+    /// Every skill's name and level in the game files, by id; empty
+    /// without the game files.
+    pub fn skill_list(&self) -> std::collections::BTreeMap<i64, (String, u32)> {
+        self.tables
+            .as_ref()
+            .map(Tables::skill_list)
+            .unwrap_or_default()
+    }
+
     /// The bot of a character that is in the world, stopped.
     pub fn bot(self, mut link: ClientlessLink) -> Bot<ClientlessLink> {
         if let Some(tables) = self.tables {

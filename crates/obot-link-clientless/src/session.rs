@@ -1955,6 +1955,10 @@ impl ClientlessLink {
             critical: r.player_critical,
         });
         if r.monster_died {
+            if r.exp_gained > 0 {
+                self.events
+                    .push_back(GameEvent::ExpGained { exp: r.exp_gained });
+            }
             // As with the death message: dead is also gone.
             if self.monsters.remove(&raw).is_some() {
                 self.events.push_back(GameEvent::EntityDied { id });
@@ -4196,6 +4200,7 @@ mod tests {
                     damage: 70,
                     critical: false,
                 },
+                GameEvent::ExpGained { exp: 12 },
                 GameEvent::EntityDied { id: wolf },
                 GameEvent::EntityGone { id: wolf },
                 GameEvent::Disconnected,

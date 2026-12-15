@@ -409,6 +409,7 @@ message Event {
     PetRefused pet_refused = 43;
     Struck struck = 44;
     EntityRank entity_rank = 45;
+    ExpGained exp_gained = 46;
   }
 }
 
@@ -454,6 +455,11 @@ message AttackLanded {
   EntityId target = 1;
   uint32 damage = 2;
   bool critical = 3;
+}
+
+// The character earned experience: what one kill of its own gave.
+message ExpGained {
+  int64 exp = 1;
 }
 
 // A monster's rank and level, as the server tells them.

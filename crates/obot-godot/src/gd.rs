@@ -154,6 +154,32 @@ impl OBotEmbedded {
         packed(names.unwrap_or_default())
     }
 
+    /// What this run came to, for the game's window: one line each, what
+    /// and how much separated by a tab ("Kills\t15 (75 an hour)").
+    #[func]
+    fn stats(&self) -> PackedStringArray {
+        let lines = self.host.as_ref().map(|host| {
+            host.stats()
+                .into_iter()
+                .map(|(what, much)| format!("{what}\t{much}"))
+                .collect()
+        });
+        packed(lines.unwrap_or_default())
+    }
+
+    /// The skills the character knows, for the game's window: one line
+    /// each, its id, name and level separated by tabs.
+    #[func]
+    fn skills(&self) -> PackedStringArray {
+        let lines = self.host.as_ref().map(|host| {
+            host.skills()
+                .into_iter()
+                .map(|(id, name, level)| format!("{id}\t{name}\t{level}"))
+                .collect()
+        });
+        packed(lines.unwrap_or_default())
+    }
+
     /// The lines said since the last call, for the game's window.
     #[func]
     fn take_lines(&mut self) -> PackedStringArray {

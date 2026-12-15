@@ -14,6 +14,7 @@ pub mod narrate;
 pub mod plugins;
 pub mod profile;
 pub mod setup;
+pub mod stats;
 pub mod tables;
 
 pub use profile::Profile;

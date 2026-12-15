@@ -1,6 +1,8 @@
 //! The tables of the player's own game files.
 
-use obot_data::{Media, ObjectTable, SkillTable};
+use std::collections::BTreeMap;
+
+use obot_data::{Media, ObjectTable, SkillRow, SkillTable};
 use obot_link_clientless::spawn::RefTypes;
 
 /// The object and item tables of the player's own game files, as the link
@@ -15,6 +17,9 @@ pub struct Tables {
     /// Why the skill table was not read, when it was not. The world is
     /// read without it, so this is told and is not a failure.
     pub skills_problem: Option<String>,
+    /// The names of skills, by key; empty when the table could not be
+    /// read.
+    pub skill_names: BTreeMap<String, String>,
 }
 
 impl Tables {
@@ -27,11 +32,14 @@ impl Tables {
             Ok((skills, _)) => (Some(skills), None),
             Err(e) => (None, Some(e.to_string())),
         };
+        // Without the names a skill is known by its id and code name.
+        let skill_names = media.skill_names().unwrap_or_default();
         Ok(Tables {
             objects,
             items,
             skills,
             skills_problem,
+            skill_names,
         })
     }
 }
@@ -74,6 +82,48 @@ impl Tables {
                 (leave.contains(&kind) || low) && !(seals && seal)
             })
             .map(|row| i64::from(row.id))
+            .collect()
+    }
+
+    /// A skill's name as the game shows it, or its code name when the
+    /// name table has none.
+    pub fn skill_name(&self, row: &SkillRow) -> String {
+        self.skill_names
+            .get(&row.name_key)
+            .cloned()
+            .unwrap_or_else(|| row.code_name.clone())
+    }
+
+    /// The ids of every level of the skills of this name, as the game
+    /// shows it or as their code name, compared without regard to ASCII
+    /// case: the highest level first.
+    pub fn skills_named(&self, name: &str) -> Vec<i64> {
+        let name = name.trim();
+        let Some(skills) = &self.skills else {
+            return Vec::new();
+        };
+        let mut found: Vec<&SkillRow> = skills
+            .iter()
+            .filter(|row| {
+                row.code_name.eq_ignore_ascii_case(name)
+                    || self
+                        .skill_names
+                        .get(&row.name_key)
+                        .is_some_and(|shown| shown.eq_ignore_ascii_case(name))
+            })
+            .collect();
+        found.sort_by(|a, b| b.level.cmp(&a.level).then(a.id.cmp(&b.id)));
+        found.into_iter().map(|row| i64::from(row.id)).collect()
+    }
+
+    /// Every skill's name and level, by id.
+    pub fn skill_list(&self) -> BTreeMap<i64, (String, u32)> {
+        let Some(skills) = &self.skills else {
+            return BTreeMap::new();
+        };
+        skills
+            .iter()
+            .map(|row| (i64::from(row.id), (self.skill_name(row), row.level)))
             .collect()
     }
 
@@ -174,6 +224,7 @@ mod tests {
             items,
             skills: None,
             skills_problem: None,
+            skill_names: BTreeMap::new(),
         };
         let left = |leave: &[ItemKind], degree, seals| tables.items_left(leave, degree, seals);
         assert_eq!(left(&[], 0, true), Vec::<i64>::new());
@@ -184,5 +235,43 @@ mod tests {
         assert_eq!(left(&[ItemKind::ReturnScroll], 0, true), [5]);
         assert_eq!(ItemKind::named("potions"), Some(ItemKind::Potion));
         assert_eq!(ItemKind::named("gold"), None);
+    }
+
+    #[test]
+    fn finds_every_level_of_a_skill_by_its_name_or_code_name() {
+        let skill = |id: u32, level: u32, code: &str, key: &str| SkillRow {
+            id,
+            group: 1,
+            code_name: code.to_owned(),
+            level,
+            reuse_ms: 0,
+            range: 0,
+            target_required: true,
+            mastery: 0,
+            mastery_level: 0,
+            learn_sp: 0,
+            mana: 0,
+            name_key: key.to_owned(),
+        };
+        let mut skills = SkillTable::new();
+        skills.insert(skill(10, 1, "SKILL_A_01", "SN_A"));
+        skills.insert(skill(11, 2, "SKILL_A_02", "SN_A"));
+        skills.insert(skill(12, 3, "SKILL_A_03", "SN_A"));
+        skills.insert(skill(20, 1, "SKILL_B_01", "SN_B"));
+        let tables = Tables {
+            objects: ObjectTable::new(),
+            items: ObjectTable::new(),
+            skills: Some(skills),
+            skills_problem: None,
+            skill_names: [("SN_A".to_owned(), "Wind Cut".to_owned())].into(),
+        };
+        assert_eq!(tables.skills_named("wind cut"), [12, 11, 10]);
+        assert_eq!(tables.skills_named(" Wind Cut "), [12, 11, 10]);
+        assert_eq!(tables.skills_named("skill_b_01"), [20]);
+        assert!(tables.skills_named("Heavy Blow").is_empty());
+        // A name the table lacks is the code name.
+        let list = tables.skill_list();
+        assert_eq!(list.get(&11), Some(&("Wind Cut".to_owned(), 2)));
+        assert_eq!(list.get(&20), Some(&("SKILL_B_01".to_owned(), 1)));
     }
 }

@@ -786,6 +786,7 @@ impl World {
             // What an attack did to a body comes in events of its own.
             GameEvent::AttackLanded { .. }
             | GameEvent::Struck { .. }
+            | GameEvent::ExpGained { .. }
             | GameEvent::AttackRefused { .. }
             | GameEvent::PickedUp { .. }
             | GameEvent::PickUpRefused { .. }

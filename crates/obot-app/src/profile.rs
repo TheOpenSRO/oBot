@@ -207,22 +207,35 @@ pub struct Area {
 }
 
 /// One skill to hunt with.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillUse {
     /// The skill's id in the game's skill table.
-    pub id: i64,
+    pub id: Option<i64>,
+    /// Or its name, as the game shows it or as its code name: every level
+    /// of it, the one the character knows used.
+    pub name: Option<String>,
     /// Its reuse time, to go before the one in the game files.
     pub reuse_seconds: Option<f32>,
+}
+
+/// A skill, by its id or by its name.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum SkillRef {
+    /// Its id in the game's skill table.
+    Id(i64),
+    /// Its name, as the game shows it or as its code name.
+    Name(String),
 }
 
 /// The buffs to keep up.
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct BuffsProfile {
-    /// The skills whose buffs to keep on the character.
+    /// The skills whose buffs to keep on the character, by id or name.
     #[serde(default)]
-    pub skills: Vec<i64>,
+    pub skills: Vec<SkillRef>,
 }
 
 /// Picking up.
@@ -518,20 +531,48 @@ impl Profile {
                 }
             }
             for skill in &hunt.skills {
-                id("hunt.skills", skill.id)?;
+                match (skill.id, &skill.name) {
+                    (Some(skill_id), None) => id("hunt.skills", skill_id)?,
+                    (None, Some(name)) => named("a name in hunt.skills", name)?,
+                    _ => return Err(
+                        "the profile: a skill in hunt.skills has an id or a name: one of the two"
+                            .to_owned(),
+                    ),
+                }
                 if skill
                     .reuse_seconds
                     .is_some_and(|s| !s.is_finite() || s <= 0.0 || s > 86_400.0)
                 {
                     return Err(format!(
                         "the profile: skill {} has a reuse time that is none",
-                        skill.id
+                        skill
+                            .name
+                            .clone()
+                            .unwrap_or_else(|| skill.id.unwrap_or_default().to_string())
                     ));
                 }
             }
         }
         for skill in &self.buffs.skills {
-            id("buffs.skills", *skill)?;
+            match skill {
+                SkillRef::Id(skill_id) => id("buffs.skills", *skill_id)?,
+                SkillRef::Name(name) => named("a name in buffs.skills", name)?,
+            }
+        }
+        let by_name = self
+            .buffs
+            .skills
+            .iter()
+            .any(|s| matches!(s, SkillRef::Name(_)))
+            || self
+                .hunt
+                .as_ref()
+                .is_some_and(|h| h.skills.iter().any(|s| s.name.is_some()));
+        if by_name && self.game.media.is_none() {
+            return Err(
+                "the profile: a skill given by its name needs game.media, which holds the names"
+                    .to_owned(),
+            );
         }
         if let Some(loot) = &self.loot {
             for item in &loot.skip {
@@ -736,7 +777,13 @@ mod tests {
             .join("\n");
         let profile = Profile::parse_embedded(&all, "Bo", Some("Media.pk2"), None).unwrap();
         assert_eq!(profile.hunt.unwrap().skills.len(), 2);
-        assert_eq!(profile.buffs.skills, vec![113]);
+        assert_eq!(
+            profile.buffs.skills,
+            vec![
+                SkillRef::Name("Castle Shield".to_owned()),
+                SkillRef::Id(113)
+            ]
+        );
         assert!(profile.revive.is_some() && profile.pets.is_some());
         assert_eq!(profile.party.unwrap().friends, vec!["Name".to_owned()]);
     }
@@ -761,16 +808,18 @@ mod tests {
             hunt.skills,
             [
                 SkillUse {
-                    id: 3,
+                    id: Some(3),
+                    name: None,
                     reuse_seconds: None
                 },
                 SkillUse {
-                    id: 41,
+                    id: Some(41),
+                    name: None,
                     reuse_seconds: Some(4.5)
                 },
             ]
         );
-        assert_eq!(profile.buffs.skills, [113]);
+        assert_eq!(profile.buffs.skills, [SkillRef::Id(113)]);
         let loot = profile.loot.unwrap();
         assert_eq!((loot.gold_only, loot.skip), (false, vec![4]));
         assert_eq!(
@@ -859,6 +908,19 @@ mod tests {
             })
         );
         let base = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n";
+        // Skills by name.
+        let named = Profile::parse(&format!(
+            "{base}[game]\nmedia = \"m.pk2\"\n[hunt]\nskills = [{{ name = \"Bloody Strike\" }}]\n[buffs]\nskills = [113, \"Grass Walk\"]\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            named.buffs.skills,
+            [SkillRef::Id(113), SkillRef::Name("Grass Walk".to_owned())]
+        );
+        assert_eq!(
+            named.hunt.unwrap().skills[0].name.as_deref(),
+            Some("Bloody Strike")
+        );
         // An area as the minimap shows it.
         let game = Profile::parse(&format!(
             "{base}[hunt]\narea = {{ x = 6452.0, y = 786.0, radius = 50.0 }}\n"
@@ -1001,6 +1063,11 @@ mod tests {
         let base = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n";
         for more in [
             "[hunt]\nskills = [{ id = 0 }]\n",
+            "[hunt]\nskills = [{ id = 3, name = \"X\" }]\n",
+            "[hunt]\nskills = [{ reuse_seconds = 2.0 }]\n",
+            "[hunt]\nskills = [{ name = \"X\" }]\n",
+            "[buffs]\nskills = [\"Grass Walk\"]\n",
+            "[game]\nmedia = \"m.pk2\"\n[buffs]\nskills = [\" \"]\n",
             "[hunt]\nskills = [{ id = 3, reuse_seconds = 0.0 }]\n",
             "[hunt]\narea = { x = 1.0, z = 2.0, radius = 0.0 }\n",
             "[hunt]\nmonsters = \" \"\n",

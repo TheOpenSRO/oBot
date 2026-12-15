@@ -119,6 +119,9 @@ struct SkillSlot {
     news: Option<SkillNews>,
     /// The mana a use costs, when the caller knows it.
     mana: Option<u32>,
+    /// The ids of the same skill's higher levels: the slot is passed over
+    /// while the character knows one of them.
+    higher: Vec<i64>,
 }
 
 /// How far a monster's point may be from the point last walked to before
@@ -227,7 +230,21 @@ impl Hunt {
             set_aside: false,
             news: None,
             mana: None,
+            higher: Vec::new(),
         });
+        self
+    }
+
+    /// Tells that added skills are levels of one skill, the highest first:
+    /// only the highest the character knows is used. (OpenSRO's server
+    /// keeps every level a character learned as known: `skill.Store`'s
+    /// `Learn` adds the level and keeps the ones before it.)
+    pub fn same_skill(mut self, levels: &[i64]) -> Self {
+        for (i, id) in levels.iter().enumerate() {
+            for slot in self.skills.iter_mut().filter(|s| s.id == *id) {
+                slot.higher = levels[..i].to_vec();
+            }
+        }
         self
     }
 
@@ -625,6 +642,7 @@ impl Behaviour for Hunt {
             !s.set_aside
                 && now >= s.ready_at
                 && world.knows_skill(s.id)
+                && !s.higher.iter().any(|h| world.knows_skill(*h))
                 && s.mana
                     .is_none_or(|cost| world.mana().is_none_or(|m| m.current >= cost))
         }) {
@@ -1055,6 +1073,29 @@ mod tests {
                 target: wolf
             })
         );
+    }
+
+    #[test]
+    fn of_the_levels_of_one_skill_uses_the_highest_known() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 3.0, 0.0);
+        knowing(&mut world, &[10, 11]);
+        let mut hunt = Hunt::any()
+            .with_skill(12, None)
+            .with_skill(11, None)
+            .with_skill(10, None)
+            .same_skill(&[12, 11, 10]);
+        let mut used = Vec::new();
+        for tenth in 0..30 {
+            if let Some(Action::UseSkill { skill, target }) =
+                hunt.decide(&world, secs(tenth as f32 / 10.0))
+            {
+                assert_eq!(target, wolf);
+                used.push(skill);
+            }
+        }
+        assert!(used.contains(&11), "{used:?}");
+        assert!(!used.contains(&10) && !used.contains(&12), "{used:?}");
     }
 
     fn knowing(world: &mut World, skills: &[i64]) {
