@@ -52,6 +52,9 @@ of them.
 | `crates/obot-api` | The API `obot.v1`: schema, server, client. |
 | `crates/obot-cli` | The `obot` program. |
 | `crates/obot-gui` | The desktop app, an API client. |
+| `crates/obot-plugin-host` | Runs WebAssembly plugins as behaviours, in a sandbox. |
+| `crates/obot-plugin` | What a plugin in Rust is written against. |
+| `crates/obot-plugin-example` | An example plugin, built for `wasm32-unknown-unknown`. |
 | `docs/` | Architecture and the feature checklist. |
 
 ## Changes that belong in OpenSRO

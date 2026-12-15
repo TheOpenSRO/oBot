@@ -1,0 +1,26 @@
+[package]
+name = "obot-plugin-example"
+description = "An example plugin for oBot: it tells whoever whispers '!where' where the character is"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib is the plugin file oBot loads, built for wasm32-unknown-unknown;
+# rlib lets the plugin's logic be tested on the machine it is written on.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+obot-plugin = { path = "../obot-plugin" }
+
+# Not the workspace's lints: those forbid `unsafe_code`, and the functions a
+# plugin exports under fixed names count as unsafe to declare. This crate
+# has that one use of it, written by `obot_plugin::export!`.
+[lints.rust]
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

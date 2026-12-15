@@ -25,6 +25,7 @@ obot-data = { path = "crates/obot-data" }
 obot-app = { path = "crates/obot-app" }
 obot-nav = { path = "crates/obot-nav" }
 obot-api = { path = "crates/obot-api" }
+obot-plugin-host = { path = "crates/obot-plugin-host" }
 obot-link-clientless = { path = "crates/obot-link-clientless" }
 
 [profile.release]

@@ -353,6 +353,7 @@ pub fn event_words(event: &pb::Event) -> String {
 }
 
 /// What a refusal by the API says.
+#[cfg(feature = "rpc")]
 pub fn refusal_words(status: &tonic::Status) -> String {
     format!(
         "the bot's API answered {:?}: {}",

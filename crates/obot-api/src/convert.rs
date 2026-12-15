@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use obot_core::{
-    Action, Buff, ChatChannel, Entity, EntityId, EntityKind, Gauge, GroundItem, IdSpace,
+    Action, Buff, ChatChannel, Entity, EntityId, EntityKind, GameEvent, Gauge, GroundItem, IdSpace,
     Invitation, Party, PartyFlags, Pet, PetKind, PickUpRefusal, Position, RepairRefusal, RunState,
     World,
 };
@@ -424,6 +424,154 @@ pub fn action_from(request: &pb::ActRequest) -> Result<Action, String> {
         A::PetRecall(pet) => Ok(Action::PetRecall {
             pet: entity_id_from(pet)?,
         }),
+    }
+}
+
+/// Something that happened, as the schema tells it, for what is told as it
+/// happened. What only changes the character, the bag or a body in view
+/// gives `None`: the status, the inventory and the entities show it.
+pub fn event(event: GameEvent) -> Option<pb::event::Event> {
+    use pb::event::Event as E;
+    match event {
+        GameEvent::BuffStarted {
+            owner,
+            skill,
+            token,
+            remaining,
+        } => Some(E::BuffStarted(pb::BuffStarted {
+            owner: Some(entity_id(owner)),
+            buff: Some(pb::Buff {
+                skill,
+                token,
+                remaining_seconds: remaining.map(|r| r.as_secs_f32()),
+            }),
+        })),
+        GameEvent::BuffEnded { owner, tokens } => Some(E::BuffEnded(pb::BuffEnded {
+            owner: Some(entity_id(owner)),
+            tokens,
+        })),
+        GameEvent::AttackLanded {
+            target,
+            damage,
+            critical,
+        } => Some(E::AttackLanded(pb::AttackLanded {
+            target: Some(entity_id(target)),
+            damage,
+            critical,
+        })),
+        GameEvent::AttackRefused { target, reason } => Some(E::AttackRefused(pb::AttackRefused {
+            target: target.map(entity_id),
+            reason,
+        })),
+        GameEvent::SkillUsed { skill } => Some(E::SkillUsed(pb::SkillUsed { skill })),
+        GameEvent::SkillRefused { skill, reason } => {
+            Some(E::SkillRefused(pb::SkillRefused { skill, reason }))
+        }
+        GameEvent::SkillLearned { skill } => Some(E::SkillLearned(pb::SkillLearned { skill })),
+        GameEvent::SkillLearnRefused { skill, reason } => {
+            Some(E::SkillLearnRefused(pb::SkillLearnRefused {
+                skill,
+                reason,
+            }))
+        }
+        GameEvent::PickedUp {
+            id,
+            item_id,
+            quantity,
+            gold,
+        } => Some(E::PickedUp(pb::PickedUp {
+            id: Some(entity_id(id)),
+            item_id,
+            quantity,
+            gold,
+        })),
+        GameEvent::PickUpRefused { id, reason } => Some(E::PickUpRefused(pb::PickUpRefused {
+            id: Some(entity_id(id)),
+            reason: pick_up_refusal(reason),
+        })),
+        GameEvent::ItemUsed { slot } => Some(E::ItemUsed(pb::ItemUsed {
+            slot: slot.map(u32::from),
+        })),
+        GameEvent::ItemUseRefused { slot, reason } => Some(E::ItemUseRefused(pb::ItemUseRefused {
+            slot: slot.map(u32::from),
+            reason,
+        })),
+        GameEvent::Bought { item, quantity } => Some(E::Bought(pb::Bought {
+            item_id: item,
+            quantity,
+        })),
+        GameEvent::BuyRefused { item, reason } => Some(E::BuyRefused(pb::BuyRefused {
+            item_id: item,
+            reason,
+        })),
+        GameEvent::Sold { slot, gold } => Some(E::Sold(pb::Sold {
+            slot: slot.map(u32::from),
+            gold,
+        })),
+        GameEvent::SellRefused { slot, reason } => Some(E::SellRefused(pb::SellRefused {
+            slot: slot.map(u32::from),
+            reason,
+        })),
+        GameEvent::Repaired { gold_spent } => Some(E::Repaired(pb::Repaired { gold_spent })),
+        GameEvent::RepairRefused { reason } => Some(E::RepairRefused(pb::RepairRefused {
+            reason: repair_refusal(reason),
+        })),
+        GameEvent::Deposited { slot } => Some(E::Stored(pb::Stored {
+            slot: slot.map(u32::from),
+            withdrawn: false,
+        })),
+        GameEvent::Withdrawn { slot } => Some(E::Stored(pb::Stored {
+            slot: slot.map(u32::from),
+            withdrawn: true,
+        })),
+        GameEvent::DepositRefused { slot, reason } => Some(E::StoreRefused(pb::StoreRefused {
+            slot: slot.map(u32::from),
+            withdrawn: false,
+            reason,
+        })),
+        GameEvent::WithdrawRefused { slot, reason } => Some(E::StoreRefused(pb::StoreRefused {
+            slot: slot.map(u32::from),
+            withdrawn: true,
+            reason,
+        })),
+        GameEvent::Chat {
+            channel,
+            from,
+            text,
+        } => Some(E::Chat(pb::Chat {
+            channel: chat_channel(channel).into(),
+            from,
+            text,
+        })),
+        GameEvent::ChatSent { channel, to, text } => Some(E::ChatSent(pb::ChatSent {
+            channel: chat_channel(channel).into(),
+            to,
+            text,
+        })),
+        GameEvent::ChatRefused { channel, reason } => Some(E::ChatRefused(pb::ChatRefused {
+            channel: chat_channel(channel).into(),
+            reason,
+        })),
+        GameEvent::PartyInvited { by, join, flags } => {
+            Some(E::PartyInvited(invitation(obot_core::Invitation {
+                by,
+                join,
+                flags,
+            })))
+        }
+        GameEvent::PetPicked { pet, item } => Some(E::PetPicked(pb::PetPicked {
+            pet: Some(entity_id(pet)),
+            item: Some(entity_id(item)),
+        })),
+        GameEvent::PetRefused { pet, item, reason } => Some(E::PetRefused(pb::PetRefused {
+            pet: pet.map(entity_id),
+            item: item.map(entity_id),
+            reason,
+        })),
+        GameEvent::PartyRefused { reason } => Some(E::PartyRefused(pb::PartyRefused { reason })),
+        GameEvent::Revived => Some(E::Revived(pb::Revived {})),
+        GameEvent::ReviveRefused { reason } => Some(E::ReviveRefused(pb::ReviveRefused { reason })),
+        _ => None,
     }
 }
 

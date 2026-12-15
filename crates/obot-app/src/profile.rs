@@ -52,6 +52,11 @@
 //! call = [9001, 9002]        # the items whose pets to call out
 //! attack = true              # the fighting pet attacks what the character attacks
 //! fetch = true               # the picking pet fetches what lies on the ground
+//!
+//! [[plugin]]                 # once for each plugin
+//! wasm = "whereami.wasm"     # a plugin compiled to WebAssembly
+//! name = "whereami"          # another name than its own (optional)
+//! priority = 5               # another priority than its own (optional)
 //! ```
 //!
 //! Only `[server]` is needed. A profile holds no password: a key that is
@@ -100,6 +105,9 @@ pub struct Profile {
     pub party: Option<PartyProfile>,
     /// Pets.
     pub pets: Option<PetsProfile>,
+    /// Plugins, in the order they are added to the bot.
+    #[serde(default, rename = "plugin")]
+    pub plugins: Vec<PluginProfile>,
 }
 
 /// Where and as whom to play.
@@ -269,6 +277,18 @@ pub struct PartyProfile {
     pub anyone_invites: bool,
 }
 
+/// A plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginProfile {
+    /// The file of a plugin compiled to WebAssembly.
+    pub wasm: String,
+    /// Another name for the plugin's behaviour than its own.
+    pub name: Option<String>,
+    /// Another priority than its own.
+    pub priority: Option<i32>,
+}
+
 /// Pets.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -353,6 +373,18 @@ impl Profile {
             return Err(
                 "the profile: game.map needs game.data, which holds the map itself".to_owned(),
             );
+        }
+        for plugin in &self.plugins {
+            if plugin.wasm.trim().is_empty() {
+                return Err("the profile: a plugin needs its file, wasm = \"...\"".to_owned());
+            }
+            if let Some(name) = &plugin.name {
+                if !obot_plugin_host::name_is_valid(name) {
+                    return Err(format!(
+                        "the profile: '{name}' is not a name for a plugin: one to thirty-two of a-z, 0-9, '-' and '_'"
+                    ));
+                }
+            }
         }
         if let Some(pets) = &self.pets {
             if pets.call.iter().any(|id| *id <= 0) {
@@ -576,6 +608,39 @@ mod tests {
         assert_eq!(profile.game.data.as_deref(), Some("d.pk2"));
         assert_eq!(profile.game.map.as_deref(), Some("m.pk2"));
         assert!(Profile::parse(&format!("{base}map = \"m.pk2\"\n")).is_err());
+    }
+
+    #[test]
+    fn reads_plugins() {
+        let base = "[server]\nuser = \"u\"\ncharacter = \"c\"\n";
+        assert!(Profile::parse(base).unwrap().plugins.is_empty());
+        let profile = Profile::parse(&format!(
+            "{base}[[plugin]]\nwasm = \"a.wasm\"\n[[plugin]]\nwasm = \"b.wasm\"\nname = \"second\"\npriority = -2\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            profile.plugins,
+            [
+                PluginProfile {
+                    wasm: "a.wasm".to_owned(),
+                    name: None,
+                    priority: None,
+                },
+                PluginProfile {
+                    wasm: "b.wasm".to_owned(),
+                    name: Some("second".to_owned()),
+                    priority: Some(-2),
+                },
+            ]
+        );
+        for bad in [
+            "[[plugin]]\n",
+            "[[plugin]]\nwasm = \" \"\n",
+            "[[plugin]]\nwasm = \"a.wasm\"\nname = \"Not A Name\"\n",
+            "[[plugin]]\nwasm = \"a.wasm\"\nlane = \"body\"\n",
+        ] {
+            assert!(Profile::parse(&format!("{base}{bad}")).is_err(), "{bad}");
+        }
     }
 
     #[test]

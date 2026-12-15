@@ -272,6 +272,8 @@ pub fn enter(
     };
     let setup = behaviours(profile, tables.as_ref(), finder);
     notes.extend(setup.notes);
+    // Before the login: a plugin that cannot be loaded should not cost one.
+    let plugins = crate::plugins::load(profile, &setup.behaviours, &mut notes)?;
 
     let server = &profile.server;
     let mut session = Session::connect(server.addr.as_str(), timeout).map_err(|e| e.to_string())?;
@@ -290,7 +292,7 @@ pub fn enter(
         server.character, entered.zone, entered.x, entered.y, entered.z
     ));
     let mut bot = Bot::new(link);
-    for behaviour in setup.behaviours {
+    for behaviour in setup.behaviours.into_iter().chain(plugins) {
         bot.add_behaviour(behaviour);
     }
     Ok((bot, notes))

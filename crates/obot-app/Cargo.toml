@@ -13,6 +13,7 @@ obot-core = { workspace = true }
 obot-data = { workspace = true }
 obot-nav = { workspace = true }
 obot-link-clientless = { workspace = true }
+obot-plugin-host = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 

@@ -131,16 +131,30 @@ ever worth doing.
 The in-game windows are not this app. They are Godot windows in the OpenSRO
 client's own style, talking to the embedded engine through the same API.
 
-## Plugins (DECIDED)
+## Plugins (Rust BUILT; Python DECIDED)
 
 - **Python:** a separate process speaking the API, with an optional bundled
   interpreter. The bot's binaries then never link libpython, a plugin crash
   cannot take the bot down, and plugins can use any package. Per-event
   latency is the cost; the host filters events so a plugin gets only what it
   subscribed to.
-- **Rust:** in-process as a WebAssembly component (wasmtime, a WIT
-  interface): sandboxed, and one plugin file runs on every platform. A Rust
-  program may also be a plain API client, like any other language.
+- **Rust:** BUILT ([PLUGINS.md](PLUGINS.md)). In-process, compiled to
+  WebAssembly: sandboxed, and one plugin file runs on every platform. A
+  plugin is a behaviour; what it is shown and what it answers are the
+  API's own messages. A Rust program may also be a plain API client, like
+  any other language.
+
+  What was decided here first was a WebAssembly component run by wasmtime
+  behind a WIT interface. What is built is a plain module run by wasmi, an
+  interpreter, with protobuf messages across five calls. The reasons: a
+  WIT interface would have described a second time everything the API's
+  schema describes, and the two would have had to be kept alike; an
+  interpreter written in Rust alone is the same on every target and small
+  enough to go into the game with the embedded bot, where wasmtime brings
+  a code generator; and an interpreter counts what a plugin runs, so the
+  limit on one call is the same on every machine. The cost is speed, which
+  a behaviour asked a few times a second does not need. The engine sees
+  only a `Behaviour`, so the runner can be changed without touching it.
 - OPEN: whether to offer a compatibility layer that lets plugins written for
   other bots' Python interfaces run with small changes.
 
@@ -196,5 +210,7 @@ that.
 | `obot-data` | item, skill, monster tables from the player's archives | BUILT: the object, item and skill tables. The rest DECIDED |
 | `obot-nav` | navmesh path finding | BUILT within one zone's regions: see Navigation |
 | `obot-gui` | desktop app | BUILT in part: see The desktop app |
-| `obot-plugin` | plugin host | DECIDED |
+| `obot-plugin-host` | runs WebAssembly plugins as behaviours | BUILT: see Plugins |
+| `obot-plugin` | what a plugin in Rust is written against | BUILT |
+| `obot-plugin-example` | an example plugin | BUILT |
 | `obot-godot` | GDExtension for the embedded link | DECIDED |

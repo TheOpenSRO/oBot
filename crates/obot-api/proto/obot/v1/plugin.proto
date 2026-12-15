@@ -1,0 +1,51 @@
+// What oBot and a plugin compiled to WebAssembly say to each other. The
+// messages a plugin is shown and answers with are the API's own; these few
+// wrap them. See docs/PLUGINS.md for the calls they travel in.
+
+syntax = "proto3";
+
+package obot.v1;
+
+import "obot/v1/bot.proto";
+
+// Which of the engine's lanes a plugin's actions use. One action goes out
+// per lane per step.
+enum PluginLane {
+  PLUGIN_LANE_UNSPECIFIED = 0;
+  // Things done without interrupting the body: potions, chat, answers.
+  PLUGIN_LANE_INSTANT = 1;
+  // What the body does: walking, attacking, casting, picking up.
+  PLUGIN_LANE_BODY = 2;
+}
+
+// What a plugin says of itself, once, when it is loaded.
+message PluginInfo {
+  // A short name: lower-case letters, digits, '-' and '_'.
+  string name = 1;
+  PluginLane lane = 2;
+  // Higher is asked first within the lane.
+  int32 priority = 3;
+}
+
+// What a plugin is shown when it is asked what to do.
+message PluginTick {
+  // The time since the bot started, in milliseconds.
+  uint64 now_ms = 1;
+  // The character and the bot. The list of behaviours is left empty.
+  Status status = 2;
+  // The bodies in view.
+  repeated Entity entities = 3;
+  // The character's bag.
+  Inventory inventory = 4;
+}
+
+// What a plugin answers a call with.
+message PluginReply {
+  // What to do now. Read only in the answer to a tick.
+  ActRequest act = 1;
+  // The plugin has work under way and keeps its lane in this step even
+  // without an action. Read only in the answer to a tick.
+  bool hold = 2;
+  // Lines for the person running the bot.
+  repeated string log = 3;
+}

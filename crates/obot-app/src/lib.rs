@@ -4,8 +4,10 @@
 //! - [`profile`]: the profile file.
 //! - [`tables`]: the tables of the player's own game files.
 //! - [`setup`]: from a profile to behaviours, and to a bot in the world.
+//! - [`plugins`]: loading the plugins a profile names.
 
 pub mod map;
+pub mod plugins;
 pub mod profile;
 pub mod setup;
 pub mod tables;

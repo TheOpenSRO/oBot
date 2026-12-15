@@ -1,0 +1,18 @@
+[package]
+name = "obot-plugin"
+description = "What a plugin for oBot is written against"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The schema's messages alone: a plugin has no network, and the gRPC
+# parts do not build for WebAssembly.
+obot-api = { path = "../obot-api", default-features = false }
+prost = "0.13"
+
+[lints]
+workspace = true

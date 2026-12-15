@@ -1,0 +1,25 @@
+[package]
+name = "obot-plugin-host"
+description = "Runs oBot's WebAssembly plugins as behaviours, in a sandbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+obot-core = { workspace = true }
+# The schema's messages and their conversions; the host needs no gRPC.
+obot-api = { path = "../obot-api", default-features = false }
+prost = "0.13"
+# An interpreter, in Rust alone: the same on every platform oBot builds
+# for, and small enough to go into the game with the embedded bot.
+wasmi = { version = "2", default-features = false, features = ["std", "validate", "stable", "auto-dispatch"] }
+
+[dev-dependencies]
+# The tests write their plugins as WebAssembly text.
+wat = "1"
+
+[lints]
+workspace = true

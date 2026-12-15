@@ -33,7 +33,8 @@ Early. What is built today:
 | Chat and parties | Says and hears the chat (nearby, whisper, party, guild, union, academy). Answers party invitations by rule (nobody, friends, everybody), invites the players you name when they are near, and follows the party's members, over the API too ([docs/PROFILE.md](docs/PROFILE.md)). Party matching is not read |
 | Pets | Calls out the pets whose items you name, sets the fighting pet on what the character hits and has the picking pet fetch what drops, with the rule that an item is never used when that might put a pet away ([docs/PROFILE.md](docs/PROFILE.md)). Feeding, reviving and the pet's bag are not built |
 | The desktop app (`obot-gui`) | A window onto a served bot, speaking only the API: the character, a map of the bodies in view with click-to-walk, a list of them with attack and pick-up, the bag, and a log of what happens ([docs/GUI.md](docs/GUI.md)). Settings, item names and a map picture are not in it yet |
-| The other links to the game, plugins, the built-in bot | Designed, not built ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
+| Plugins in Rust | A behaviour of your own, compiled to WebAssembly and run inside the bot in a sandbox: it hears the API's events, sees the bot's state each step and answers with one of the API's actions. One file runs on every platform ([docs/PLUGINS.md](docs/PLUGINS.md)) |
+| The other links to the game, plugins in Python, the built-in bot | Designed, not built ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
 
 It cannot play a character yet.
 
@@ -50,6 +51,7 @@ on first use. CI builds and tests Windows, macOS and Linux on x86-64 and arm64.
 ## Documents
 
 - [docs/GUI.md](docs/GUI.md): the desktop app.
+- [docs/PLUGINS.md](docs/PLUGINS.md): writing a plugin.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit, what is
   decided and what is still open.
 - [docs/FEATURES.md](docs/FEATURES.md): the feature checklist the bot is

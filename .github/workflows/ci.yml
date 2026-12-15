@@ -34,6 +34,11 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo doc --workspace --no-deps --locked
+      - name: The example plugin builds for WebAssembly and runs in the host
+        run: |
+          cargo build -p obot-plugin-example --release --locked --target wasm32-unknown-unknown
+          OBOT_EXAMPLE_WASM="$PWD/target/wasm32-unknown-unknown/release/obot_plugin_example.wasm" \
+            cargo test -p obot-plugin-host --locked --test example
 
   build:
     name: ${{ matrix.target }}
