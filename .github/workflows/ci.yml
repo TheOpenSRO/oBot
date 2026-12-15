@@ -22,7 +22,11 @@ env:
 jobs:
   lint:
     name: Format, lint, docs
-    runs-on: ubuntu-24.04
+    # Pushes build on the project's own runner (Linux x86-64, label obot).
+    # Pull requests build on GitHub's runners: the repository is public and
+    # the project's runner keeps its disk between runs, so code from a fork
+    # never runs on it.
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["self-hosted", "obot"]') }}
     steps:
       - uses: actions/checkout@v4
       # rust-toolchain.toml pins the compiler; rustup installs it on first use.
@@ -33,12 +37,12 @@ jobs:
 
   build:
     name: ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ (matrix.own && github.event_name != 'pull_request') && fromJSON('["self-hosted", "obot"]') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, own: true }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
           - { os: windows-2025, target: x86_64-pc-windows-msvc }
           - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
