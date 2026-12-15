@@ -24,7 +24,8 @@
 //! reports every blow and every refusal ([`attack`]). It sees the items on
 //! the ground and picks them up ([`ground`]). It keeps the character's own
 //! health, mana, gold, level and bag current, and uses an item from the bag
-//! ([`own`]). Pets, items on the ground
+//! ([`own`]). It tells which skills the character knows, learns one and uses
+//! one on a monster ([`skill`]). Pets
 //! and every other kind of body are not seen yet. It counts every message it does not understand
 //! ([`ClientlessLink::unhandled`]) so the next ones to add are visible.
 //!
@@ -45,6 +46,7 @@ pub mod monster;
 pub mod movement;
 pub mod own;
 mod session;
+pub mod skill;
 pub mod spawn;
 
 pub use session::{ClientError, ClientlessLink, Session, SPAWN_PROBLEM_LIMIT};

@@ -9,6 +9,19 @@
 //!   it has the monster.
 //! - An attack on the monster the server is already swinging at changes
 //!   nothing, so asking again does no harm.
+//! - A skill is answered like an attack, and after one that does damage
+//!   the server goes on with the plain swing (`skill.go`). A skill that is
+//!   not ready, or that the character cannot pay for, is refused in words
+//!   and costs nothing.
+//!
+//! Skills are given to it by id, in the order to prefer them. It uses the
+//! first that the character knows and that it takes to be ready, whenever
+//! the character is at its monster, and attacks plainly otherwise. It does
+//! not read the game's skill table, so it knows a skill's reuse time only
+//! when it is told one. Without it, it asks again after a use and takes the
+//! server's "skill on cooldown" as the answer to wait. It tells a refused
+//! skill from a refused attack by the server's words, which is a reading of
+//! its own: the result does not name the skill.
 //!
 //! What it does not know: how far the character's blow reaches. That needs
 //! the sizes of both bodies and the weapon's range, which no link reports
@@ -26,6 +39,45 @@ pub const RETRY: Duration = Duration::from_secs(1);
 
 /// How long after a blow the fight is taken to be going on by itself.
 pub const ENGAGED: Duration = Duration::from_secs(5);
+
+/// How long a skill is left alone after the server said it is not ready or
+/// cannot be paid for.
+pub const COOLING: Duration = Duration::from_secs(2);
+
+/// The refusals after which a skill is worth another try: OpenSRO's words
+/// for a skill that is not ready and for a cost the character cannot pay.
+const WAIT_REFUSALS: [&str; 3] = ["skill on cooldown", "not enough mana", "not enough health"];
+
+/// The refusals after which a skill is set aside: the character does not
+/// have it, or cannot use it as it is equipped.
+const DROP_REFUSALS: [&str; 6] = [
+    "skill not known",
+    "no such skill",
+    "you cannot use this skill",
+    "wrong weapon for this skill",
+    "wrong equipment for this skill",
+    "your weapon is broken",
+];
+
+/// What was heard about a skill since the last decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SkillNews {
+    Used,
+    Wait,
+}
+
+/// One skill the behaviour was given.
+#[derive(Debug)]
+struct SkillSlot {
+    id: i64,
+    /// The skill's reuse time, when the caller knows it.
+    reuse: Option<Duration>,
+    /// Not to be asked before this time.
+    ready_at: Duration,
+    /// Refused in a way another try will not change.
+    set_aside: bool,
+    news: Option<SkillNews>,
+}
 
 /// How far a monster's point may be from the point last walked to before
 /// the walk is asked again, in world units.
@@ -45,6 +97,10 @@ pub struct Hunt {
     landed: bool,
     /// When the last blow on the target was noticed.
     landed_at: Option<Duration>,
+    /// The skills to use, most wanted first.
+    skills: Vec<SkillSlot>,
+    /// The skill last asked for and not heard about since.
+    asked_skill: Option<i64>,
 }
 
 impl Hunt {
@@ -58,6 +114,34 @@ impl Hunt {
         Hunt {
             name: Some(name.to_owned()),
             ..Hunt::default()
+        }
+    }
+
+    /// Adds a skill to use on the monster, after the ones already added.
+    /// `reuse` is the skill's reuse time, when the caller knows it.
+    pub fn with_skill(mut self, id: i64, reuse: Option<Duration>) -> Self {
+        self.skills.push(SkillSlot {
+            id,
+            reuse,
+            ready_at: Duration::ZERO,
+            set_aside: false,
+            news: None,
+        });
+        self
+    }
+
+    /// Takes in what was heard about the skills since the last decision.
+    fn settle_skills(&mut self, now: Duration) {
+        for slot in &mut self.skills {
+            match slot.news.take() {
+                Some(SkillNews::Used) => {
+                    slot.ready_at = now + slot.reuse.unwrap_or(RETRY);
+                }
+                Some(SkillNews::Wait) => {
+                    slot.ready_at = slot.ready_at.max(now + COOLING);
+                }
+                None => {}
+            }
         }
     }
 
@@ -127,6 +211,31 @@ impl Behaviour for Hunt {
             GameEvent::AttackLanded { target, .. } if Some(*target) == self.target => {
                 self.landed = true;
             }
+            GameEvent::SkillUsed { skill } => {
+                if self.asked_skill == Some(*skill) {
+                    self.asked_skill = None;
+                }
+                if let Some(slot) = self.skills.iter_mut().find(|s| s.id == *skill) {
+                    slot.news = Some(SkillNews::Used);
+                }
+            }
+            GameEvent::AttackRefused { reason, .. } => {
+                let wait = WAIT_REFUSALS.contains(&reason.as_str());
+                let drop = DROP_REFUSALS.contains(&reason.as_str());
+                if !wait && !drop {
+                    return;
+                }
+                let Some(asked) = self.asked_skill.take() else {
+                    return;
+                };
+                if let Some(slot) = self.skills.iter_mut().find(|s| s.id == asked) {
+                    if drop {
+                        slot.set_aside = true;
+                    } else {
+                        slot.news = Some(SkillNews::Wait);
+                    }
+                }
+            }
             GameEvent::EnteredWorld { .. } | GameEvent::LeftWorld | GameEvent::Disconnected => {
                 self.forget_target();
             }
@@ -147,18 +256,18 @@ impl Behaviour for Hunt {
         let id = self.target?;
         let point = aim(world.entity(id)?);
 
+        self.settle_skills(now);
         if std::mem::take(&mut self.landed) {
             self.landed_at = Some(now);
         }
-        if self
+        // While blows land the character is where it must be.
+        let engaged = self
             .landed_at
-            .is_some_and(|at| now.saturating_sub(at) < ENGAGED)
-        {
-            return None;
-        }
-        if self
-            .walked_to
-            .is_none_or(|to| flat_distance(to, point) > SAME_POINT)
+            .is_some_and(|at| now.saturating_sub(at) < ENGAGED);
+        if !engaged
+            && self
+                .walked_to
+                .is_none_or(|to| flat_distance(to, point) > SAME_POINT)
         {
             self.walked_to = Some(point);
             // The character keeps its own height: the monster's is not a
@@ -173,6 +282,23 @@ impl Behaviour for Hunt {
             .asked_at
             .is_some_and(|at| now.saturating_sub(at) < RETRY)
         {
+            return None;
+        }
+        if let Some(slot) = self
+            .skills
+            .iter_mut()
+            .find(|s| !s.set_aside && now >= s.ready_at && world.knows_skill(s.id))
+        {
+            // Until the server answers, the skill is not asked again.
+            slot.ready_at = now + RETRY;
+            self.asked_at = Some(now);
+            self.asked_skill = Some(slot.id);
+            return Some(Action::UseSkill {
+                skill: slot.id,
+                target: id,
+            });
+        }
+        if engaged {
             return None;
         }
         self.asked_at = Some(now);
@@ -236,6 +362,124 @@ mod tests {
         assert_eq!(hunt.decide(&world, secs(0.1)), Some(Action::Attack(near)));
         assert_eq!(hunt.decide(&world, secs(0.5)), None);
         assert_eq!(hunt.decide(&world, secs(1.1)), Some(Action::Attack(near)));
+    }
+
+    fn knowing(world: &mut World, skills: &[i64]) {
+        world.apply(&GameEvent::Skills {
+            known: skills.to_vec(),
+            points: 0,
+            masteries: vec![],
+        });
+    }
+
+    fn refused(reason: &str) -> GameEvent {
+        GameEvent::AttackRefused {
+            target: None,
+            reason: reason.to_owned(),
+        }
+    }
+
+    #[test]
+    fn uses_the_first_skill_it_knows_and_swings_plainly_between_uses() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 10.0, 0.0);
+        knowing(&mut world, &[8]);
+        // 7 is not known, 8 has a reuse time of 4 s.
+        let mut hunt = Hunt::any()
+            .with_skill(7, None)
+            .with_skill(8, Some(Duration::from_secs(4)));
+        let skill = Some(Action::UseSkill {
+            skill: 8,
+            target: wolf,
+        });
+        let blow = GameEvent::AttackLanded {
+            target: wolf,
+            damage: 5,
+            critical: false,
+        };
+
+        assert!(matches!(
+            hunt.decide(&world, secs(0.0)),
+            Some(Action::MoveTo(_))
+        ));
+        assert_eq!(hunt.decide(&world, secs(0.1)), skill);
+        // No answer yet: nothing for a while, then the plain attack, and the
+        // skill again only after its own wait.
+        assert_eq!(hunt.decide(&world, secs(0.5)), None);
+        hunt.on_event(&world, &GameEvent::SkillUsed { skill: 8 });
+        hunt.on_event(&world, &blow);
+        // The fight goes on by itself, and the skill waits its 4 s from
+        // when its use was noticed.
+        assert_eq!(hunt.decide(&world, secs(1.0)), None);
+        assert_eq!(hunt.decide(&world, secs(4.9)), None);
+        hunt.on_event(&world, &blow);
+        assert_eq!(hunt.decide(&world, secs(5.0)), skill);
+        // When no blow lands and the skill is not ready, the plain attack.
+        hunt.on_event(&world, &GameEvent::SkillUsed { skill: 8 });
+        assert_eq!(hunt.decide(&world, secs(5.5)), None);
+        assert_eq!(
+            hunt.decide(&world, secs(10.1)),
+            skill,
+            "ready again after 4 s"
+        );
+        hunt.on_event(&world, &GameEvent::SkillUsed { skill: 8 });
+        assert_eq!(hunt.decide(&world, secs(11.2)), Some(Action::Attack(wolf)));
+    }
+
+    #[test]
+    fn a_skill_of_unknown_reuse_is_tried_and_left_alone_when_not_ready() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 10.0, 0.0);
+        knowing(&mut world, &[8]);
+        let mut hunt = Hunt::any().with_skill(8, None);
+        let skill = Some(Action::UseSkill {
+            skill: 8,
+            target: wolf,
+        });
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(hunt.decide(&world, secs(0.1)), skill);
+        hunt.on_event(&world, &GameEvent::SkillUsed { skill: 8 });
+        assert_eq!(hunt.decide(&world, secs(0.2)), None);
+        // Tried again after the usual wait.
+        assert_eq!(hunt.decide(&world, secs(1.3)), skill);
+        hunt.on_event(&world, &refused("skill on cooldown"));
+        assert_eq!(hunt.decide(&world, secs(1.4)), None);
+        // Left alone for COOLING from when the refusal was noticed; the
+        // plain attack fills in.
+        assert_eq!(hunt.decide(&world, secs(2.4)), Some(Action::Attack(wolf)));
+        assert_eq!(hunt.decide(&world, secs(3.3)), None);
+        assert_eq!(hunt.decide(&world, secs(3.5)), skill);
+        // A refusal that is not about a skill changes nothing for it.
+        hunt.on_event(&world, &refused("too far away"));
+        assert_eq!(hunt.decide(&world, secs(4.6)), skill);
+    }
+
+    #[test]
+    fn a_skill_the_character_cannot_use_is_set_aside() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 10.0, 0.0);
+        knowing(&mut world, &[8, 9]);
+        let mut hunt = Hunt::any().with_skill(8, None).with_skill(9, None);
+        let use_of = |skill| {
+            Some(Action::UseSkill {
+                skill,
+                target: wolf,
+            })
+        };
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(hunt.decide(&world, secs(0.1)), use_of(8));
+        hunt.on_event(&world, &refused("wrong weapon for this skill"));
+        assert_eq!(hunt.decide(&world, secs(1.2)), use_of(9));
+        hunt.on_event(&world, &GameEvent::SkillUsed { skill: 9 });
+        assert_eq!(hunt.decide(&world, secs(1.3)), None);
+        assert_eq!(hunt.decide(&world, secs(2.4)), use_of(9));
+        hunt.on_event(&world, &refused("not enough mana"));
+        assert_eq!(hunt.decide(&world, secs(2.5)), None);
+        // 8 stays set aside while 9 waits.
+        assert_eq!(hunt.decide(&world, secs(3.5)), Some(Action::Attack(wolf)));
+        // A skill refusal with no skill asked is nobody's.
+        hunt.on_event(&world, &refused("skill on cooldown"));
+        assert_eq!(hunt.decide(&world, secs(4.6)), use_of(9));
     }
 
     #[test]

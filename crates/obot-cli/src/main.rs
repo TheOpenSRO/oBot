@@ -84,7 +84,7 @@ fn usage() -> String {
          obot login --user NAME [--addr HOST:PORT] [--character NAME]\n           \
          [--register] [--stay SECONDS] [--timeout SECONDS] [--walk DX,DZ]\n           \
          [--media PATH] [--hunt NAME] [--loot]\n           \
-         [--potions PERCENT]\n\n  \
+         [--potions PERCENT] [--skill ID[:SECONDS]]... [--learn ID]...\n\n  \
          --addr       the server (default 127.0.0.1:15779)\n  \
          --user       the account\n  \
          --character  enter the world as this character; without it, the\n               \
@@ -101,14 +101,19 @@ fn usage() -> String {
          'any' fights whatever is nearest. With --walk, the fight starts on the way\n  \
          --loot       pick up what lies on the ground and the character may take\n  \
          --potions    drink a potion from the bag when health or mana is under\n               \
-         this percentage. Needs --media, which says which items are potions\n\n  \
+         this percentage. Needs --media, which says which items are potions\n  \
+         --skill      with --hunt: use this skill on the monster whenever it is ready.\n               \
+         The id is the skill's in the game's skill table. SECONDS is its reuse\n               \
+         time, if you know it; without it oBot asks and takes the server's no.\n               \
+         Give the flag again for more skills, the one you prefer first\n  \
+         --learn      learn this skill on arrival. Give it again for more\n\n  \
          The password is read from the {PASSWORD_VAR} environment variable, or,\n  \
          when that is not set, from the first line of standard input. It is\n  \
          never taken from the command line.\n\n\
          obot data --media PATH\n\n  \
          --media      the Media.pk2 of your own game files. oBot ships no game\n               \
          data: it reads yours, and prints how many object rows it found.\n\n\
-         In the world the character can walk, stop, fight monsters, pick items up and drink potions: this build performs no\nother action yet.",
+         In the world the character can walk, stop, fight monsters with and without skills, learn a skill, pick items up and drink potions: this build performs no\nother action yet.",
         version_line()
     )
 }
@@ -236,6 +241,25 @@ impl Behaviour for Narrator {
                 self.health = Some(*h);
                 println!("the character's HP is {}/{}", h.current, h.max);
             }
+            GameEvent::Skills { known, points, .. } => {
+                let list = known
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let list = if list.is_empty() {
+                    "no skill".to_owned()
+                } else {
+                    format!("skill(s) {list}")
+                };
+                println!("the character knows {list} and has {points} skill point(s)");
+            }
+            GameEvent::SkillUsed { skill } => println!("used skill {skill}"),
+            GameEvent::SkillLearned { skill } => println!("learned skill {skill}"),
+            GameEvent::SkillLearnRefused { skill, reason } => {
+                let skill = skill.map_or(String::new(), |s| format!(" skill {s}"));
+                println!("the server refused learning{skill}: {reason}");
+            }
             GameEvent::ItemUsed { slot } => {
                 let slot = slot.map_or(String::new(), |s| format!(" in slot {s}"));
                 println!("used the item{slot}");
@@ -260,6 +284,10 @@ fn action_words(action: &Action) -> String {
         Action::Attack(target) => format!("attack {}", id_words(*target)),
         Action::PickUp(item) => format!("pick up {}", id_words(*item)),
         Action::UseItem { slot } => format!("use the item in slot {slot}"),
+        Action::UseSkill { skill, target } => {
+            format!("use skill {skill} on {}", id_words(*target))
+        }
+        Action::LearnSkill { skill } => format!("learn skill {skill}"),
         other => format!("{other:?}"),
     }
 }
@@ -325,6 +353,30 @@ struct LoginArgs {
     loot: bool,
     /// The percentage of health or mana under which to drink a potion.
     potions: Option<u32>,
+    /// The skills to hunt with, each with its reuse time when given.
+    skills: Vec<(i64, Option<Duration>)>,
+    /// The skills to learn on arrival.
+    learn: Vec<i64>,
+}
+
+/// Reads `--skill`'s value: an id, or an id and its reuse time in seconds.
+fn skill_arg(text: &str) -> Result<(i64, Option<Duration>), String> {
+    let bad = || format!("--skill takes ID or ID:SECONDS, not '{text}'");
+    let (id, reuse) = match text.split_once(':') {
+        Some((id, seconds)) => {
+            let seconds: f32 = seconds.parse().map_err(|_| bad())?;
+            if !seconds.is_finite() || seconds <= 0.0 || seconds > 86_400.0 {
+                return Err(bad());
+            }
+            (id, Some(Duration::from_secs_f32(seconds)))
+        }
+        None => (text, None),
+    };
+    let id: i64 = id.parse().map_err(|_| bad())?;
+    if id <= 0 {
+        return Err(bad());
+    }
+    Ok((id, reuse))
 }
 
 /// Where `login --walk` is in its walk.
@@ -363,6 +415,8 @@ impl LoginArgs {
         let mut hunt = None;
         let mut loot = false;
         let mut potions = None;
+        let mut skills = Vec::new();
+        let mut learn = Vec::new();
 
         let mut it = args.iter();
         while let Some(flag) = it.next() {
@@ -382,6 +436,16 @@ impl LoginArgs {
                 "--media" => media = Some(value()?),
                 "--hunt" => hunt = Some(value()?),
                 "--loot" => loot = true,
+                "--skill" => skills.push(skill_arg(&value()?)?),
+                "--learn" => {
+                    let text = value()?;
+                    learn.push(
+                        text.parse()
+                            .ok()
+                            .filter(|id| *id > 0)
+                            .ok_or_else(|| format!("--learn takes a skill id, not '{text}'"))?,
+                    );
+                }
                 "--potions" => {
                     let text = value()?;
                     let percent: u32 = text
@@ -420,6 +484,8 @@ impl LoginArgs {
             hunt,
             loot,
             potions,
+            skills,
+            learn,
         })
     }
 }
@@ -450,6 +516,9 @@ fn read_password() -> Result<String, String> {
 
 fn run_login(args: &LoginArgs) -> Result<(), String> {
     let password = read_password()?;
+    if !args.skills.is_empty() && args.hunt.is_none() {
+        return Err("--skill needs --hunt: a skill is used on the monster being fought".to_owned());
+    }
     if args.potions.is_some() && args.media.is_none() {
         return Err(
             "--potions needs --media: the game's item table says which items are potions"
@@ -524,14 +593,24 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
     );
 
     let mut bot = Bot::new(link);
+    for skill in &args.learn {
+        bot.link_mut()
+            .act(Action::LearnSkill { skill: *skill })
+            .map_err(|e| e.to_string())?;
+        println!("asked to learn skill {skill}");
+    }
     // Whether the bot acts by itself.
     let acting = args.hunt.is_some() || args.loot || args.potions.is_some();
     if let Some(name) = &args.hunt {
-        bot.add_behaviour(Box::new(if name.eq_ignore_ascii_case("any") {
+        let mut hunt = if name.eq_ignore_ascii_case("any") {
             Hunt::any()
         } else {
             Hunt::named(name)
-        }));
+        };
+        for (id, reuse) in &args.skills {
+            hunt = hunt.with_skill(*id, *reuse);
+        }
+        bot.add_behaviour(Box::new(hunt));
     }
     if args.loot {
         bot.add_behaviour(Box::new(Loot::new()));
@@ -763,6 +842,20 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_skill_with_and_without_its_reuse_time() {
+        assert_eq!(skill_arg("31"), Ok((31, None)));
+        assert_eq!(
+            skill_arg("31:2.5"),
+            Ok((31, Some(Duration::from_millis(2500))))
+        );
+        for bad in [
+            "", "x", "0", "-3", "31:", "31:0", "31:-1", "31:x", "31:inf", ":4",
+        ] {
+            assert!(skill_arg(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn the_usage_says_what_the_build_cannot_do() {
         assert!(usage().contains("performs no\nother action yet"));
     }
@@ -784,6 +877,8 @@ mod tests {
                 hunt: None,
                 loot: false,
                 potions: None,
+                skills: vec![],
+                learn: vec![],
             }
         );
     }

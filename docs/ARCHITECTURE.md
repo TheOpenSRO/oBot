@@ -57,7 +57,7 @@ together with the link code that produces or performs it.
 
 | Link | For | How it reaches the game | State |
 |---|---|---|---|
-| Clientless | bot farms, weak machines, servers | speaks OpenSRO's wire itself (`obot-wire`) | BUILT as far as walking and seeing players: log in, character list, start, the arrival, ready-to-play, the character's id, a walk to a point, a stop, the spawn messages for players and NPCs (which need the tables of `obot-data`), OpenSRO's own monster messages (list, spawn, leg, leaving, damage, death), the plain attack and its results, a relocation (the return after a death), the items on the ground with their pick-up, and the character's own stats and bag with the use of an item. No other action; pets and the character's own speed are not read yet |
+| Clientless | bot farms, weak machines, servers | speaks OpenSRO's wire itself (`obot-wire`) | BUILT as far as walking and seeing players: log in, character list, start, the arrival, ready-to-play, the character's id, a walk to a point, a stop, the spawn messages for players and NPCs (which need the tables of `obot-data`), OpenSRO's own monster messages (list, spawn, leg, leaving, damage, death), the plain attack and its results, a relocation (the return after a death), the items on the ground with their pick-up, the character's own stats and bag with the use of an item, and its skills: which it knows, learning one, using one on a monster. No other action; pets and the character's own speed are not read yet |
 | Bridge | the desktop app beside a visible client | a local connection to the client's bot bridge | DECIDED |
 | Embedded | the built-in bot | in the client's process, as a GDExtension | DECIDED |
 
@@ -156,7 +156,7 @@ that.
 | `obot-core` | engine | BUILT |
 | `obot-wire` | frame codec | BUILT |
 | `obot-cli` | `obot` | BUILT (`login`, `version`) |
-| `obot-link-clientless` | login, lobby, world over the wire | BUILT as far as walking, seeing players, NPCs, monsters and ground items, fighting a monster, picking items up and using an item |
+| `obot-link-clientless` | login, lobby, world over the wire | BUILT as far as walking, seeing players, NPCs, monsters and ground items, fighting a monster with and without skills, picking items up and using an item |
 | `obot-api` | schema, server, client | DECIDED |
 | `obot-data` | item, skill, monster tables from the player's archives | BUILT: the object and item tables (ids, code names, type ids). The rest DECIDED |
 | `obot-nav` | navmesh path finding | DECIDED |

@@ -21,6 +21,7 @@ use crate::messages::{self, op, LobbyCharacter, LobbyRequest, LobbyResult, OkRea
 use crate::monster;
 use crate::movement::{self, MoveEcho, MoveStop, Movement, Source};
 use crate::own;
+use crate::skill;
 use crate::spawn::{self, GroupBuffer, Mover, Record, RefTypes};
 
 /// Why a step of the login failed.
@@ -263,7 +264,8 @@ impl Session {
         // The character's own numbers and its bag.
         let named = own::name_request(character).map_err(codec(own::op::STATS))?;
         self.send(own::op::STATS, named.clone())?;
-        self.send(own::op::BAG_LIST, named)?;
+        self.send(own::op::BAG_LIST, named.clone())?;
+        self.send(skill::op::STATE, named)?;
 
         self.stream.set_read_timeout(None)?;
         self.stream.set_nonblocking(true)?;
@@ -309,6 +311,7 @@ impl Session {
             attack_target: None,
             bag: BTreeMap::new(),
             pending_uses: VecDeque::new(),
+            pending_learns: VecDeque::new(),
             ground: BTreeMap::new(),
             monsters: BTreeMap::new(),
             list_pages: Vec::new(),
@@ -341,6 +344,8 @@ pub struct ClientlessLink {
     bag: BTreeMap<u8, ItemStack>,
     /// The slots of the uses asked for and not answered yet, oldest first.
     pending_uses: VecDeque<u8>,
+    /// The skills asked to be learned and not answered yet, oldest first.
+    pending_learns: VecDeque<i64>,
     /// The items on the ground the link has reported.
     ground: BTreeMap<i64, GroundItem>,
     /// The character's name, which an attack request carries.
@@ -576,6 +581,42 @@ impl ClientlessLink {
                     Err(reason) => self.spawn_problem(format!("the bag was refused: {reason}")),
                 }
             }
+            skill::op::STATE_RESULT => {
+                match skill::decode_state(&frame.data).map_err(decode_failed(frame.opcode))? {
+                    Ok(state) => self.events.push_back(GameEvent::Skills {
+                        known: state.known,
+                        points: non_negative(state.skill_points),
+                        masteries: state
+                            .masteries
+                            .iter()
+                            .map(|(id, level)| (*id, non_negative(*level)))
+                            .collect(),
+                    }),
+                    Err(reason) => {
+                        self.spawn_problem(format!("the skill state was refused: {reason}"));
+                    }
+                }
+            }
+            skill::op::LEARN_RESULT => {
+                let result =
+                    skill::decode_learn_result(&frame.data).map_err(decode_failed(frame.opcode))?;
+                // Answers come in the order of the requests.
+                let asked = self.pending_learns.pop_front();
+                match (result, asked) {
+                    (Ok(()), Some(skill)) => {
+                        self.events.push_back(GameEvent::SkillLearned { skill });
+                        // The points it cost are told only when asked for. A
+                        // send that fails here is not this message's
+                        // failure: the next read reports a lost connection.
+                        let _ = self.ask_skill_state();
+                    }
+                    // A yes to nothing this link asked.
+                    (Ok(()), None) => self.count_unhandled(frame.opcode),
+                    (Err(reason), skill) => self
+                        .events
+                        .push_back(GameEvent::SkillLearnRefused { skill, reason }),
+                }
+            }
             own::op::USE_ITEM_RESULT => {
                 let result =
                     own::decode_use_result(&frame.data).map_err(decode_failed(frame.opcode))?;
@@ -730,7 +771,8 @@ impl ClientlessLink {
         self.send(op::READY_TO_PLAY, Vec::new())?;
         self.send(monster::op::LIST_REQUEST, monster::list_request())?;
         self.send(ground::op::LIST_REQUEST, Vec::new())?;
-        self.ask_own_state()
+        self.ask_own_state()?;
+        self.ask_skill_state()
     }
 
     /// Asks for the character's stats and its bag.
@@ -739,6 +781,13 @@ impl ClientlessLink {
             own::name_request(&self.character).map_err(|e| LinkError::Failed(e.to_string()))?;
         self.send(own::op::STATS, named.clone())?;
         self.send(own::op::BAG_LIST, named)
+    }
+
+    /// Asks for the character's skill state.
+    fn ask_skill_state(&mut self) -> Result<(), LinkError> {
+        let named =
+            own::name_request(&self.character).map_err(|e| LinkError::Failed(e.to_string()))?;
+        self.send(skill::op::STATE, named)
     }
 
     /// What an accepted use reported: the stack that is left, and the
@@ -822,6 +871,11 @@ impl ClientlessLink {
             return;
         };
         let id = EntityId::monster(raw);
+        if let Some(skill) = r.skill {
+            self.events.push_back(GameEvent::SkillUsed {
+                skill: i64::from(skill),
+            });
+        }
         self.events.push_back(GameEvent::AttackLanded {
             target: id,
             damage: health_value(r.monster_damage),
@@ -1274,6 +1328,20 @@ impl GameLink for ClientlessLink {
                 self.attack_target = Some(target.raw);
                 self.send(attack::op::ATTACK, payload)
             }
+            // As with the attack: only on a monster yet.
+            Action::UseSkill { skill, target } if target.space == IdSpace::Monster => {
+                let payload = skill::use_request(&self.character, skill, target.raw)
+                    .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.attack_target = Some(target.raw);
+                self.send(skill::op::USE, payload)
+            }
+            Action::LearnSkill { skill } => {
+                let payload = skill::learn_request(&self.character, skill)
+                    .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.send(skill::op::LEARN, payload)?;
+                self.pending_learns.push_back(skill);
+                Ok(())
+            }
             Action::UseItem { slot } => {
                 let payload = own::use_item_request(&self.character, slot)
                     .map_err(|e| LinkError::Failed(e.to_string()))?;
@@ -1317,7 +1385,7 @@ mod tests {
     /// script gives for that opcode, in the script's order. After an answer
     /// that lets the client into the world it also reads the client's
     /// ready-to-play and its requests for the monsters, the ground items,
-    /// the stats and the bag.
+    /// the stats, the bag and the skill state.
     struct FakeServer {
         addr: std::net::SocketAddr,
         handle: thread::JoinHandle<Vec<Frame>>,
@@ -1366,7 +1434,7 @@ mod tests {
                     assert_eq!(list.data, [0x07]);
                     let ground = next(&mut stream, ground::op::LIST_REQUEST);
                     assert!(ground.data.is_empty());
-                    for request in [own::op::STATS, own::op::BAG_LIST] {
+                    for request in [own::op::STATS, own::op::BAG_LIST, skill::op::STATE] {
                         let named = next(&mut stream, request);
                         assert_eq!(named.data, [2, 0, b'B', b'o']);
                     }
@@ -2367,6 +2435,143 @@ mod tests {
         assert_eq!(
             received.last().unwrap().data,
             ground::pick_up_request("Bo", 6).unwrap()
+        );
+    }
+
+    #[test]
+    fn tells_the_skills_learns_one_and_uses_one_on_a_monster() {
+        use crate::attack::tests::{blow, refusal, result_bytes};
+        use crate::monster::tests::{list_page, snapshot_bytes};
+        use crate::skill::tests::{learn_bytes, state_bytes};
+        let wolf = snapshot_bytes(1, "Wolf", "MOB_WOLF", (10.0, 1.0, 20.0), 100, 100, 3, 0);
+        let state = |points, known: &[i64]| {
+            state_bytes(&Ok(skill::State {
+                level: 5,
+                skill_points: points,
+                masteries: vec![(257, 3)],
+                known: known.to_vec(),
+            }))
+        };
+        let skilled = attack::AttackResult {
+            skill: Some(9),
+            ..blow(1, 30, 70)
+        };
+        let server = serve(vec![
+            (
+                op::START,
+                vec![
+                    Frame::new(op::START_RESULT, vec![1]),
+                    Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+                    Frame::new(monster::op::LIST_RESULT, list_page(&[wolf], None)),
+                    Frame::new(skill::op::STATE_RESULT, state(40, &[9])),
+                ],
+            ),
+            (
+                skill::op::LEARN,
+                vec![Frame::new(skill::op::LEARN_RESULT, learn_bytes(&Ok(())))],
+            ),
+            (
+                skill::op::STATE,
+                vec![Frame::new(skill::op::STATE_RESULT, state(10, &[9, 12]))],
+            ),
+            (
+                skill::op::LEARN,
+                vec![Frame::new(
+                    skill::op::LEARN_RESULT,
+                    learn_bytes(&Err("not enough skill points".to_owned())),
+                )],
+            ),
+            (
+                skill::op::USE,
+                vec![
+                    Frame::new(
+                        attack::op::RESULT,
+                        result_bytes(&refusal(None, "skill on cooldown")),
+                    ),
+                    Frame::new(attack::op::RESULT, result_bytes(&skilled)),
+                ],
+            ),
+        ]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        let wolf = EntityId::monster(1);
+        let skills = |points, known: &[i64]| GameEvent::Skills {
+            known: known.to_vec(),
+            points,
+            masteries: vec![(257, 3)],
+        };
+        // Polls until an event of the wanted kind has come, and returns it.
+        let wait_for = |link: &mut ClientlessLink, want: fn(&GameEvent) -> bool| {
+            let deadline = std::time::Instant::now() + TIMEOUT;
+            loop {
+                assert!(std::time::Instant::now() < deadline, "the event never came");
+                match link.poll().unwrap() {
+                    Some(event) if want(&event) => return event,
+                    Some(_) => {}
+                    None => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        };
+        let is_skills = |e: &GameEvent| matches!(e, GameEvent::Skills { .. });
+
+        assert_eq!(wait_for(&mut link, is_skills), skills(40, &[9]));
+
+        // A skill cannot be used on a body that is not a monster yet.
+        assert_eq!(
+            link.act(Action::UseSkill {
+                skill: 9,
+                target: EntityId::object(1),
+            }),
+            Err(LinkError::Unsupported)
+        );
+
+        link.act(Action::LearnSkill { skill: 12 }).unwrap();
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::SkillLearned { .. })),
+            GameEvent::SkillLearned { skill: 12 }
+        );
+        // The link asked for the state again by itself.
+        assert_eq!(wait_for(&mut link, is_skills), skills(10, &[9, 12]));
+
+        link.act(Action::LearnSkill { skill: 13 }).unwrap();
+        link.act(Action::UseSkill {
+            skill: 9,
+            target: wolf,
+        })
+        .unwrap();
+        assert_eq!(
+            drain(&mut link),
+            [
+                GameEvent::SkillLearnRefused {
+                    skill: Some(13),
+                    reason: "not enough skill points".to_owned(),
+                },
+                // The refusal names no monster: it is about the one asked.
+                GameEvent::AttackRefused {
+                    target: Some(wolf),
+                    reason: "skill on cooldown".to_owned(),
+                },
+                GameEvent::SkillUsed { skill: 9 },
+                GameEvent::AttackLanded {
+                    target: wolf,
+                    damage: 30,
+                    critical: false,
+                },
+                GameEvent::EntityHealth {
+                    id: wolf,
+                    health: Gauge {
+                        current: 70,
+                        max: 100
+                    },
+                },
+                GameEvent::Disconnected,
+            ]
+        );
+        assert!(link.unhandled().is_empty());
+        let received = server.handle.join().unwrap();
+        assert_eq!(
+            received.last().unwrap().data,
+            skill::use_request("Bo", 9, 1).unwrap()
         );
     }
 

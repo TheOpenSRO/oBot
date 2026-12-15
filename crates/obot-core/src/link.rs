@@ -70,6 +70,33 @@ pub enum GameEvent {
         /// What it holds now.
         stack: Option<ItemStack>,
     },
+    /// What the character has of skills, whole.
+    Skills {
+        /// The ids of the skills it knows.
+        known: Vec<i64>,
+        /// Its unspent skill points.
+        points: u32,
+        /// Its masteries: id and trained level.
+        masteries: Vec<(i64, u32)>,
+    },
+    /// A skill of the character's took effect. The blow it made, if it made
+    /// one, follows as [`GameEvent::AttackLanded`].
+    SkillUsed {
+        /// The skill.
+        skill: i64,
+    },
+    /// The character learned a skill.
+    SkillLearned {
+        /// The skill.
+        skill: i64,
+    },
+    /// The game refused to teach a skill.
+    SkillLearnRefused {
+        /// The skill, when the link can say.
+        skill: Option<i64>,
+        /// Why, in the game's own words.
+        reason: String,
+    },
     /// The game accepted the use of an item.
     ItemUsed {
         /// The slot it was in, when the link can say.
@@ -229,6 +256,18 @@ pub enum Action {
     UseItem {
         /// The inventory slot.
         slot: u8,
+    },
+    /// Use a skill on a body.
+    UseSkill {
+        /// The skill's id in the game's skill table.
+        skill: i64,
+        /// The body to use it on.
+        target: EntityId,
+    },
+    /// Learn a skill.
+    LearnSkill {
+        /// The skill's id in the game's skill table.
+        skill: i64,
     },
 }
 

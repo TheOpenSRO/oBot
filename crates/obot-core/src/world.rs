@@ -4,7 +4,7 @@
 //! same world from the same session. These are oBot's own types: a link
 //! translates the game's messages into them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::link::GameEvent;
 
@@ -175,6 +175,9 @@ pub struct World {
     gold: Option<u64>,
     level: Option<u32>,
     inventory: BTreeMap<u8, ItemStack>,
+    skills: BTreeSet<i64>,
+    skill_points: Option<u32>,
+    masteries: BTreeMap<i64, u32>,
     entities: BTreeMap<EntityId, Entity>,
 }
 
@@ -251,6 +254,26 @@ impl World {
         self.level
     }
 
+    /// Whether the character knows this skill, as far as the game has told.
+    pub fn knows_skill(&self, skill: i64) -> bool {
+        self.skills.contains(&skill)
+    }
+
+    /// The ids of the skills the character knows, lowest first.
+    pub fn skills(&self) -> impl Iterator<Item = i64> + '_ {
+        self.skills.iter().copied()
+    }
+
+    /// The character's unspent skill points, once the game has told them.
+    pub fn skill_points(&self) -> Option<u32> {
+        self.skill_points
+    }
+
+    /// The character's masteries, as id and trained level.
+    pub fn masteries(&self) -> impl Iterator<Item = (i64, u32)> + '_ {
+        self.masteries.iter().map(|(id, level)| (*id, *level))
+    }
+
     /// The occupied slots of the character's bag, lowest slot first, as far
     /// as the game has told them.
     pub fn inventory(&self) -> impl Iterator<Item = (u8, ItemStack)> + '_ {
@@ -297,6 +320,18 @@ impl World {
             GameEvent::Mana(gauge) => self.mana = Some(*gauge),
             GameEvent::Gold(gold) => self.gold = Some(*gold),
             GameEvent::Level(level) => self.level = Some(*level),
+            GameEvent::Skills {
+                known,
+                points,
+                masteries,
+            } => {
+                self.skills = known.iter().copied().collect();
+                self.skill_points = Some(*points);
+                self.masteries = masteries.iter().copied().collect();
+            }
+            GameEvent::SkillLearned { skill } => {
+                self.skills.insert(*skill);
+            }
             GameEvent::Inventory(slots) => {
                 self.inventory = slots.iter().copied().collect();
             }
@@ -355,6 +390,8 @@ impl World {
             | GameEvent::PickedUp { .. }
             | GameEvent::PickUpRefused { .. }
             | GameEvent::ItemUsed { .. }
+            | GameEvent::SkillUsed { .. }
+            | GameEvent::SkillLearnRefused { .. }
             | GameEvent::ItemUseRefused { .. } => {}
             GameEvent::EntityItem { id, item } => {
                 if let Some(entity) = self.entities.get_mut(id) {
@@ -397,6 +434,31 @@ mod tests {
             frame: "1/2".to_owned(),
             position: at(x),
         }
+    }
+
+    #[test]
+    fn keeps_the_skills_as_told() {
+        let mut world = World::default();
+        assert!(!world.knows_skill(3));
+        assert_eq!(world.skill_points(), None);
+        world.apply(&GameEvent::Skills {
+            known: vec![9, 3],
+            points: 40,
+            masteries: vec![(257, 12)],
+        });
+        assert_eq!(world.skills().collect::<Vec<_>>(), [3, 9]);
+        assert_eq!(world.skill_points(), Some(40));
+        assert_eq!(world.masteries().collect::<Vec<_>>(), [(257, 12)]);
+        world.apply(&GameEvent::SkillLearned { skill: 5 });
+        assert!(world.knows_skill(5));
+        // A new state replaces the old one whole.
+        world.apply(&GameEvent::Skills {
+            known: vec![5],
+            points: 0,
+            masteries: vec![],
+        });
+        assert!(!world.knows_skill(3));
+        assert_eq!(world.masteries().count(), 0);
     }
 
     #[test]

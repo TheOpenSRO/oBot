@@ -62,6 +62,9 @@ pub struct AttackResult {
     pub monster: Option<i64>,
     /// The experience a kill earned.
     pub exp_gained: i64,
+    /// The skill a blow came from; `None` for a plain swing, for a refusal
+    /// and from a server that does not say.
+    pub skill: Option<u32>,
 }
 
 /// Decodes an [`op::RESULT`].
@@ -91,6 +94,7 @@ pub fn decode_result(data: &[u8]) -> Result<AttackResult, CodecError> {
         // 0 is the server's "not known".
         monster: (rest.len() >= 42).then(|| i64_at(34)).filter(|id| *id != 0),
         exp_gained: if rest.len() >= 51 { i64_at(43) } else { 0 },
+        skill: crate::skill::skill_of_blow(rest),
     })
 }
 
@@ -117,6 +121,9 @@ pub(crate) mod tests {
         out.push(1);
         out.extend_from_slice(&r.exp_gained.to_le_bytes());
         out.extend_from_slice(&0i64.to_le_bytes());
+        if let Some(skill) = r.skill {
+            out.extend_from_slice(&crate::skill::tests::action_tail(skill));
+        }
         out
     }
 
@@ -133,6 +140,7 @@ pub(crate) mod tests {
             player_critical: false,
             monster: Some(monster),
             exp_gained: 0,
+            skill: None,
         }
     }
 
@@ -159,6 +167,7 @@ pub(crate) mod tests {
             player_hp: 188,
             player_critical: true,
             exp_gained: 40,
+            skill: None,
             monster_died: true,
             ..blow(9, 55, 0)
         };
@@ -176,10 +185,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn reads_the_skill_a_blow_came_from() {
+        let plain = blow(1, 30, 70);
+        assert_eq!(decode_result(&result_bytes(&plain)).unwrap().skill, None);
+        let skilled = AttackResult {
+            skill: Some(31),
+            ..plain
+        };
+        assert_eq!(decode_result(&result_bytes(&skilled)).unwrap(), skilled);
+    }
+
+    #[test]
     fn reads_the_short_forms_and_refuses_less_than_the_fixed_fields() {
         let sent = AttackResult {
             player_critical: true,
             exp_gained: 40,
+            skill: None,
             ..blow(9, 55, 3)
         };
         let bytes = result_bytes(&sent);
