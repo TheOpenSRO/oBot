@@ -114,6 +114,10 @@ pub struct Town {
     repaired: bool,
     bought: BTreeSet<i64>,
     unsold: BTreeSet<i64>,
+    /// The bag slots sold from in this visit. The bag is told again a
+    /// moment after a sale; until then it still shows the stack, which is
+    /// not offered again.
+    sold: BTreeSet<u8>,
     /// When the walk to the NPC was last asked.
     walked_at: Option<Duration>,
     finder: Option<Finder>,
@@ -161,6 +165,7 @@ impl Town {
             repaired: false,
             bought: BTreeSet::new(),
             unsold: BTreeSet::new(),
+            sold: BTreeSet::new(),
             walked_at: None,
             finder: None,
             trip: None,
@@ -281,7 +286,10 @@ impl Town {
                     self.scroll_tries += 1;
                     self.waiting = None;
                 }
-                (GameEvent::Sold { .. }, Some(Wait::Sale(_))) => self.waiting = None,
+                (GameEvent::Sold { slot, .. }, Some(Wait::Sale(_))) => {
+                    self.sold.extend(slot);
+                    self.waiting = None;
+                }
                 (GameEvent::SellRefused { .. }, Some(Wait::Sale(item))) => {
                     self.unsold.insert(item);
                     self.waiting = None;
@@ -414,8 +422,10 @@ impl Town {
             }
             self.waiting = None;
         }
-        let for_sale = world.inventory().find(|(_, stack)| {
-            self.sell.contains(&stack.item_id) && !self.unsold.contains(&stack.item_id)
+        let for_sale = world.inventory().find(|(slot, stack)| {
+            self.sell.contains(&stack.item_id)
+                && !self.unsold.contains(&stack.item_id)
+                && !self.sold.contains(slot)
         });
         if let Some((slot, stack)) = for_sale {
             let sale = Action::Sell {
@@ -448,6 +458,7 @@ impl Town {
         self.repaired = false;
         self.bought.clear();
         self.unsold.clear();
+        self.sold.clear();
         self.rest(REST, now);
         None
     }
@@ -657,12 +668,13 @@ mod tests {
                 gold: Some(30),
             },
         );
+        // The bag still shows the stack sold: it is not offered again.
+        assert_eq!(town.decide(&world, secs(30.4)), Some(Action::RepairAll));
         tell(
             &mut world,
             &mut town,
             bag(&[(0, POTION, 4), (1, SCROLL, 1)]),
         );
-        assert_eq!(town.decide(&world, secs(30.4)), Some(Action::RepairAll));
         tell(
             &mut world,
             &mut town,
