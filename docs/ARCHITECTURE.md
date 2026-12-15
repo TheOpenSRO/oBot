@@ -1,8 +1,7 @@
 # oBot architecture
 
 Labels used here: **BUILT** (in this repository, tested), **DECIDED** (the
-direction, not built yet), **PROPOSED** (a recommendation waiting for a
-decision), **OPEN** (not yet thought through).
+direction, not built yet), **OPEN** (not yet decided).
 
 ## The shape
 
@@ -66,7 +65,7 @@ Order of work: clientless first (it needs nothing from the client and is
 testable against a local server from day one), then the bridge, then
 embedded.
 
-### What OpenSRO adds for the bot (PROPOSED, built in OpenSRO's repository)
+### What OpenSRO adds for the bot (DECIDED, built in OpenSRO's repository)
 
 - **A bot bridge in the client.** Off by default. When on, the client
   publishes the game events it has already decoded and accepts actions
@@ -78,10 +77,10 @@ embedded.
   operator switch replaces the detect-and-evade cycle.
 - **Shared data readers.** oBot reads the player's own archives for item,
   skill and monster tables and for the navmesh. OpenSRO's Rust readers
-  (`native/src/core`) already do this. PROPOSED: publish that core as a
-  crate both projects depend on, rather than a second copy here.
+  (`native/src/core`) already do this. That core is published as a crate
+  both projects depend on, rather than a second copy here.
 
-## The API (DECIDED in outline)
+## The API (DECIDED: gRPC)
 
 - One schema, written as Protocol Buffers and served over gRPC, as OpenSRO's
   own protocol decision already plans for its bot API. Versioned by package
@@ -91,25 +90,38 @@ embedded.
 - Multi-bot management and remote access are API clients like any other.
   The engine has no special case for them.
 
-## The desktop app (PROPOSED: egui / eframe)
+## The desktop app (DECIDED: egui / eframe, with native integration)
 
 Rust, one static binary, no web view, builds on all six targets. It fits a
-dense tool: tables, tabs, a map canvas with pan and zoom. The cost is a
-non-native look.
+dense tool: tables, tabs, a map canvas with pan and zoom.
+
+egui draws its own widgets, so they do not look like the system's. A truly
+native interface would mean three of them (WinUI, AppKit, GTK or Qt), which
+is three codebases. Instead the one app uses what each system offers around
+the widgets:
+
+- the system's file dialogs, menu bar (the global one on macOS), tray icon
+  and notifications;
+- the system's light or dark theme and accent colour;
+- the system's accessibility interface (AccessKit), so screen readers work.
+
+Because the app is only an API client, a fully native front end for one
+system can be added later without touching the engine. OPEN: whether that is
+ever worth doing.
 
 The in-game windows are not this app. They are Godot windows in the OpenSRO
 client's own style, talking to the embedded engine through the same API.
 
-## Plugins (PROPOSED)
+## Plugins (DECIDED)
 
 - **Python:** a separate process speaking the API, with an optional bundled
   interpreter. The bot's binaries then never link libpython, a plugin crash
   cannot take the bot down, and plugins can use any package. Per-event
   latency is the cost; the host filters events so a plugin gets only what it
   subscribed to.
-- **Rust:** either the same way (an API client), or in-process as a
-  WebAssembly component (wasmtime, a WIT interface), which is sandboxed and
-  gives one plugin file that runs on every platform.
+- **Rust:** in-process as a WebAssembly component (wasmtime, a WIT
+  interface): sandboxed, and one plugin file runs on every platform. A Rust
+  program may also be a plain API client, like any other language.
 - OPEN: whether to offer a compatibility layer that lets plugins written for
   other bots' Python interfaces run with small changes.
 
@@ -142,6 +154,6 @@ that.
 | `obot-api` | schema, server, client | DECIDED |
 | `obot-data` | item, skill, monster tables from the player's archives | DECIDED |
 | `obot-nav` | navmesh path finding | DECIDED |
-| `obot-gui` | desktop app | PROPOSED |
-| `obot-plugin` | plugin host | PROPOSED |
+| `obot-gui` | desktop app | DECIDED |
+| `obot-plugin` | plugin host | DECIDED |
 | `obot-godot` | GDExtension for the embedded link | DECIDED |
