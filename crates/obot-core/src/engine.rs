@@ -39,9 +39,11 @@ pub struct Bot<L: GameLink> {
 impl<L: GameLink> Bot<L> {
     /// A stopped bot on this link, with no behaviours.
     pub fn new(link: L) -> Self {
+        let mut world = World::new();
+        world.set_link(link.kind());
         Bot {
             link,
-            world: World::new(),
+            world,
             state: RunState::Stopped,
             behaviours: Vec::new(),
         }

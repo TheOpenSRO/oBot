@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use crate::link::{GameEvent, PetItemState};
+use crate::link::{GameEvent, LinkKind, PetItemState};
 
 /// Which of the game's number spaces an id is from. OpenSRO's server numbers
 /// its monsters apart from everything else, so a monster and a character can
@@ -311,6 +311,8 @@ impl Gauge {
 /// The bot's picture of the game, kept up to date by [`World::apply`].
 #[derive(Debug, Clone, Default)]
 pub struct World {
+    /// How the link reaches the game, once told.
+    link: Option<LinkKind>,
     connected: bool,
     in_world: bool,
     me: Option<EntityId>,
@@ -341,6 +343,17 @@ impl World {
     /// An empty world: not connected, no character.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Tells the world how its link reaches the game; [`crate::Bot::new`]
+    /// does.
+    pub fn set_link(&mut self, kind: LinkKind) {
+        self.link = Some(kind);
+    }
+
+    /// How the link reaches the game, once told.
+    pub fn link(&self) -> Option<LinkKind> {
+        self.link
     }
 
     /// Whether the link has a live connection to the game.

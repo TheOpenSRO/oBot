@@ -43,7 +43,7 @@
 use std::time::Duration;
 
 use crate::behaviour::{Behaviour, Lane};
-use crate::link::{Action, GameEvent};
+use crate::link::{Action, GameEvent, LinkKind};
 use crate::place;
 use crate::route::{Finder, Found, Leg, Trip, Waypoint, WAY_PATIENCE};
 use crate::world::{Entity, EntityId, EntityKind, Position, World};
@@ -514,7 +514,13 @@ impl Behaviour for Hunt {
         let engaged = self
             .landed_at
             .is_some_and(|at| now.saturating_sub(at) < ENGAGED);
+        // Through a client the attack is asked at once: the client walks
+        // the character into reach, as it does for a player's click, and a
+        // walk of the hunt's own first would end short of the monster's body
+        // and leave the character standing there.
+        let reaches = world.link().is_some_and(LinkKind::walks_into_reach);
         if !engaged
+            && !reaches
             && self
                 .walked_to
                 .is_none_or(|to| flat_distance(to, point) > SAME_POINT)
@@ -535,7 +541,7 @@ impl Behaviour for Hunt {
         // With the character's speed known the world follows its walk, and
         // nothing is asked from further off than a blow surely reaches
         // while it is still on its way.
-        if !engaged && world.speed().is_some() {
+        if !engaged && !reaches && world.speed().is_some() {
             if let Some(to) = self.walked_to {
                 let on_the_way = flat_distance(me, to) > SAME_POINT;
                 let far = flat_distance(me, world.entity(id)?.position) > NEAR;
@@ -559,6 +565,15 @@ impl Behaviour for Hunt {
             .asked_at
             .is_some_and(|at| now.saturating_sub(at) < RETRY)
         {
+            return None;
+        }
+        // The client is walking into reach for what was asked: it is not
+        // asked again on the way.
+        let walking = world.speed().is_some()
+            && world
+                .destination()
+                .is_some_and(|d| flat_distance(me, d) > SAME_POINT);
+        if reaches && !engaged && self.asked_at.is_some() && walking {
             return None;
         }
         if let Some(slot) = self.skills.iter_mut().find(|s| {
@@ -843,6 +858,43 @@ mod tests {
         world.apply(&GameEvent::SelfMoved { position: centre });
         assert_eq!(hunt.decide(&world, secs(40.0)), None);
         let _ = outside;
+    }
+
+    #[test]
+    fn through_a_client_it_asks_the_attack_at_once() {
+        let mut world = world_at(0.0, 0.0);
+        world.set_link(LinkKind::Embedded);
+        world.apply(&GameEvent::Speed(10.0));
+        world.advance(secs(0.0));
+        let wolf = monster(&mut world, 1, "Wolf", 40.0, 0.0);
+        let mut hunt = Hunt::any();
+        // No walk first: the client walks into reach itself.
+        assert_eq!(hunt.decide(&world, secs(0.0)), Some(Action::Attack(wolf)));
+        // It does: on the way the attack is not asked again.
+        world.apply(&GameEvent::SelfMoving {
+            from: world.position().unwrap(),
+            to: Position {
+                x: 33.0,
+                y: 7.0,
+                z: 0.0,
+            },
+        });
+        for tenth in 1..32 {
+            let now = secs(tenth as f32 / 10.0);
+            world.advance(now);
+            assert_eq!(hunt.decide(&world, now), None, "asked at {now:?}");
+        }
+        // There, and no blow heard of: asked again.
+        world.advance(secs(3.4));
+        assert_eq!(hunt.decide(&world, secs(3.4)), Some(Action::Attack(wolf)));
+        // A clientless link walks first, as before (the NEGATIVE).
+        let mut world = world_at(0.0, 0.0);
+        world.set_link(LinkKind::Clientless);
+        monster(&mut world, 1, "Wolf", 40.0, 0.0);
+        assert!(matches!(
+            Hunt::any().decide(&world, secs(0.0)),
+            Some(Action::MoveTo(_))
+        ));
     }
 
     #[test]

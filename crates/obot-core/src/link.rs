@@ -33,6 +33,19 @@ pub enum LinkKind {
     Loopback,
 }
 
+impl LinkKind {
+    /// Whether the game walks the character into reach of a monster it is
+    /// told to attack, as a player's click does. OpenSRO's client does: the
+    /// bridge carries an attack out with the click's own function
+    /// (`client/scripts/bot/bot_actions.gd`, `attack`, which calls
+    /// `World3D._attack_monster`), and that plans the walk into reach and
+    /// sends the attack from there. A clientless link sends the attack as
+    /// it is asked.
+    pub fn walks_into_reach(self) -> bool {
+        matches!(self, LinkKind::Embedded | LinkKind::Bridge)
+    }
+}
+
 /// Something that happened in the game.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
