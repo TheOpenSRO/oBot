@@ -590,6 +590,7 @@ impl ClientlessLink {
             pending_casts: VecDeque::new(),
             pending_buys: VecDeque::new(),
             pending_sells: VecDeque::new(),
+            pending_item_moves: VecDeque::new(),
             pending_deposits: VecDeque::new(),
             pending_withdrawals: VecDeque::new(),
             ground: BTreeMap::new(),
@@ -644,6 +645,8 @@ pub struct ClientlessLink {
     pending_buys: VecDeque<(i64, u32)>,
     /// The bag slots of the sales asked and not answered yet.
     pending_sells: VecDeque<u8>,
+    /// The sales and deposits asked of a client's bridge and not answered.
+    pending_item_moves: VecDeque<ItemMove>,
     /// The bag slots of the deposits asked and not answered yet.
     pending_deposits: VecDeque<u8>,
     /// The storage slots of the withdrawals asked and not answered yet.
@@ -942,6 +945,17 @@ impl ClientlessLink {
                 slot: self.pending_withdrawals.pop_back(),
                 reason,
             }),
+            crate::town::op::ITEM_MOVE => match self.pending_item_moves.pop_back() {
+                Some(ItemMove::Sell(slot)) => Some(GameEvent::SellRefused {
+                    slot: Some(slot),
+                    reason,
+                }),
+                Some(ItemMove::Deposit(slot)) => Some(GameEvent::DepositRefused {
+                    slot: Some(slot),
+                    reason,
+                }),
+                None => None,
+            },
             crate::town::op::REPAIR => Some(GameEvent::RepairRefused {
                 reason: obot_core::RepairRefusal::Busy,
             }),
@@ -1016,10 +1030,37 @@ impl ClientlessLink {
                         .and_then(|payload| self.send(crate::chat::op::SEND, payload)),
                 )
             }
-            // The client's own sale and deposit name the NPC and, for a
-            // deposit, the storage slot, and are answered with messages
-            // this link does not read yet.
-            Action::Sell { .. } | Action::Deposit { .. } => Some(Err(LinkError::Unsupported)),
+            // The client's own sale and deposit, as its shop and storage
+            // windows send them. No NPC is named: OpenSRO's server sells
+            // and stores without one.
+            Action::Sell { slot, quantity } => Some(
+                crate::town::item_sell(*slot, *quantity, 0)
+                    .map_err(|e| LinkError::Failed(e.to_string()))
+                    .and_then(|payload| self.send(crate::town::op::ITEM_MOVE, payload))
+                    .map(|()| self.pending_item_moves.push_back(ItemMove::Sell(*slot))),
+            ),
+            Action::Deposit { slot, quantity } => {
+                // The client's deposit moves the whole stack. The first
+                // storage slot is named; where it is taken the server
+                // chooses another.
+                if self
+                    .bag
+                    .get(slot)
+                    .is_some_and(|stack| stack.quantity != *quantity)
+                {
+                    return Some(Err(LinkError::Failed(
+                        "through a client a deposit moves the whole stack".to_owned(),
+                    )));
+                }
+                Some(
+                    crate::town::item_deposit(*slot, 0, 0)
+                        .map_err(|e| LinkError::Failed(e.to_string()))
+                        .and_then(|payload| self.send(crate::town::op::ITEM_MOVE, payload))
+                        .map(|()| {
+                            self.pending_item_moves.push_back(ItemMove::Deposit(*slot));
+                        }),
+                )
+            }
             _ => None,
         }
     }
@@ -1303,6 +1344,11 @@ impl ClientlessLink {
                         .events
                         .push_back(GameEvent::DepositRefused { slot, reason }),
                 }
+            }
+            crate::town::op::ITEM_MOVE_RESULT if self.bridge.is_some() => {
+                let result = crate::town::decode_item_move(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                self.on_item_move(result);
             }
             crate::town::op::WITHDRAW_RESULT => {
                 let result =
@@ -1729,6 +1775,55 @@ impl ClientlessLink {
     }
 
     /// Asks for the character's stats and its bag.
+    /// An item operation's answer, through a client. The client's player
+    /// sells and stores by hand as well, and those answers come here too:
+    /// one that answers nothing this link asked says only that the bag
+    /// changed.
+    fn on_item_move(&mut self, result: crate::town::ItemMoveResult) {
+        use crate::town::ItemMoveResult;
+        let asked = |moves: &mut VecDeque<ItemMove>, wanted: ItemMove| {
+            let at = moves.iter().position(|m| *m == wanted)?;
+            moves.remove(at)
+        };
+        match result {
+            ItemMoveResult::Sold(slot) => {
+                if asked(&mut self.pending_item_moves, ItemMove::Sell(slot)).is_some() {
+                    self.events.push_back(GameEvent::Sold {
+                        slot: Some(slot),
+                        gold: None,
+                    });
+                }
+                let _ = self.ask_own_state();
+            }
+            ItemMoveResult::Deposited(slot) => {
+                if asked(&mut self.pending_item_moves, ItemMove::Deposit(slot)).is_some() {
+                    self.events
+                        .push_back(GameEvent::Deposited { slot: Some(slot) });
+                }
+                let _ = self.ask_own_state();
+            }
+            // A refusal does not say what it refuses: answers come in the
+            // order of the requests.
+            ItemMoveResult::Refused(code) => {
+                let reason = crate::town::item_refusal_words(code);
+                match self.pending_item_moves.pop_front() {
+                    Some(ItemMove::Sell(slot)) => self.events.push_back(GameEvent::SellRefused {
+                        slot: Some(slot),
+                        reason,
+                    }),
+                    Some(ItemMove::Deposit(slot)) => {
+                        self.events.push_back(GameEvent::DepositRefused {
+                            slot: Some(slot),
+                            reason,
+                        });
+                    }
+                    None => {}
+                }
+            }
+            ItemMoveResult::Other => {}
+        }
+    }
+
     fn ask_own_state(&mut self) -> Result<(), LinkError> {
         let named =
             own::name_request(&self.character).map_err(|e| LinkError::Failed(e.to_string()))?;
@@ -2464,6 +2559,13 @@ impl GameLink for ClientlessLink {
             _ => Err(LinkError::Unsupported),
         }
     }
+}
+
+/// A sale or a deposit asked of a client's bridge, by its bag slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemMove {
+    Sell(u8),
+    Deposit(u8),
 }
 
 /// What a link through the client's bot bridge keeps beside the rest.
@@ -4727,6 +4829,22 @@ mod tests {
                     "no such item on the ground in view",
                 )],
             ),
+            // The client's own sale and deposit, and the server's answers
+            // as the client hands them on: sold, and no gold for the fee.
+            (
+                crate::town::op::ITEM_MOVE,
+                vec![Frame::new(
+                    crate::town::op::ITEM_MOVE_RESULT,
+                    vec![1, 9, 16, 1, 0, 0, 0, 0, 0, 0xff],
+                )],
+            ),
+            (
+                crate::town::op::ITEM_MOVE,
+                vec![Frame::new(
+                    crate::town::op::ITEM_MOVE_RESULT,
+                    vec![2, 0x0f, 0x18],
+                )],
+            ),
             (
                 crate::chat::op::SEND,
                 vec![
@@ -4735,6 +4853,9 @@ mod tests {
                     Frame::new(bridge::op::DETACH, vec![]),
                 ],
             ),
+            // After the sale the link asks what the character has now.
+            (own::op::STATS, vec![]),
+            (own::op::BAG_LIST, vec![]),
         ]);
         let session = Session::connect(client.addr, TIMEOUT).unwrap();
         let mut link = session.attach(TOKEN, Some("Asha")).unwrap();
@@ -4754,14 +4875,24 @@ mod tests {
             raw: 9,
         };
         link.act(Action::PickUp(herb)).unwrap();
-        // The client's own sale and deposit are not spoken yet.
-        assert_eq!(
+        link.act(Action::Sell {
+            slot: 3,
+            quantity: 1,
+        })
+        .unwrap();
+        link.act(Action::Deposit {
+            slot: 4,
+            quantity: 2,
+        })
+        .unwrap();
+        // A slot the client's message has no number for.
+        assert!(matches!(
             link.act(Action::Sell {
-                slot: 3,
+                slot: 250,
                 quantity: 1
             }),
-            Err(LinkError::Unsupported)
-        );
+            Err(LinkError::Failed(_))
+        ));
         link.act(Action::Say {
             channel: ChatChannel::Whisper,
             to: Some("Bo".to_owned()),
@@ -4789,6 +4920,14 @@ mod tests {
             id: herb,
             reason: PickUpRefusal::Busy,
         }));
+        assert!(events.contains(&GameEvent::Sold {
+            slot: Some(3),
+            gold: None,
+        }));
+        assert!(events.contains(&GameEvent::DepositRefused {
+            slot: Some(4),
+            reason: "not enough gold".to_owned(),
+        }));
         assert!(events.contains(&GameEvent::ChatRefused {
             channel: ChatChannel::Whisper,
             reason: "the client's bridge could not read the request".to_owned(),
@@ -4807,7 +4946,11 @@ mod tests {
         skill_request.extend_from_slice(&5i64.to_le_bytes());
         skill_request.push(1);
         assert_eq!(received[7].data, skill_request);
-        assert_eq!(received.len(), 10);
+        // The sale: type 9, the slot plus 13, one of it, no NPC named. The
+        // deposit: type 2, the slot plus 13, the first storage slot.
+        assert_eq!(received[9].data, [9, 16, 1, 0, 0, 0, 0, 0]);
+        assert_eq!(received[10].data, [2, 17, 0, 0, 0, 0, 0]);
+        assert_eq!(received.len(), 14);
     }
 
     /// Bytes in memory, as inside a client's process.

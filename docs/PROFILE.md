@@ -96,8 +96,10 @@ password is asked for.
   for as long as one is. A server that allows no bots refuses, and oBot
   says so.
 - One program at a time can be attached.
-- Not yet through a client: selling and depositing (`[town]`'s sale and
-  storage steps are refused), a skill cast at a point on the ground, and
+- A sale and a deposit are asked the way the client's own shop and storage
+  windows ask. A deposit moves a whole stack, and the answer to a sale
+  does not say the gold it brought.
+- Not yet through a client: a skill cast at a point on the ground, and
   items whose use opens a box in the client.
 
 All of it is OpenSRO's `docs/protocol/bot_bridge.md`.

@@ -21,7 +21,7 @@ out: OpenSRO supports the bot directly.
 - [x] Clientless play (hunting, the town loop, parties, pets and chat run against a running server with no client)
 - [x] The bot says to the server that it is a bot, and plays by the operator's policy (clientless: declared before every registration and login; refused, accepted and unanswered all run against a running server)
 - [x] The device id OpenSRO's client sends, from a token file the profile names (`server.device`)
-- [x] Play through a running client, by its bot bridge (`[bridge]`: hunting with the plain attack and picking up ran through a real client against a running server; selling and depositing are not spoken yet; skills, potions, the town's other steps, chat, parties and pets are spoken and tested against a made-up client only)
+- [x] Play through a running client, by its bot bridge (`[bridge]`: hunting with the plain attack and picking up ran through a real client against a running server; skills, potions, the town's steps (selling and depositing with the client's own item operation), chat, parties and pets are spoken and tested against a made-up client only)
 - [x] Run inside the game, as its built-in bot (`crates/obot-godot`, OpenSRO v0.1.681: started and stopped from the game's Bot window, it hunted with the plain attack and picked up inside a client on Linux x86_64; other systems, an exported game and shipping the library with the game are not done; no settings in the game, the profile is a file)
 - [ ] Switch a running session between clientless and client without losing the character's place
 - [ ] Command-line start with account, character, profile and mode
