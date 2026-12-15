@@ -167,9 +167,19 @@ pub struct Game {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HuntProfile {
-    /// One monster's name, or `any`.
+    /// One monster's name, several separated by commas, or `any`.
     #[serde(default = "any")]
     pub monsters: String,
+    /// Names of monsters to leave alone.
+    #[serde(default)]
+    pub skip: Vec<String>,
+    /// Ranks of monsters to leave alone: "champion", "unique", "giant",
+    /// "titan", "elite".
+    #[serde(default)]
+    pub skip_ranks: Vec<String>,
+    /// Names of monsters to hunt before the others.
+    #[serde(default)]
+    pub prefer: Vec<String>,
     /// The area to stay in.
     pub area: Option<Area>,
     /// The skills to use, the preferred first.
@@ -225,6 +235,40 @@ pub struct LootProfile {
     /// The ids of items to leave lying.
     #[serde(default)]
     pub skip: Vec<i64>,
+    /// Kinds of item to leave lying: "equipment", "potions",
+    /// "return_scrolls", "other".
+    #[serde(default)]
+    pub leave: Vec<String>,
+    /// Leave equipment under this degree.
+    pub degree_at_least: Option<u32>,
+    /// Pick up a Seal item whatever `leave` and `degree_at_least` say.
+    #[serde(default = "yes")]
+    pub seals: bool,
+    /// Who picks up: "both" (the default), or "pet": the picking pet
+    /// alone while it is out, the character when it is not.
+    #[serde(default = "both")]
+    pub by: String,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The ranks a name in `hunt.skip_ranks` stands for, as OpenSRO's server
+/// numbers them (`combat.Monster.Rarity`).
+pub fn rank_numbers(name: &str) -> Option<&'static [u8]> {
+    match name {
+        "champion" => Some(&[1]),
+        "unique" => Some(&[3, 8]),
+        "giant" => Some(&[4]),
+        "titan" => Some(&[5]),
+        "elite" => Some(&[6]),
+        _ => None,
+    }
+}
+
+fn both() -> String {
+    "both".to_owned()
 }
 
 /// Potions.
@@ -447,6 +491,19 @@ impl Profile {
         };
         if let Some(hunt) = &self.hunt {
             named("hunt.monsters", &hunt.monsters)?;
+            for name in hunt.monsters.split(',') {
+                named("a name in hunt.monsters", name)?;
+            }
+            for name in hunt.skip.iter().chain(&hunt.prefer) {
+                named("a name in hunt.skip or hunt.prefer", name)?;
+            }
+            for rank in &hunt.skip_ranks {
+                if rank_numbers(rank).is_none() {
+                    return Err(format!(
+                        "the profile: hunt.skip_ranks takes \"champion\", \"unique\", \"giant\", \"titan\" and \"elite\", not \"{rank}\""
+                    ));
+                }
+            }
             if let Some(area) = hunt.area {
                 let Some(second) = (match (area.z, area.y) {
                     (Some(z), None) => Some(z),
@@ -479,6 +536,38 @@ impl Profile {
         if let Some(loot) = &self.loot {
             for item in &loot.skip {
                 id("loot.skip", *item)?;
+            }
+            for kind in &loot.leave {
+                if crate::tables::ItemKind::named(kind).is_none() {
+                    return Err(format!(
+                        "the profile: loot.leave takes \"equipment\", \"potions\", \"return_scrolls\" and \"other\", not \"{kind}\""
+                    ));
+                }
+            }
+            if loot.degree_at_least.is_some_and(|d| !(1..=30).contains(&d)) {
+                return Err("the profile: loot.degree_at_least is a degree from 1 to 30".to_owned());
+            }
+            let filtered = !loot.leave.is_empty() || loot.degree_at_least.is_some();
+            if filtered && self.game.media.is_none() {
+                return Err(
+                    "the profile: loot.leave and loot.degree_at_least need game.media, which says what each item is"
+                        .to_owned(),
+                );
+            }
+            match loot.by.as_str() {
+                "both" => {}
+                "pet" => {
+                    if !self.pets.as_ref().is_some_and(|pets| pets.fetch) {
+                        return Err(
+                            "the profile: loot.by = \"pet\" needs [pets] fetch = true".to_owned()
+                        );
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "the profile: loot.by is \"both\" or \"pet\", not \"{other}\""
+                    ))
+                }
             }
         }
         if self.game.map.is_some() && self.game.data.is_none() {
@@ -684,6 +773,15 @@ mod tests {
         assert_eq!(profile.buffs.skills, [113]);
         let loot = profile.loot.unwrap();
         assert_eq!((loot.gold_only, loot.skip), (false, vec![4]));
+        assert_eq!(
+            (
+                loot.leave.len(),
+                loot.degree_at_least,
+                loot.seals,
+                loot.by.as_str()
+            ),
+            (0, None, true, "both")
+        );
         assert_eq!(
             profile.potions,
             Some(PotionsProfile {
@@ -906,8 +1004,16 @@ mod tests {
             "[hunt]\nskills = [{ id = 3, reuse_seconds = 0.0 }]\n",
             "[hunt]\narea = { x = 1.0, z = 2.0, radius = 0.0 }\n",
             "[hunt]\nmonsters = \" \"\n",
+            "[hunt]\nmonsters = \"Wolf, \"\n",
+            "[hunt]\nskip = [\"\"]\n",
+            "[hunt]\nskip_ranks = [\"boss\"]\n",
             "[buffs]\nskills = [-1]\n",
             "[loot]\nskip = [0]\n",
+            "[loot]\nleave = [\"gold\"]\n",
+            "[loot]\nby = \"pet\"\n",
+            "[loot]\nby = \"nobody\"\n",
+            "[game]\nmedia = \"m.pk2\"\n[loot]\ndegree_at_least = 0\n",
+            "[loot]\ndegree_at_least = 8\n",
             "[game]\nmedia = \"m.pk2\"\n[potions]\nhealth_below = 0\n",
             "[game]\nmedia = \"m.pk2\"\n[potions]\nmana_below = 101\n",
             // Potions without the game files.

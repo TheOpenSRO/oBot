@@ -234,6 +234,11 @@ pub struct Entity {
     /// False once it has been reported dead. It stays in the world until
     /// the game removes it.
     pub alive: bool,
+    /// A monster's rank, when the game has told it. See
+    /// [`GameEvent::EntityRank`].
+    pub rank: Option<u8>,
+    /// A monster's level, when the game has told it.
+    pub level: Option<u32>,
 }
 
 /// A lasting effect of a skill on a body.
@@ -756,6 +761,8 @@ impl World {
                         health: None,
                         speed: None,
                         alive: true,
+                        rank: None,
+                        level: None,
                     },
                 );
             }
@@ -790,6 +797,12 @@ impl World {
             GameEvent::EntityItem { id, item } => {
                 if let Some(entity) = self.entities.get_mut(id) {
                     entity.item = Some(*item);
+                }
+            }
+            GameEvent::EntityRank { id, rank, level } => {
+                if let Some(entity) = self.entities.get_mut(id) {
+                    entity.rank = Some(*rank);
+                    entity.level = (*level > 0).then_some(*level);
                 }
             }
             GameEvent::EntityHealth { id, health } => {

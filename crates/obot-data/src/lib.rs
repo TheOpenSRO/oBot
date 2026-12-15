@@ -36,6 +36,12 @@ pub const ITEM_INDEX: &str = "itemdata.txt";
 const COL_ID: usize = 1;
 const COL_CODE_NAME: usize = 2;
 const COL_TYPE_ID1: usize = 9;
+/// The rarity, `_RefObjCommon` column 15 (OpenSRO's
+/// `server/cmd/export-refdata`, `fRarity`).
+const COL_RARITY: usize = 15;
+/// An item's class, itemdata column 61 (`server/cmd/export-refdata`,
+/// `fItemClass`).
+const COL_ITEM_CLASS: usize = 61;
 
 /// Why the data could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +91,17 @@ pub struct ObjectRow {
     pub code_name: String,
     /// The four type ids, in the table's order.
     pub type_ids: [u8; 4],
+    /// The rarity, column 15. For an item, in OpenSRO's server code
+    /// (`refdata.Item.Rarity`): 0 normal, 2 a Seal item, 3 a set item, 6 a
+    /// Seal set item. For a monster (`combat.Monster.Rarity`): 0 normal, 1
+    /// champion, 3 and 8 unique, 4 giant, 5 titan, 6 elite. 0 when the row
+    /// has no such column.
+    pub rarity: u8,
+    /// An item's class, column 61; for equipment its degree is
+    /// `(class - 1) / 3 + 1` (OpenSRO's `server/internal/session/switcher.go`,
+    /// `itemDegree`). 0 when the row has no such column, and in the object
+    /// table, where the column is another's.
+    pub class: u32,
 }
 
 /// The object table: every row of every part file, by id.
@@ -121,10 +138,23 @@ impl ObjectTable {
             }
             match (u32::try_from(tables::to_int(id_text)), type_ids(&cols)) {
                 (Ok(id), Some(type_ids)) => {
+                    let small = |col: usize| {
+                        cols.get(col)
+                            .map(|text| tables::strip(text))
+                            .filter(|text| tables::is_valid_int(text))
+                            .and_then(|text| u32::try_from(tables::to_int(text)).ok())
+                            .unwrap_or(0)
+                    };
                     let row = ObjectRow {
                         id,
                         code_name: code_name.to_owned(),
                         type_ids,
+                        rarity: u8::try_from(small(COL_RARITY)).unwrap_or(0),
+                        class: if type_ids[0] == 3 {
+                            small(COL_ITEM_CLASS)
+                        } else {
+                            0
+                        },
                     };
                     self.rows.insert(id, row);
                 }
@@ -132,6 +162,11 @@ impl ObjectTable {
             }
         }
         Ok(())
+    }
+
+    /// Adds one row, in place of any of the same id.
+    pub fn insert(&mut self, row: ObjectRow) {
+        self.rows.insert(row.id, row);
     }
 
     /// The row of an id.
@@ -423,6 +458,8 @@ mod tests {
                 id: 100,
                 code_name: "OBJ_ONE".to_owned(),
                 type_ids: [1, 2, 2, 0],
+                rarity: 0,
+                class: 0,
             })
         );
         assert_eq!(table.get(101).unwrap().type_ids, [1, 1, 0, 0]);

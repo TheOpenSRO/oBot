@@ -408,6 +408,7 @@ message Event {
     PetPicked pet_picked = 42;
     PetRefused pet_refused = 43;
     Struck struck = 44;
+    EntityRank entity_rank = 45;
   }
 }
 
@@ -453,6 +454,15 @@ message AttackLanded {
   EntityId target = 1;
   uint32 damage = 2;
   bool critical = 3;
+}
+
+// A monster's rank and level, as the server tells them.
+message EntityRank {
+  EntityId id = 1;
+  // 0 normal, 1 champion, 3 and 8 unique, 4 giant, 5 titan, 6 elite.
+  uint32 rank = 2;
+  // 0 when the server does not know it.
+  uint32 level = 3;
 }
 
 // A monster's blow at the character: it landed, or was blocked.

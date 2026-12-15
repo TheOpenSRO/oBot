@@ -10,8 +10,11 @@
 //! - Many drops lie only a few seconds, so loot goes before the next fight:
 //!   this behaviour's priority is above [`crate::hunt::Hunt`]'s.
 //!
-//! With the character's speed known the world follows its walk, and the
-//! pick-up is asked only once the character is within reach. Without it the
+//! Through a client ([`LinkKind::walks_into_reach`]) the pick-up is asked
+//! at once: the client's own pick-up walks to the item first, as a
+//! player's click does (`World3D._pick_up_ground_item`). Otherwise, with
+//! the character's speed known the world follows its walk, and the pick-up
+//! is asked only once the character is within reach; without it the
 //! behaviour walks to the item and asks until the server lets it, or until
 //! it gives up. The waiting times are its own choices.
 
@@ -19,8 +22,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use crate::behaviour::{Behaviour, Lane};
-use crate::link::{Action, GameEvent, PickUpRefusal};
-use crate::world::{Entity, EntityId, EntityKind, Position, World};
+use crate::link::{Action, GameEvent, LinkKind, PickUpRefusal};
+use crate::world::{Entity, EntityId, EntityKind, PetKind, Position, World};
 
 /// How long to wait between two requests to pick the same item up.
 pub const RETRY: Duration = Duration::from_secs(1);
@@ -59,6 +62,8 @@ pub struct Loot {
     gold_only: bool,
     /// The ids, in the game's item table, of items to leave lying.
     skip: BTreeSet<i64>,
+    /// Leave the picking to the character's picking pet while it is out.
+    to_pet: bool,
 }
 
 impl Loot {
@@ -77,6 +82,13 @@ impl Loot {
     /// Gold is always taken.
     pub fn skipping(mut self, ids: impl IntoIterator<Item = i64>) -> Self {
         self.skip.extend(ids);
+        self
+    }
+
+    /// Leaves the picking to the character's picking pet while one is out;
+    /// with none out the character picks up itself.
+    pub fn leaving_to_pet(mut self) -> Self {
+        self.to_pet = true;
         self
     }
 
@@ -162,6 +174,10 @@ impl Behaviour for Loot {
     fn decide(&mut self, world: &World, now: Duration) -> Option<Action> {
         let here = world.position()?;
         let me = world.me();
+        if self.to_pet && world.pets().any(|pet| pet.kind == PetKind::Picker) {
+            self.forget_target();
+            return None;
+        }
         if let Some(id) = self.target {
             if !world.entity(id).is_some_and(|e| self.wanted(e, me)) {
                 self.forget_target();
@@ -184,6 +200,23 @@ impl Behaviour for Loot {
         }
         let id = self.target?;
         let at = world.entity(id)?.position;
+        let reaches = world.link().is_some_and(LinkKind::walks_into_reach);
+        if reaches {
+            // The client walks there for the pick-up asked: not asked again
+            // on the way.
+            let walking = world.speed().is_some()
+                && world
+                    .destination()
+                    .is_some_and(|to| flat_distance(here, to) > SAME_POINT);
+            let waited = self
+                .asked_at
+                .is_none_or(|asked| now.saturating_sub(asked) >= RETRY);
+            if (self.asked_at.is_some() && walking) || !waited {
+                return None;
+            }
+            self.asked_at = Some(now);
+            return Some(Action::PickUp(id));
+        }
         if !self.walked {
             self.walked = true;
             self.walked_at = Some(now);
@@ -257,6 +290,67 @@ mod tests {
 
     fn secs(s: f32) -> Duration {
         Duration::from_secs_f32(s)
+    }
+
+    #[test]
+    fn through_a_client_it_asks_the_pick_up_at_once() {
+        let mut world = world_at(0.0, 0.0);
+        world.set_link(LinkKind::Embedded);
+        world.apply(&GameEvent::Speed(10.0));
+        world.advance(secs(0.0));
+        let item = drop_item(&mut world, 1, 30.0, 0.0, None);
+        let mut loot = Loot::new();
+        assert_eq!(loot.decide(&world, secs(0.0)), Some(Action::PickUp(item)));
+        // The client walks there: not asked again on the way.
+        world.apply(&GameEvent::SelfMoving {
+            from: world.position().unwrap(),
+            to: Position {
+                x: 29.0,
+                y: 7.0,
+                z: 0.0,
+            },
+        });
+        for tenth in 1..27 {
+            let now = secs(tenth as f32 / 10.0);
+            world.advance(now);
+            assert_eq!(loot.decide(&world, now), None, "asked at {now:?}");
+        }
+        world.advance(secs(3.0));
+        assert_eq!(loot.decide(&world, secs(3.0)), Some(Action::PickUp(item)));
+    }
+
+    #[test]
+    fn leaves_the_picking_to_the_pet_while_it_is_out() {
+        let mut world = world_at(0.0, 0.0);
+        let item = drop_item(&mut world, 1, 5.0, 0.0, None);
+        let mut loot = Loot::new().leaving_to_pet();
+        let picker = crate::world::Pet {
+            id: EntityId::object(7),
+            kind: PetKind::Picker,
+            name: None,
+            health: 50,
+            level: None,
+            item_slot: None,
+        };
+        world.apply(&GameEvent::PetOut(picker.clone()));
+        assert_eq!(loot.decide(&world, secs(0.0)), None);
+        assert_eq!(loot.target(), None);
+        // A fighting pet is no picker (the NEGATIVE).
+        let mut fighter_world = world_at(0.0, 0.0);
+        let other = drop_item(&mut fighter_world, 1, 5.0, 0.0, None);
+        fighter_world.apply(&GameEvent::PetOut(crate::world::Pet {
+            kind: PetKind::Fighter,
+            ..picker.clone()
+        }));
+        assert!(Loot::new()
+            .leaving_to_pet()
+            .decide(&fighter_world, secs(0.0))
+            .is_some());
+        let _ = other;
+        // The picker put away: the character picks up itself.
+        world.apply(&GameEvent::PetGone { id: picker.id });
+        assert!(loot.decide(&world, secs(1.0)).is_some());
+        assert_eq!(loot.target(), Some(item));
     }
 
     fn walk_to(x: f32, z: f32) -> Option<Action> {

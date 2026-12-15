@@ -128,8 +128,16 @@ const SAME_POINT: f32 = 1.0;
 /// The hunting behaviour. See the module text.
 #[derive(Debug, Default)]
 pub struct Hunt {
-    /// Only monsters of this name, compared without regard to ASCII case.
-    name: Option<String>,
+    /// Only monsters of these names, compared without regard to ASCII
+    /// case; any when there is none.
+    names: Vec<String>,
+    /// Never monsters of these names.
+    skip: Vec<String>,
+    /// Never monsters of these ranks. See [`GameEvent::EntityRank`].
+    skip_ranks: Vec<u8>,
+    /// Monsters of these names before the others, the nearest of them
+    /// first.
+    prefer: Vec<String>,
     target: Option<EntityId>,
     /// The point last walked to for this target.
     walked_to: Option<Position>,
@@ -178,10 +186,35 @@ impl Hunt {
 
     /// Hunts only the monsters of this name.
     pub fn named(name: &str) -> Self {
+        Hunt::named_any([name])
+    }
+
+    /// Hunts only the monsters of these names.
+    pub fn named_any<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
         Hunt {
-            name: Some(name.to_owned()),
+            names: names.into_iter().map(str::to_owned).collect(),
             ..Hunt::default()
         }
+    }
+
+    /// Leaves the monsters of these names alone, unless they strike the
+    /// character.
+    pub fn skipping<'a>(mut self, names: impl IntoIterator<Item = &'a str>) -> Self {
+        self.skip.extend(names.into_iter().map(str::to_owned));
+        self
+    }
+
+    /// Leaves the monsters of these ranks alone, unless they strike the
+    /// character. See [`GameEvent::EntityRank`].
+    pub fn skipping_ranks(mut self, ranks: impl IntoIterator<Item = u8>) -> Self {
+        self.skip_ranks.extend(ranks);
+        self
+    }
+
+    /// Hunts the monsters of these names before the others.
+    pub fn preferring<'a>(mut self, names: impl IntoIterator<Item = &'a str>) -> Self {
+        self.prefer.extend(names.into_iter().map(str::to_owned));
+        self
     }
 
     /// Adds a skill to use on the monster, after the ones already added.
@@ -328,12 +361,11 @@ impl Hunt {
             && self
                 .area
                 .is_none_or(|(centre, radius)| flat_distance(centre, entity.position) <= radius)
-            && self.name.as_deref().is_none_or(|want| {
-                entity
-                    .name
-                    .as_deref()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(want))
-            })
+            && (self.names.is_empty() || is_one_of(entity, &self.names))
+            && !is_one_of(entity, &self.skip)
+            && entity
+                .rank
+                .is_none_or(|rank| !self.skip_ranks.contains(&rank))
     }
 
     /// The nearest living monster that struck the character of late,
@@ -349,12 +381,25 @@ impl Hunt {
     }
 
     fn nearest(&self, world: &World, from: Position) -> Option<EntityId> {
+        let later = |e: &Entity| !self.prefer.is_empty() && !is_one_of(e, &self.prefer);
         world
             .entities()
             .filter(|e| self.wanted(e))
-            .min_by(|a, b| flat_distance(from, aim(a)).total_cmp(&flat_distance(from, aim(b))))
+            .min_by(|a, b| {
+                later(a)
+                    .cmp(&later(b))
+                    .then(flat_distance(from, aim(a)).total_cmp(&flat_distance(from, aim(b))))
+            })
             .map(|e| e.id)
     }
+}
+
+/// Whether a body's name is one of these, without regard to ASCII case.
+fn is_one_of(entity: &Entity, names: &[String]) -> bool {
+    entity
+        .name
+        .as_deref()
+        .is_some_and(|name| names.iter().any(|want| name.eq_ignore_ascii_case(want)))
 }
 
 /// Where to walk for a monster: where it was last said to be going, or
@@ -858,6 +903,36 @@ mod tests {
         world.apply(&GameEvent::SelfMoved { position: centre });
         assert_eq!(hunt.decide(&world, secs(40.0)), None);
         let _ = outside;
+    }
+
+    #[test]
+    fn leaves_the_names_and_ranks_it_is_told_to_and_prefers_others() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 10.0, 0.0);
+        let giant = monster(&mut world, 2, "Wolf", 5.0, 0.0);
+        world.apply(&GameEvent::EntityRank {
+            id: giant,
+            rank: 4,
+            level: 20,
+        });
+        let bear = monster(&mut world, 3, "Bear", 20.0, 0.0);
+        let boar = monster(&mut world, 4, "Boar", 3.0, 0.0);
+        assert_eq!(world.entity(giant).unwrap().level, Some(20));
+        let first = |hunt: &mut Hunt| {
+            hunt.decide(&world, secs(0.0));
+            hunt.target()
+        };
+        // Without rules: the nearest.
+        assert_eq!(first(&mut Hunt::any()), Some(boar));
+        // Boars skipped and giants left: the nearer wolf is a giant.
+        let mut hunt = Hunt::any().skipping(["boar"]).skipping_ranks([4]);
+        assert_eq!(first(&mut hunt), Some(wolf));
+        // Two names, bears first though farther.
+        let mut hunt = Hunt::named_any(["Wolf", "Bear"]).preferring(["BEAR"]);
+        assert_eq!(first(&mut hunt), Some(bear));
+        // A preferred name with none in view: the nearest of the rest.
+        let mut hunt = Hunt::any().preferring(["Lion"]);
+        assert_eq!(first(&mut hunt), Some(boar));
     }
 
     #[test]

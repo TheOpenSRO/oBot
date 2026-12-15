@@ -2050,6 +2050,11 @@ impl ClientlessLink {
                     name: name.clone(),
                 });
             }
+            self.events.push_back(GameEvent::EntityRank {
+                id,
+                rank: m.rank,
+                level: u32::try_from(m.level).unwrap_or(0),
+            });
         }
         self.events.push_back(GameEvent::EntityHealth {
             id,
@@ -3990,9 +3995,19 @@ mod tests {
             [
                 appeared(wolf, at(10.0, 1.0, 20.0)),
                 named(wolf, "Wolf"),
+                GameEvent::EntityRank {
+                    id: wolf,
+                    rank: 0,
+                    level: 3
+                },
                 health(wolf, hp(100, 100)),
                 appeared(bear, at(30.0, 2.0, 40.0)),
                 named(bear, "MOB_BEAR"),
+                GameEvent::EntityRank {
+                    id: bear,
+                    rank: 1,
+                    level: 9
+                },
                 health(bear, hp(250, 500)),
                 GameEvent::EntityMoving {
                     id: bear,
@@ -4022,6 +4037,11 @@ mod tests {
                 GameEvent::EntityGone { id: wolf },
                 appeared(cub, at(5.0, 0.0, 6.0)),
                 named(cub, "Cub"),
+                GameEvent::EntityRank {
+                    id: cub,
+                    rank: 0,
+                    level: 1
+                },
                 health(cub, hp(40, 40)),
                 GameEvent::Disconnected,
             ]
@@ -4052,7 +4072,7 @@ mod tests {
         let events = drain(&mut link);
         let bear = EntityId::monster(2);
         assert_eq!(
-            events[10..],
+            events[12..],
             [
                 GameEvent::EntityGone {
                     id: EntityId::monster(1)
@@ -4221,7 +4241,7 @@ mod tests {
         let events = drain(&mut link);
         let bear = EntityId::monster(2);
         assert_eq!(
-            events[7..],
+            events[8..],
             [
                 GameEvent::EnteredWorld {
                     zone: "town".to_owned(),
@@ -4244,6 +4264,11 @@ mod tests {
                 GameEvent::EntityNamed {
                     id: bear,
                     name: "Bear".to_owned(),
+                },
+                GameEvent::EntityRank {
+                    id: bear,
+                    rank: 0,
+                    level: 9,
                 },
                 GameEvent::EntityHealth {
                     id: bear,

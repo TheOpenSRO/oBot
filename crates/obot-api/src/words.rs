@@ -287,6 +287,12 @@ pub fn event_words(event: &pb::Event) -> String {
             blow.damage,
             if blow.critical { " (critical)" } else { "" }
         ),
+        Some(E::EntityRank(rank)) => format!(
+            "{} is of rank {}, level {}",
+            id_words(&rank.id),
+            rank.rank,
+            rank.level
+        ),
         Some(E::Struck(blow)) => format!(
             "{} struck the character: {} damage",
             id_words(&blow.by),

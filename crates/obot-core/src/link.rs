@@ -368,6 +368,16 @@ pub enum GameEvent {
         /// Where it is going.
         to: Position,
     },
+    /// A monster's rank and level, as the server tells them.
+    EntityRank {
+        /// The monster.
+        id: EntityId,
+        /// Its rank: in OpenSRO's server code (`combat.Monster.Rarity`) 0
+        /// normal, 1 champion, 3 and 8 unique, 4 giant, 5 titan, 6 elite.
+        rank: u8,
+        /// Its level; 0 when the server does not know it.
+        level: u32,
+    },
     /// A body in view died.
     EntityDied {
         /// Its id.

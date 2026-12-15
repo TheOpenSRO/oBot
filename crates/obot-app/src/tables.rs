@@ -55,6 +55,28 @@ impl Tables {
         (of([1, 3]), of([2, 3]))
     }
 
+    /// The ids of the items a loot filter leaves lying: those of the kinds
+    /// in `leave`, and equipment under the degree `degree_at_least`; with
+    /// `seals`, a Seal item (rarity 2 or 6) is never left. See
+    /// [`ItemKind`].
+    pub fn items_left(&self, leave: &[ItemKind], degree_at_least: u32, seals: bool) -> Vec<i64> {
+        self.items
+            .iter()
+            .filter(|row| {
+                let kind = ItemKind::of(row.type_ids);
+                let degree = if kind == ItemKind::Equipment && row.class > 0 {
+                    (row.class - 1) / 3 + 1
+                } else {
+                    0
+                };
+                let low = kind == ItemKind::Equipment && degree < degree_at_least;
+                let seal = matches!(row.rarity, 2 | 6);
+                (leave.contains(&kind) || low) && !(seals && seal)
+            })
+            .map(|row| i64::from(row.id))
+            .collect()
+    }
+
     /// The ids of the return scrolls: in OpenSRO's server code an item is
     /// one when its type ids are 3, 3, 3 and 1.
     pub fn return_scrolls(&self) -> Vec<i64> {
@@ -63,6 +85,45 @@ impl Tables {
             .filter(|row| row.type_ids == [3, 3, 3, 1])
             .map(|row| i64::from(row.id))
             .collect()
+    }
+}
+
+/// What kind an item is, for a loot filter, by its type ids as OpenSRO's
+/// server sorts them: equipment is 3/1 (`session/pcrecord.go`), a potion
+/// 3/3/1 (`useitem.go`), a return scroll 3/3/3/1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemKind {
+    /// Weapons, armour, shields, accessories, and what else is worn.
+    Equipment,
+    /// Potions that restore health or mana.
+    Potion,
+    /// Return scrolls.
+    ReturnScroll,
+    /// Everything else.
+    Other,
+}
+
+impl ItemKind {
+    /// The kind of an item of these type ids.
+    pub fn of(type_ids: [u8; 4]) -> Self {
+        match type_ids {
+            [3, 1, ..] => ItemKind::Equipment,
+            [3, 3, 1, _] => ItemKind::Potion,
+            [3, 3, 3, 1] => ItemKind::ReturnScroll,
+            _ => ItemKind::Other,
+        }
+    }
+
+    /// The kind a profile names: "equipment", "potions", "return_scrolls"
+    /// or "other".
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "equipment" => Some(ItemKind::Equipment),
+            "potions" => Some(ItemKind::Potion),
+            "return_scrolls" => Some(ItemKind::ReturnScroll),
+            "other" => Some(ItemKind::Other),
+            _ => None,
+        }
     }
 }
 
@@ -77,5 +138,51 @@ impl RefTypes for Tables {
 
     fn object_key(&self, ref_id: u32) -> Option<String> {
         self.objects.get(ref_id).map(|row| row.code_name.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use obot_data::ObjectRow;
+
+    fn row(id: u32, type_ids: [u8; 4], rarity: u8, class: u32) -> ObjectRow {
+        ObjectRow {
+            id,
+            code_name: format!("ITEM_{id}"),
+            type_ids,
+            rarity,
+            class,
+        }
+    }
+
+    #[test]
+    fn a_loot_filter_leaves_kinds_and_low_degrees_and_keeps_seals() {
+        let mut items = ObjectTable::new();
+        for r in [
+            row(1, [3, 1, 6, 1], 0, 1),  // degree 1 weapon
+            row(2, [3, 1, 6, 1], 0, 22), // degree 8 weapon
+            row(3, [3, 1, 6, 1], 2, 1),  // degree 1 Seal weapon
+            row(4, [3, 3, 1, 1], 0, 0),  // a health potion
+            row(5, [3, 3, 3, 1], 0, 0),  // a return scroll
+            row(6, [3, 3, 2, 0], 0, 0),  // something else
+        ] {
+            items.insert(r);
+        }
+        let tables = Tables {
+            objects: ObjectTable::new(),
+            items,
+            skills: None,
+            skills_problem: None,
+        };
+        let left = |leave: &[ItemKind], degree, seals| tables.items_left(leave, degree, seals);
+        assert_eq!(left(&[], 0, true), Vec::<i64>::new());
+        assert_eq!(left(&[], 8, true), [1]);
+        assert_eq!(left(&[], 8, false), [1, 3]);
+        assert_eq!(left(&[ItemKind::Equipment], 0, true), [1, 2]);
+        assert_eq!(left(&[ItemKind::Potion, ItemKind::Other], 0, true), [4, 6]);
+        assert_eq!(left(&[ItemKind::ReturnScroll], 0, true), [5]);
+        assert_eq!(ItemKind::named("potions"), Some(ItemKind::Potion));
+        assert_eq!(ItemKind::named("gold"), None);
     }
 }

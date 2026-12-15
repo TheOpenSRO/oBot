@@ -64,11 +64,22 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
         out.push(Box::new(buffs));
     }
     if let Some(wanted) = &profile.hunt {
-        let mut hunt = if wanted.monsters.eq_ignore_ascii_case("any") {
+        let mut hunt = if wanted.monsters.trim().eq_ignore_ascii_case("any") {
             Hunt::any()
         } else {
-            Hunt::named(&wanted.monsters)
+            Hunt::named_any(wanted.monsters.split(',').map(str::trim))
         };
+        hunt = hunt
+            .skipping(wanted.skip.iter().map(|s| s.trim()))
+            .preferring(wanted.prefer.iter().map(|s| s.trim()))
+            .skipping_ranks(
+                wanted
+                    .skip_ranks
+                    .iter()
+                    .filter_map(|r| crate::profile::rank_numbers(r))
+                    .flatten()
+                    .copied(),
+            );
         for skill in &wanted.skills {
             let known = facts(skill.id);
             // A reuse time in the profile goes before the files'.
@@ -110,10 +121,39 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
         }
         out.push(Box::new(hunt));
     }
+    // The items left lying: those named, and those of the kinds and degrees
+    // the filter leaves. The pet fetches by the same list.
+    let left: Vec<i64> = match &profile.loot {
+        Some(wanted) => {
+            let mut left = wanted.skip.clone();
+            let kinds: Vec<_> = wanted
+                .leave
+                .iter()
+                .filter_map(|kind| crate::tables::ItemKind::named(kind))
+                .collect();
+            let degree = wanted.degree_at_least.unwrap_or(0);
+            if let (Some(tables), true) = (tables, !kinds.is_empty() || degree > 0) {
+                let filtered = tables.items_left(&kinds, degree, wanted.seals);
+                notes.push(format!(
+                    "the loot filter leaves {} kind(s) of item lying",
+                    filtered.len()
+                ));
+                left.extend(filtered);
+            }
+            left
+        }
+        None => Vec::new(),
+    };
     if let Some(wanted) = &profile.loot {
-        let mut loot = Loot::new().skipping(wanted.skip.iter().copied());
+        let mut loot = Loot::new().skipping(left.iter().copied());
         if wanted.gold_only {
             loot = loot.gold_only();
+        }
+        if wanted.by == "pet" {
+            loot = loot.leaving_to_pet();
+            notes.push(
+                "the picking pet picks up while it is out, the character when it is not".to_owned(),
+            );
         }
         out.push(Box::new(loot));
     }
@@ -199,7 +239,7 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
         if wanted.fetch {
             // The pet fetches what the character itself would pick up.
             pets = match &profile.loot {
-                Some(loot) => pets.fetching(loot.gold_only, loot.skip.iter().copied()),
+                Some(loot) => pets.fetching(loot.gold_only, left.iter().copied()),
                 None => pets.fetching(false, []),
             };
         }

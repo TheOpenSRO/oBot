@@ -142,12 +142,19 @@ answer it, and oBot says that too and plays.
 | `game.media` | The `Media.pk2` of your own game files. With it oBot reads a skill's reuse time and mana cost, and which items are potions. oBot ships no game data. |
 | `game.data` | Their `Data.pk2`, which holds the map. With it the character finds its ways: back to `hunt.area`, and to `town.npc`. Each walk of a found way is one OpenSRO's server lets through, by its own rule, around what stands on the map and over what is walked on. |
 | `game.map` | Their `Map.pk2`, for its list of the map's objects. Without it the list inside `Data.pk2` is used. Needs `game.data`. |
-| `hunt.monsters` | One monster's name, or `any`. A monster that strikes the character is fought first, whatever its name and wherever it stands, once the fight the character is in is over; the server tells of a monster's blows when its operator has them told (OpenSRO's `-monster-strike-push`). |
+| `hunt.monsters` | One monster's name, several separated by commas (`"Mangyang, Wolf"`), or `any`. A monster that strikes the character is fought first, whatever its name and wherever it stands, once the fight the character is in is over; the server tells of a monster's blows when its operator has them told (OpenSRO's `-monster-strike-push`). |
+| `hunt.skip` | Names of monsters to leave alone. One that strikes the character is still fought. |
+| `hunt.skip_ranks` | Ranks of monsters to leave alone: `"champion"`, `"unique"`, `"giant"`, `"titan"`, `"elite"`, as the server tells a monster's rank. One that strikes the character is still fought. |
+| `hunt.prefer` | Names of monsters to hunt before the others, the nearest of them first. |
 | `hunt.area` | Fight only inside this circle, and walk back to its centre when it is empty. Either as the game's minimap shows it, `{ x = 6452.0, y = 786.0, radius = 50.0 }`: the centre's X and Y, and the radius in the same units, a tenth of the map's; it is placed in the zone the character is in, and nothing is inside it in a dungeon, where the minimap shows no X and Y. Or in the map's own units, `{ x = 200.0, z = 2700.0, radius = 500.0 }`, in the frame the server names, as `obot nav` takes them. |
 | `hunt.skills` | Skills to use on the monster, the preferred first, by their id in the game's skill table. `reuse_seconds` goes before the reuse time in the game files. |
 | `buffs.skills` | Skills whose buff is kept on the character. |
 | `loot.gold_only` | Pick up gold and leave every item. |
 | `loot.skip` | Item ids to leave lying. |
+| `loot.leave` | Kinds of item to leave lying: `"equipment"`, `"potions"` (those that restore health or mana), `"return_scrolls"`, `"other"` (everything else). Gold is always picked up. Needs `game.media`. |
+| `loot.degree_at_least` | Leave equipment under this degree. Needs `game.media`. |
+| `loot.seals` | `true` (the default): a Seal item is picked up whatever `loot.leave` and `loot.degree_at_least` say. |
+| `loot.by` | Who picks up: `"both"` (the default: the character, and the picking pet with `[pets] fetch`), or `"pet"`: the picking pet alone while it is out, and the character only while it is not. Needs `[pets] fetch = true`. |
 | `potions.health_below`, `potions.mana_below` | Drink a potion under this percentage. Needs `game.media`. |
 
 | `town.stock` | Items to keep: with fewer than `at_least` the character uses a return scroll, and in town buys up to `up_to`. Put the return scroll itself in the stock, or the character has none for the next visit. Needs `game.media`, which says which items are return scrolls. |
