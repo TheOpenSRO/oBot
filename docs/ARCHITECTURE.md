@@ -77,8 +77,14 @@ embedded.
   operator switch replaces the detect-and-evade cycle.
 - **Shared data readers.** oBot reads the player's own archives for item,
   skill and monster tables and for the navmesh. OpenSRO's Rust readers
-  (`native/src/core`) already do this. That core is published as a crate
-  both projects depend on, rather than a second copy here.
+  (`native/src/core`) already do this, and oBot uses them rather than a
+  second copy. BUILT: `obot-data` depends on OpenSRO's `opensro_native`
+  crate straight from OpenSRO's repository, pinned to a commit, with the
+  Godot binding turned off, and reads the object table through its archive
+  reader and its text-table decoder. OPEN: that crate is the client's whole
+  native library; a small crate of only the readers, in OpenSRO's repository
+  or published, would make the dependency lighter and is OpenSRO's change
+  to make.
 
 ## The API (DECIDED: gRPC)
 
@@ -152,7 +158,7 @@ that.
 | `obot-cli` | `obot` | BUILT (`login`, `version`) |
 | `obot-link-clientless` | login, lobby, world over the wire | BUILT as far as walking |
 | `obot-api` | schema, server, client | DECIDED |
-| `obot-data` | item, skill, monster tables from the player's archives | DECIDED |
+| `obot-data` | item, skill, monster tables from the player's archives | BUILT: the object table (ids, code names, type ids). The rest DECIDED |
 | `obot-nav` | navmesh path finding | DECIDED |
 | `obot-gui` | desktop app | DECIDED |
 | `obot-plugin` | plugin host | DECIDED |

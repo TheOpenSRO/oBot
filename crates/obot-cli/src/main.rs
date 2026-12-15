@@ -4,6 +4,7 @@
 //! account's characters, put one in the world and walk it. That is all the
 //! character does there yet; docs/ARCHITECTURE.md has the order of work.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::io::{self, BufRead};
 use std::process::ExitCode;
@@ -11,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use obot_core::{Action, Bot, GameLink, Position};
+use obot_data::Media;
 use obot_link_clientless::{ClientError, Session};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -42,6 +44,19 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Some("data") => match &args[1..] {
+            [flag, path] if flag == "--media" => match run_data(path) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("obot: {e}");
+                    ExitCode::FAILURE
+                }
+            },
+            _ => {
+                eprintln!("obot: data needs --media PATH\n\n{}", usage());
+                ExitCode::from(2)
+            }
+        },
         Some(other) => {
             eprintln!("obot: unknown command '{other}'\n\n{}", usage());
             ExitCode::from(2)
@@ -59,6 +74,7 @@ fn usage() -> String {
          usage: obot <command>\n\n\
          commands:\n  \
          login     log in to an OpenSRO server without a game client\n  \
+         data      check that the game's tables can be read from your own files\n  \
          version   print the version and the platform it was built for\n  \
          help      print this text\n\n\
          obot login --user NAME [--addr HOST:PORT] [--character NAME]\n           \
@@ -75,10 +91,36 @@ fn usage() -> String {
          The password is read from the {PASSWORD_VAR} environment variable, or,\n  \
          when that is not set, from the first line of standard input. It is\n  \
          never taken from the command line.\n\n\
+         obot data --media PATH\n\n  \
+         --media      the Media.pk2 of your own game files. oBot ships no game\n               \
+         data: it reads yours, and prints how many object rows it found.\n\n\
          In the world the character can walk and stop: this build performs no\n\
          other action yet.",
         version_line()
     )
+}
+
+/// Reads the object table from the player's archive and prints how much of
+/// it there is: counts only, never the table's contents.
+fn run_data(media: &str) -> Result<(), String> {
+    let media = Media::open(media).map_err(|e| e.to_string())?;
+    let (objects, parts) = media.objects().map_err(|e| e.to_string())?;
+    println!(
+        "object table: {} row(s) from {} part file(s), {} row(s) left out as unusable",
+        objects.len(),
+        parts.len(),
+        objects.skipped()
+    );
+    let mut census: BTreeMap<[u8; 3], usize> = BTreeMap::new();
+    for row in objects.iter() {
+        let [a, b, c, _] = row.type_ids;
+        *census.entry([a, b, c]).or_default() += 1;
+    }
+    println!("rows by their first three type ids:");
+    for ([a, b, c], n) in census {
+        println!("  {a}/{b}/{c}: {n}");
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq)]

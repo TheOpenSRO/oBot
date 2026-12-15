@@ -43,6 +43,8 @@ of them.
 |---|---|
 | `crates/obot-core` | The engine: world model, behaviours, the `GameLink` seam. |
 | `crates/obot-wire` | OpenSRO's frame codec, sans-I/O. |
+| `crates/obot-link-clientless` | The clientless link: login, world entry, movement over the wire. |
+| `crates/obot-data` | The game's tables, read at run time from the player's own archive. |
 | `crates/obot-cli` | The `obot` program. |
 | `docs/` | Architecture and the feature checklist. |
 

@@ -3,16 +3,54 @@
 version = 4
 
 [[package]]
+name = "adler2"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+
+[[package]]
+name = "cfg-if"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "crc32fast"
+version = "1.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01a7799fd6b852db0e61728dde9a204c423b44d689dbd432522543614b490e78"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
+name = "miniz_oxide"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
+dependencies = [
+ "adler2",
+]
+
+[[package]]
 name = "obot-cli"
 version = "0.0.1"
 dependencies = [
  "obot-core",
+ "obot-data",
  "obot-link-clientless",
 ]
 
 [[package]]
 name = "obot-core"
 version = "0.0.1"
+
+[[package]]
+name = "obot-data"
+version = "0.0.1"
+dependencies = [
+ "opensro_native",
+]
 
 [[package]]
 name = "obot-link-clientless"
@@ -25,3 +63,12 @@ dependencies = [
 [[package]]
 name = "obot-wire"
 version = "0.0.1"
+
+[[package]]
+name = "opensro_native"
+version = "0.1.0"
+source = "git+https://github.com/TheOpenSRO/OpenSRO.git?rev=f136de4038732e1a72c85317ad186c9b54c33604#f136de4038732e1a72c85317ad186c9b54c33604"
+dependencies = [
+ "crc32fast",
+ "miniz_oxide",
+]

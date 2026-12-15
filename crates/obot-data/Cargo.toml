@@ -1,0 +1,19 @@
+[package]
+name = "obot-data"
+description = "The game's tables for oBot, read at run time from the player's own archives"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# OpenSRO's own archive and text-table readers (MIT, the same project), so
+# oBot reads a player's files exactly as the game does. Only the plain-Rust
+# core is used: the Godot binding is a default feature and is turned off.
+# Pinned to a commit of OpenSRO's dev branch.
+opensro_native = { git = "https://github.com/TheOpenSRO/OpenSRO.git", rev = "f136de4038732e1a72c85317ad186c9b54c33604", default-features = false }
+
+[lints]
+workspace = true

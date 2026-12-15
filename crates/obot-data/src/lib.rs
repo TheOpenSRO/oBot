@@ -1,0 +1,509 @@
+//! The game's tables, read at run time from the player's own archive.
+//!
+//! oBot ships no game data. A player points it at the `Media.pk2` of their
+//! own game files, and this crate reads what the bot needs from it, through
+//! OpenSRO's own readers (`opensro_native`'s plain-Rust core): the archive
+//! reader and the text-table decoder the game's client uses.
+//!
+//! What it reads today: the object table, the rows that say what each object
+//! id on the wire is. Where a layout fact comes from is said beside it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use opensro_native::core::pk2::Archive;
+use opensro_native::core::tables;
+
+/// The folder of the text tables inside `Media.pk2` (OpenSRO's client,
+/// `client/scripts/npc/npc_table_reader.gd`).
+pub const TEXTDATA_DIR: &str = "server_dep\\silkroad\\textdata";
+
+/// The file that lists the object table's part files by name, one a row
+/// (the same reader's notes: "lists part-file names ... not rows").
+pub const OBJECT_INDEX: &str = "characterdata.txt";
+
+/// Columns of a tab-split object row, counted from 0 (OpenSRO's
+/// `server/internal/species/species.go`: `ColID`, `ColCodeName`,
+/// `ColTypeID1` to `ColTypeID4`).
+const COL_ID: usize = 1;
+const COL_CODE_NAME: usize = 2;
+const COL_TYPE_ID1: usize = 9;
+
+/// Why the data could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataError {
+    /// The archive could not be opened; the text is the reader's.
+    Open(String),
+    /// A file the data needs is not in the archive.
+    Missing(String),
+    /// A file could not be read from the archive.
+    Read {
+        /// The file.
+        file: String,
+        /// What went wrong.
+        why: String,
+    },
+    /// A table's text could not be decoded.
+    Table {
+        /// The file.
+        file: String,
+        /// The decoder's reason.
+        why: &'static str,
+    },
+}
+
+impl fmt::Display for DataError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DataError::Open(why) => f.write_str(why),
+            DataError::Missing(file) => write!(f, "the archive has no {file}"),
+            DataError::Read { file, why } => write!(f, "reading {file}: {why}"),
+            DataError::Table { file, why } => write!(f, "{file} could not be decoded: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for DataError {}
+
+/// One row of the object table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectRow {
+    /// The object's id: the reference id a spawn record on the wire starts
+    /// with.
+    pub id: u32,
+    /// The row's code name.
+    pub code_name: String,
+    /// The four type ids, in the table's order.
+    pub type_ids: [u8; 4],
+}
+
+/// The object table: every row of every part file, by id.
+#[derive(Debug, Clone, Default)]
+pub struct ObjectTable {
+    rows: BTreeMap<u32, ObjectRow>,
+    skipped: usize,
+}
+
+impl ObjectTable {
+    /// An empty table.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds the rows of one part file, given the file's bytes. `file` is
+    /// only used to name the file in an error.
+    ///
+    /// A row is an object row when it has an id that is a whole number and
+    /// a code name, as the game's own reader decides it; any other row (a
+    /// header, a blank line) is passed over. An object row whose id or type
+    /// ids cannot be used is left out and counted ([`ObjectTable::skipped`]).
+    /// A later row with an id already present replaces the earlier one, as
+    /// in the game's reader, which merges in row order.
+    pub fn add_part(&mut self, file: &str, data: &[u8]) -> Result<(), DataError> {
+        for cols in rows(file, data)? {
+            if cols.len() <= COL_CODE_NAME {
+                continue;
+            }
+            let id_text = tables::strip(&cols[COL_ID]);
+            let code_name = tables::strip(&cols[COL_CODE_NAME]);
+            if !tables::is_valid_int(id_text) || code_name.is_empty() {
+                continue;
+            }
+            match (u32::try_from(tables::to_int(id_text)), type_ids(&cols)) {
+                (Ok(id), Some(type_ids)) => {
+                    let row = ObjectRow {
+                        id,
+                        code_name: code_name.to_owned(),
+                        type_ids,
+                    };
+                    self.rows.insert(id, row);
+                }
+                _ => self.skipped += 1,
+            }
+        }
+        Ok(())
+    }
+
+    /// The row of an id.
+    pub fn get(&self, id: u32) -> Option<&ObjectRow> {
+        self.rows.get(&id)
+    }
+
+    /// How many rows the table holds.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Whether the table holds no rows.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// How many object rows were left out because their id or type ids
+    /// could not be used.
+    pub fn skipped(&self) -> usize {
+        self.skipped
+    }
+
+    /// Every row, in id order.
+    pub fn iter(&self) -> impl Iterator<Item = &ObjectRow> {
+        self.rows.values()
+    }
+}
+
+/// The four type ids of a row, when all four are whole numbers from 0 to
+/// 255.
+fn type_ids(cols: &[String]) -> Option<[u8; 4]> {
+    let mut out = [0u8; 4];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let text = tables::strip(cols.get(COL_TYPE_ID1 + i)?);
+        if !tables::is_valid_int(text) {
+            return None;
+        }
+        *slot = u8::try_from(tables::to_int(text)).ok()?;
+    }
+    Some(out)
+}
+
+/// A table's rows, each split on tabs, decoded as the game's reader decodes
+/// them: UTF-16 after a byte order mark.
+///
+/// A file that holds nothing but the byte order mark has no rows. The
+/// game's reader reaches the same result by a second attempt, as UTF-8,
+/// when the UTF-16 decode comes out empty; that second attempt is not
+/// ported, so any other file that does not decode as UTF-16 is an error
+/// here.
+fn rows(file: &str, data: &[u8]) -> Result<Vec<Vec<String>>, DataError> {
+    if data == [0xFF, 0xFE] {
+        return Ok(Vec::new());
+    }
+    let (cells, ends) = tables::split_rows(data, true).map_err(|fallback| DataError::Table {
+        file: file.to_owned(),
+        why: fallback.0,
+    })?;
+    let mut cells = cells.into_iter();
+    let mut out = Vec::with_capacity(ends.len());
+    let mut from = 0usize;
+    for end in ends {
+        let end = usize::try_from(end).unwrap_or(from).max(from);
+        out.push(cells.by_ref().take(end - from).collect());
+        from = end;
+    }
+    Ok(out)
+}
+
+/// The names an index file lists: the first field of each row that has one.
+pub fn index_names(file: &str, data: &[u8]) -> Result<Vec<String>, DataError> {
+    Ok(rows(file, data)?
+        .iter()
+        .filter_map(|cols| cols.first())
+        .map(|name| tables::strip(name))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// A player's `Media.pk2`, open for reading.
+pub struct Media {
+    archive: Archive,
+}
+
+impl Media {
+    /// Opens the archive at `path`.
+    pub fn open(path: &str) -> Result<Self, DataError> {
+        Archive::open(path)
+            .map(|archive| Media { archive })
+            .map_err(DataError::Open)
+    }
+
+    /// The bytes of one text table, by its file name.
+    pub fn text_table(&self, name: &str) -> Result<Vec<u8>, DataError> {
+        let path = format!("{TEXTDATA_DIR}\\{name}");
+        let entry = self
+            .archive
+            .find(&path)
+            .filter(|entry| !entry.is_dir)
+            .ok_or_else(|| DataError::Missing(path.clone()))?;
+        let data = self
+            .archive
+            .read(entry.offset, entry.size)
+            .map_err(|e| DataError::Read {
+                file: path.clone(),
+                why: e.to_string(),
+            })?;
+        if data.len() as u64 != entry.size {
+            return Err(DataError::Read {
+                file: path,
+                why: format!(
+                    "the archive ends {} byte(s) into a file of {}",
+                    data.len(),
+                    entry.size
+                ),
+            });
+        }
+        Ok(data)
+    }
+
+    /// The object table: the index file's part files, in the index's order.
+    /// Also returns the part files' names.
+    pub fn objects(&self) -> Result<(ObjectTable, Vec<String>), DataError> {
+        let parts = index_names(OBJECT_INDEX, &self.text_table(OBJECT_INDEX)?)?;
+        let mut table = ObjectTable::new();
+        for part in &parts {
+            table.add_part(part, &self.text_table(part)?)?;
+        }
+        Ok((table, parts))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opensro_native::core::pk2::{
+        synth, BLOCK_SIZE, ENTRY_SIZE, ENTRY_TYPE_FILE, ENTRY_TYPE_FOLDER, HEADER_SIZE,
+    };
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// Text as the game's tables hold it: UTF-16, little endian, with a
+    /// byte order mark.
+    fn utf16(text: &str) -> Vec<u8> {
+        let mut out = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        out
+    }
+
+    /// An object row with the given id, code name and type ids; every other
+    /// field is filler.
+    fn row(id: &str, code: &str, types: [&str; 4]) -> String {
+        let mut cols = vec!["1", id, code, "xxx", "xxx", "SN_X", "xxx", "0", "0"];
+        cols.extend(types);
+        cols.push("0");
+        cols.join("\t")
+    }
+
+    /// A synthetic archive holding `files` in the text-table folder, written
+    /// to a temporary file that is removed when the value is dropped.
+    struct TempArchive(std::path::PathBuf);
+
+    impl TempArchive {
+        fn new(files: &[(&str, Vec<u8>)], encrypted: bool) -> Self {
+            assert!(files.len() < 19, "one directory block");
+            // Header, then four directory blocks: the root and one for each
+            // folder of the path, then the files' bytes.
+            let block = |n: u32| HEADER_SIZE as u32 + n * BLOCK_SIZE as u32;
+            let mut blocks = vec![vec![0u8; BLOCK_SIZE]; 4];
+            let put = |b: &mut Vec<u8>, i: usize, e: [u8; ENTRY_SIZE]| {
+                b[i * ENTRY_SIZE..(i + 1) * ENTRY_SIZE].copy_from_slice(&e);
+            };
+            for (i, folder) in ["server_dep", "silkroad", "textdata"].iter().enumerate() {
+                let next = block(i as u32 + 1);
+                put(
+                    &mut blocks[i],
+                    0,
+                    synth::entry(ENTRY_TYPE_FOLDER, folder, next, 0, 0),
+                );
+            }
+            let mut payload = Vec::new();
+            for (i, (name, data)) in files.iter().enumerate() {
+                let at = block(4) + payload.len() as u32;
+                put(
+                    &mut blocks[3],
+                    i,
+                    synth::entry(ENTRY_TYPE_FILE, name, at, data.len() as u32, 0),
+                );
+                payload.extend_from_slice(data);
+            }
+            let mut image = synth::header(encrypted);
+            for mut b in blocks {
+                if encrypted {
+                    synth::encrypt_block(&mut b);
+                }
+                image.extend(b);
+            }
+            image.extend(payload);
+
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "obot-data-test-{}-{}.pk2",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, image).unwrap();
+            TempArchive(path)
+        }
+
+        fn open(&self) -> Media {
+            Media::open(self.0.to_str().unwrap()).unwrap()
+        }
+    }
+
+    impl Drop for TempArchive {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_part_gives_its_object_rows() {
+        let text = [
+            row("100", "OBJ_ONE", ["1", "2", "2", "0"]),
+            row("101", "OBJ_TWO", ["1", "1", "0", "0"]),
+        ]
+        .join("\r\n");
+        let mut table = ObjectTable::new();
+        table.add_part("part", &utf16(&text)).unwrap();
+        assert_eq!(table.len(), 2);
+        assert_eq!(table.skipped(), 0);
+        assert_eq!(
+            table.get(100),
+            Some(&ObjectRow {
+                id: 100,
+                code_name: "OBJ_ONE".to_owned(),
+                type_ids: [1, 2, 2, 0],
+            })
+        );
+        assert_eq!(table.get(101).unwrap().type_ids, [1, 1, 0, 0]);
+        assert!(table.get(102).is_none());
+        assert_eq!(table.iter().map(|r| r.id).collect::<Vec<_>>(), [100, 101]);
+    }
+
+    #[test]
+    fn rows_that_are_not_object_rows_are_passed_over() {
+        let text = [
+            "// a comment line".to_owned(),
+            String::new(),
+            "1\tnot-a-number\tOBJ_X\t\t\t\t\t\t\t1\t2\t2\t0".to_owned(),
+            "1\t7\t \t\t\t\t\t\t\t1\t2\t2\t0".to_owned(),
+            "1\t8".to_owned(),
+            row("9", "OBJ_KEPT", ["1", "2", "1", "1"]),
+        ]
+        .join("\n");
+        let mut table = ObjectTable::new();
+        table.add_part("part", &utf16(&text)).unwrap();
+        assert_eq!(table.iter().map(|r| r.id).collect::<Vec<_>>(), [9]);
+        assert_eq!(table.skipped(), 0);
+    }
+
+    #[test]
+    fn object_rows_that_cannot_be_used_are_counted() {
+        let text = [
+            row("1", "OBJ_SHORT", ["1", "2", "2", "0"])
+                .rsplitn(3, '\t')
+                .last()
+                .unwrap()
+                .to_owned(), // the row ends before its last type id
+            row("2", "OBJ_WORD", ["1", "x", "2", "0"]),
+            row("3", "OBJ_BIG", ["1", "256", "2", "0"]),
+            row("-4", "OBJ_NEG", ["1", "2", "2", "0"]),
+            row("5", "OBJ_GOOD", ["1", "2", "2", "0"]),
+        ]
+        .join("\n");
+        let mut table = ObjectTable::new();
+        table.add_part("part", &utf16(&text)).unwrap();
+        assert_eq!(table.iter().map(|r| r.id).collect::<Vec<_>>(), [5]);
+        assert_eq!(table.skipped(), 4);
+    }
+
+    #[test]
+    fn a_later_row_replaces_an_earlier_one_with_the_same_id() {
+        let mut table = ObjectTable::new();
+        table
+            .add_part("a", &utf16(&row("5", "OBJ_OLD", ["1", "2", "2", "0"])))
+            .unwrap();
+        table
+            .add_part("b", &utf16(&row("5", "OBJ_NEW", ["1", "2", "1", "0"])))
+            .unwrap();
+        assert_eq!(table.len(), 1);
+        assert_eq!(table.get(5).unwrap().code_name, "OBJ_NEW");
+    }
+
+    #[test]
+    fn an_empty_part_adds_nothing() {
+        let mut table = ObjectTable::new();
+        table.add_part("part", &[]).unwrap();
+        assert!(table.is_empty());
+    }
+
+    #[test]
+    fn a_part_that_is_only_a_byte_order_mark_adds_nothing() {
+        let mut table = ObjectTable::new();
+        table.add_part("part", &[0xFF, 0xFE]).unwrap();
+        assert!(table.is_empty());
+    }
+
+    #[test]
+    fn a_part_that_is_not_utf16_is_an_error() {
+        let mut table = ObjectTable::new();
+        // A second byte order mark and nothing else decodes to nothing.
+        let err = table
+            .add_part("part", &[0xFF, 0xFE, 0xFF, 0xFE])
+            .unwrap_err();
+        assert!(matches!(err, DataError::Table { file, .. } if file == "part"));
+    }
+
+    #[test]
+    fn an_index_lists_names() {
+        let names = index_names("index", &utf16("part_a.txt\r\n\r\n  part_b.txt  \r\n")).unwrap();
+        assert_eq!(names, ["part_a.txt", "part_b.txt"]);
+    }
+
+    #[test]
+    fn reads_the_object_table_from_an_archive() {
+        for encrypted in [false, true] {
+            let archive = TempArchive::new(
+                &[
+                    (OBJECT_INDEX, utf16("objects_a.txt\r\nobjects_b.txt\r\n")),
+                    (
+                        "objects_a.txt",
+                        utf16(&row("100", "OBJ_ONE", ["1", "2", "2", "0"])),
+                    ),
+                    (
+                        "objects_b.txt",
+                        utf16(&row("200", "OBJ_TWO", ["1", "1", "0", "0"])),
+                    ),
+                ],
+                encrypted,
+            );
+            let (table, parts) = archive.open().objects().unwrap();
+            assert_eq!(parts, ["objects_a.txt", "objects_b.txt"]);
+            assert_eq!(table.len(), 2);
+            assert_eq!(table.get(200).unwrap().code_name, "OBJ_TWO");
+        }
+    }
+
+    #[test]
+    fn file_names_are_found_whatever_their_case() {
+        let archive = TempArchive::new(
+            &[
+                ("CharacterData.txt", utf16("Objects_A.txt")),
+                (
+                    "OBJECTS_A.TXT",
+                    utf16(&row("100", "OBJ_ONE", ["1", "2", "2", "0"])),
+                ),
+            ],
+            false,
+        );
+        let (table, _) = archive.open().objects().unwrap();
+        assert_eq!(table.len(), 1);
+    }
+
+    #[test]
+    fn a_missing_file_is_named() {
+        let archive = TempArchive::new(&[(OBJECT_INDEX, utf16("gone.txt"))], false);
+        let err = archive.open().objects().unwrap_err();
+        assert_eq!(err, DataError::Missing(format!("{TEXTDATA_DIR}\\gone.txt")));
+        let empty = TempArchive::new(&[], false);
+        assert!(matches!(empty.open().objects(), Err(DataError::Missing(_))));
+    }
+
+    #[test]
+    fn a_file_that_is_not_an_archive_is_refused() {
+        let path = std::env::temp_dir().join(format!("obot-data-test-{}-bad", std::process::id()));
+        std::fs::write(&path, b"not an archive").unwrap();
+        let result = Media::open(path.to_str().unwrap());
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(result, Err(DataError::Open(_))));
+    }
+}
