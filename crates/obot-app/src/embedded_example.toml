@@ -26,6 +26,14 @@ gold_only = false
 # Drink a potion under this percentage.
 health_below = 60
 mana_below = 30
+# More, each off until it is set:
+# vigor_health_below = 40
+# vigor_mana_below = 20
+# universal_pill = true
+# purification_pill = true
+# pet_health_below = 50
+# pet_hunger_below = 30
+# pet_revival = true
 
 # Skills whose buff is kept on the character, by name or id.
 #[buffs]

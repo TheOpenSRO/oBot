@@ -323,14 +323,35 @@ fn both() -> String {
     "both".to_owned()
 }
 
-/// Potions.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+/// Potions and pills, for the character and its pets.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct PotionsProfile {
-    /// Drink for health under this percentage.
+    /// Drink a health potion under this percentage of health; a vigor
+    /// potion when none is left.
     pub health_below: Option<u32>,
-    /// Drink for mana under this percentage.
+    /// Drink a mana potion under this percentage of mana; a vigor potion
+    /// when none is left.
     pub mana_below: Option<u32>,
+    /// Drink a vigor potion under this percentage of health.
+    pub vigor_health_below: Option<u32>,
+    /// Drink a vigor potion under this percentage of mana.
+    pub vigor_mana_below: Option<u32>,
+    /// Take a Universal pill against freezing, frostbite, shock, burning,
+    /// poison and the zombie state.
+    #[serde(default)]
+    pub universal_pill: bool,
+    /// Take a Purification pill against the other states it ends (sleep,
+    /// root, slowness, fear, bleeding, and more; not stun).
+    #[serde(default)]
+    pub purification_pill: bool,
+    /// Give a pet a health potion under this percentage of its health.
+    pub pet_health_below: Option<u32>,
+    /// Feed a growing pet when its hunger gauge is under this percentage.
+    pub pet_hunger_below: Option<u32>,
+    /// Bring a dead pet back with a revival potion.
+    #[serde(default)]
+    pub pet_revival: bool,
 }
 
 /// Going to town.
@@ -937,7 +958,7 @@ mod tests {
             profile.potions,
             Some(PotionsProfile {
                 health_below: Some(70),
-                mana_below: None
+                ..PotionsProfile::default()
             })
         );
     }

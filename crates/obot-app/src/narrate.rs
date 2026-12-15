@@ -200,13 +200,18 @@ impl Behaviour for Narrator {
 }
 
 /// An action as a person reads it.
-/// An action as a person reads it.
 pub fn action_words(action: &Action) -> String {
     match action {
         Action::MoveTo(to) => format!("walk to {:.1}, {:.1}", to.x, to.z),
         Action::Attack(target) => format!("attack {}", id_words(*target)),
         Action::PickUp(item) => format!("pick up {}", id_words(*item)),
         Action::UseItem { slot } => format!("use the item in slot {slot}"),
+        Action::UseItemOnPet { slot, pet } => {
+            format!("use the item in slot {slot} on the pet {}", id_words(*pet))
+        }
+        Action::RevivePet { slot, pet_item } => {
+            format!("revive the pet of slot {pet_item} with the item in slot {slot}")
+        }
         Action::UseSkill { skill, target } => {
             format!("use skill {skill} on {}", id_words(*target))
         }

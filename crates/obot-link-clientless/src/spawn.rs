@@ -59,6 +59,11 @@ pub trait RefTypes {
     fn object_key(&self, _ref_id: u32) -> Option<String> {
         None
     }
+    /// A body's most health in the game's table, when the table is at
+    /// hand and says it.
+    fn object_max_hp(&self, _ref_id: u32) -> Option<u32> {
+        None
+    }
 }
 
 /// Which record a reference id's type ids mean.

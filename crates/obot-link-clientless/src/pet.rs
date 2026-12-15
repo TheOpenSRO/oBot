@@ -93,6 +93,10 @@ const FIELD_PET_STATE: u8 = 0x40;
 const SLOT_BASE: u8 = 13;
 /// The kind of [`op::UPDATE`] that says the pet left its owner.
 const UPDATE_REMOVED: u8 = 1;
+/// The kind that carries a growing pet's hunger gauge, a u16.
+const UPDATE_HUNGER: u8 = 4;
+/// The kind that carries a growing pet's new row, a u32.
+const UPDATE_ROW: u8 = 7;
 
 /// What a refusal's code means, in words, for the codes the server's code
 /// names; `None` for any other.
@@ -154,6 +158,8 @@ pub struct Data {
     pub kind: Option<u8>,
     /// Its level, for a pet that grows.
     pub level: Option<u8>,
+    /// Its hunger gauge, for a pet that grows.
+    pub hunger: Option<u16>,
     /// Its name, for a pet that has one.
     pub name: Option<String>,
     /// The bag slot of its item, when the data could be read that far.
@@ -174,6 +180,7 @@ pub fn decode_data(data: &[u8], kind_of: impl Fn(u32) -> Option<u8>) -> Result<D
         hp,
         kind: kind_of(ref_id),
         level: None,
+        hunger: None,
         name: None,
         item_slot: None,
     };
@@ -184,7 +191,7 @@ pub fn decode_data(data: &[u8], kind_of: impl Fn(u32) -> Option<u8>) -> Result<D
     if kind == kind::GROWTH {
         r.u64("the pet's experience")?;
         out.level = Some(r.u8("the pet's level")?);
-        r.u16("the pet's hunger")?;
+        out.hunger = Some(r.u16("the pet's hunger")?);
     }
     if pet {
         r.u32("the pet's setting")?;
@@ -211,6 +218,33 @@ pub fn decode_removed(data: &[u8]) -> Result<Option<u32>, CodecError> {
     let mut r = Reader::new(data);
     let uid = r.u32("the pet")?;
     Ok((r.u8("the update's kind")? == UPDATE_REMOVED).then_some(uid))
+}
+
+/// What a [`op::UPDATE`] says, as far as it is read (OpenSRO's
+/// `server/internal/cos/wire.go`, the update's kinds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Update {
+    /// The pet left its owner.
+    Removed,
+    /// A growing pet's hunger gauge.
+    Hunger(u16),
+    /// A growing pet's row, which changes as it levels.
+    Row(u32),
+    /// Another kind, not read.
+    Other,
+}
+
+/// Decodes [`op::UPDATE`]: the pet's id and what changed.
+pub fn decode_update(data: &[u8]) -> Result<(u32, Update), CodecError> {
+    let mut r = Reader::new(data);
+    let uid = r.u32("the pet")?;
+    let update = match r.u8("the update's kind")? {
+        UPDATE_REMOVED => Update::Removed,
+        UPDATE_HUNGER => Update::Hunger(r.u16("the pet's hunger")?),
+        UPDATE_ROW => Update::Row(r.u32("the pet's row")?),
+        _ => Update::Other,
+    };
+    Ok((uid, update))
 }
 
 /// Decodes [`op::ITEM_STATE`] when it is a pet item's state: the bag slot
@@ -355,6 +389,7 @@ pub(crate) mod tests {
                 hp: 300,
                 kind: Some(kind::GROWTH),
                 level: Some(7),
+                hunger: Some(5_000),
                 name: Some("Fang".to_owned()),
                 item_slot: Some(3),
             }
@@ -390,6 +425,27 @@ pub(crate) mod tests {
             (70, 300, None, None)
         );
         assert!(decode_data(&[1, 2, 3], |_| None).is_err());
+    }
+
+    #[test]
+    fn reads_a_pets_updates() {
+        assert_eq!(
+            decode_update(&[70, 0, 0, 0, 1]).unwrap(),
+            (70, Update::Removed)
+        );
+        assert_eq!(
+            decode_update(&[70, 0, 0, 0, 4, 0x10, 0x27]).unwrap(),
+            (70, Update::Hunger(10_000))
+        );
+        assert_eq!(
+            decode_update(&[70, 0, 0, 0, 7, 9, 1, 0, 0]).unwrap(),
+            (70, Update::Row(265))
+        );
+        assert_eq!(
+            decode_update(&[70, 0, 0, 0, 5, 0, 0]).unwrap(),
+            (70, Update::Other)
+        );
+        assert!(decode_update(&[70, 0, 0, 0, 4, 1]).is_err());
     }
 
     #[test]

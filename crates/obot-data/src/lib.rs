@@ -85,6 +85,11 @@ const COL_RARITY: usize = 15;
 /// An item's class, itemdata column 61 (`server/cmd/export-refdata`,
 /// `fItemClass`).
 const COL_ITEM_CLASS: usize = 61;
+/// A body's most health, characterdata column 59 (OpenSRO's
+/// `server/internal/species/species.go`, `ColMaxHP`; its server gives a
+/// pet this much health, and the game's client reads the same column for
+/// a pet's bar).
+const COL_MAX_HP: usize = 59;
 
 /// Why the data could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +150,10 @@ pub struct ObjectRow {
     /// `itemDegree`). 0 when the row has no such column, and in the object
     /// table, where the column is another's.
     pub class: u32,
+    /// A body's most health, column 59: a pet's, since each level of a pet
+    /// has its own row. 0 when the row has no such column, and in the
+    /// item table, where the column is another's.
+    pub max_hp: u32,
 }
 
 /// The object table: every row of every part file, by id.
@@ -195,6 +204,11 @@ impl ObjectTable {
                         rarity: u8::try_from(small(COL_RARITY)).unwrap_or(0),
                         class: if type_ids[0] == 3 {
                             small(COL_ITEM_CLASS)
+                        } else {
+                            0
+                        },
+                        max_hp: if type_ids[0] == 1 {
+                            small(COL_MAX_HP)
                         } else {
                             0
                         },
@@ -508,6 +522,7 @@ mod tests {
                 type_ids: [1, 2, 2, 0],
                 rarity: 0,
                 class: 0,
+                max_hp: 0,
             })
         );
         assert_eq!(table.get(101).unwrap().type_ids, [1, 1, 0, 0]);

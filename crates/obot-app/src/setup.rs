@@ -196,20 +196,39 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
     if let Some(potions) = profile.potions {
         match tables {
             Some(tables) => {
-                let (hp, mp) = tables.potions();
-                notes.push(format!(
-                    "your game files name {} item(s) that restore health and {} that restore mana",
-                    hp.len(),
-                    mp.len()
-                ));
-                out.push(Box::new(
-                    Protect::new(
-                        potions.health_below.unwrap_or(0),
-                        potions.mana_below.unwrap_or(0),
-                    )
-                    .with_hp_items(hp)
-                    .with_mp_items(mp),
-                ));
+                use crate::tables::potion_types as t;
+                use obot_core::protect::{Kind, Marks};
+                let p = potions;
+                let marks = Marks {
+                    health_below: p.health_below.unwrap_or(0),
+                    mana_below: p.mana_below.unwrap_or(0),
+                    vigor_health_below: p.vigor_health_below.unwrap_or(0),
+                    vigor_mana_below: p.vigor_mana_below.unwrap_or(0),
+                    universal: p.universal_pill,
+                    purification: p.purification_pill,
+                    pet_health_below: p.pet_health_below.unwrap_or(0),
+                    pet_hunger_below: p.pet_hunger_below.unwrap_or(0),
+                    pet_revival: p.pet_revival,
+                };
+                let kinds: [(Kind, &[[u8; 4]], &str); 8] = [
+                    (Kind::Health, &[t::HEALTH], "health potion"),
+                    (Kind::Mana, &[t::MANA], "mana potion"),
+                    (Kind::Vigor, &[t::VIGOR], "vigor potion"),
+                    (Kind::Universal, &[t::UNIVERSAL], "Universal pill"),
+                    (Kind::Purification, &[t::PURIFICATION], "Purification pill"),
+                    (Kind::PetHealth, &t::PET_HEALTH, "pet health potion"),
+                    (Kind::PetHunger, &[t::PET_HUNGER], "pet food"),
+                    (Kind::PetRevival, &[t::PET_REVIVAL], "pet revival potion"),
+                ];
+                let mut protect = Protect::with_marks(marks);
+                let mut counts = Vec::new();
+                for (kind, types, what) in kinds {
+                    let ids = tables.items_typed(types);
+                    counts.push(format!("{} {what}(s)", ids.len()));
+                    protect = protect.with_items(kind, ids);
+                }
+                notes.push(format!("your game files name {}", counts.join(", ")));
+                out.push(Box::new(protect));
             }
             None => notes.push(
                 "no potions: the game files, which say which items are potions, were not read"

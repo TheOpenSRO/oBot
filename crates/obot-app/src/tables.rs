@@ -44,23 +44,24 @@ impl Tables {
     }
 }
 
-/// The type ids of the items whose use restores the user's own health and
-/// mana, as OpenSRO's server sorts them (`useitem.go`): 3/3/1 with a last
-/// id of 1 for health, 2 for mana, 3 for both.
-const RECOVERY: [u8; 3] = [3, 3, 1];
-
 impl Tables {
     /// The ids of the items that restore health, then of those that restore
-    /// mana.
+    /// mana: a vigor potion, which restores both, is in both.
     pub fn potions(&self) -> (Vec<i64>, Vec<i64>) {
-        let of = |kinds: [u8; 2]| {
-            self.items
-                .iter()
-                .filter(|row| row.type_ids[..3] == RECOVERY && kinds.contains(&row.type_ids[3]))
-                .map(|row| i64::from(row.id))
-                .collect()
-        };
-        (of([1, 3]), of([2, 3]))
+        use potion_types::{HEALTH, MANA, VIGOR};
+        (
+            self.items_typed(&[HEALTH, VIGOR]),
+            self.items_typed(&[MANA, VIGOR]),
+        )
+    }
+
+    /// The ids of the items of the given type ids.
+    pub fn items_typed(&self, kinds: &[[u8; 4]]) -> Vec<i64> {
+        self.items
+            .iter()
+            .filter(|row| kinds.contains(&row.type_ids))
+            .map(|row| i64::from(row.id))
+            .collect()
     }
 
     /// The ids of the items a loot filter leaves lying: those of the kinds
@@ -187,6 +188,27 @@ impl ItemKind {
     }
 }
 
+/// The items the potion behaviour uses, by their type ids as OpenSRO's
+/// server reads them.
+pub mod potion_types {
+    /// A health potion (`session/useitem.go`, `restoresUserPool`).
+    pub const HEALTH: [u8; 4] = [3, 3, 1, 1];
+    /// A mana potion.
+    pub const MANA: [u8; 4] = [3, 3, 1, 2];
+    /// A vigor potion: health and mana.
+    pub const VIGOR: [u8; 4] = [3, 3, 1, 3];
+    /// A Universal pill (`session/curepill.go`).
+    pub const UNIVERSAL: [u8; 4] = [3, 3, 2, 6];
+    /// A Purification pill.
+    pub const PURIFICATION: [u8; 4] = [3, 3, 2, 1];
+    /// A pet's health potions (`session/cosuse.go`).
+    pub const PET_HEALTH: [[u8; 4]; 3] = [[3, 3, 1, 4], [3, 3, 1, 5], [3, 3, 1, 7]];
+    /// A growing pet's food, its hunger potion.
+    pub const PET_HUNGER: [u8; 4] = [3, 3, 1, 9];
+    /// A dead pet's revival potion, used on the pet's item.
+    pub const PET_REVIVAL: [u8; 4] = [3, 3, 1, 6];
+}
+
 impl RefTypes for Tables {
     fn object(&self, ref_id: u32) -> Option<[u8; 4]> {
         self.objects.get(ref_id).map(|row| row.type_ids)
@@ -198,6 +220,13 @@ impl RefTypes for Tables {
 
     fn object_key(&self, ref_id: u32) -> Option<String> {
         self.objects.get(ref_id).map(|row| row.code_name.clone())
+    }
+
+    fn object_max_hp(&self, ref_id: u32) -> Option<u32> {
+        self.objects
+            .get(ref_id)
+            .map(|row| row.max_hp)
+            .filter(|hp| *hp > 0)
     }
 }
 
@@ -213,6 +242,7 @@ mod tests {
             type_ids,
             rarity,
             class,
+            max_hp: 0,
         }
     }
 

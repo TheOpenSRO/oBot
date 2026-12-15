@@ -155,7 +155,13 @@ answer it, and oBot says that too and plays.
 | `loot.degree_at_least` | Leave equipment under this degree. Needs `game.media`. |
 | `loot.seals` | `true` (the default): a Seal item is picked up whatever `loot.leave` and `loot.degree_at_least` say. |
 | `loot.by` | Who picks up: `"both"` (the default: the character, and the picking pet with `[pets] fetch`), or `"pet"`: the picking pet alone while it is out, and the character only while it is not. Needs `[pets] fetch = true`. |
-| `potions.health_below`, `potions.mana_below` | Drink a potion under this percentage. Needs `game.media`. |
+| `potions.health_below`, `potions.mana_below` | Drink a health or a mana potion under this percentage; a vigor potion when none of that kind is left. Needs `game.media`, as every `potions` key does. |
+| `potions.vigor_health_below`, `potions.vigor_mana_below` | Drink a vigor potion, which restores both, under this percentage of health or of mana. |
+| `potions.universal_pill` | `true`: take a Universal pill while frozen, frostbitten, shocked, burning, poisoned or a zombie. |
+| `potions.purification_pill` | `true`: take a Purification pill against the other states it ends, such as sleep, root, slowness, fear and bleeding (not stun). After one it waits 20 seconds, the pill's reuse time. |
+| `potions.pet_health_below` | Give a fighting pet, a ride or a transport a pet health potion under this percentage of its health. |
+| `potions.pet_hunger_below` | Feed a growing pet when its hunger gauge is under this percentage. |
+| `potions.pet_revival` | `true`: bring a dead pet back with a revival potion, used on the pet's item in the bag. |
 
 | `town.stock` | Items to keep: with fewer than `at_least` the character uses a return scroll, and in town buys up to `up_to`. Put the return scroll itself in the stock, or the character has none for the next visit. Needs `game.media`, which says which items are return scrolls. |
 | `town.sell` | Item ids to sell at each visit. |

@@ -313,6 +313,8 @@ mod tests {
             kind,
             name: None,
             health: 100,
+            max_health: None,
+            hunger: None,
             level: None,
             item_slot,
         })

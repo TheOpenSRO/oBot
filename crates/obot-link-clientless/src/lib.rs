@@ -56,6 +56,7 @@ pub mod pet;
 mod session;
 pub mod skill;
 pub mod spawn;
+pub mod status;
 pub mod town;
 
 pub use session::{ClientError, ClientlessLink, Declared, Pipe, Session, SPAWN_PROBLEM_LIMIT};

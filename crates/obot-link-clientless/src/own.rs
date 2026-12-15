@@ -48,6 +48,24 @@ pub fn use_item_request(character: &str, slot: u8) -> Result<Vec<u8>, CodecError
     Ok(out)
 }
 
+/// The use request's option for an item used on a pet: a u32 target
+/// follows (OpenSRO's `server/internal/session/cosuse.go`,
+/// `UseOptionCOSTarget`). The target is the pet's id, or for a revival
+/// potion the inventory slot of the dead pet's item.
+pub const USE_ON_PET: u8 = 0xc5;
+
+/// A use request for an item used on a pet. See [`USE_ON_PET`].
+pub fn use_item_on_pet_request(
+    character: &str,
+    slot: u8,
+    target: u32,
+) -> Result<Vec<u8>, CodecError> {
+    let mut out = use_item_request(character, slot)?;
+    out.push(USE_ON_PET);
+    out.extend_from_slice(&target.to_le_bytes());
+    Ok(out)
+}
+
 fn i32_at(data: &[u8], at: usize) -> i32 {
     i32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
 }

@@ -329,6 +329,8 @@ mod tests {
             kind: PetKind::Picker,
             name: None,
             health: 50,
+            max_health: None,
+            hunger: None,
             level: None,
             item_slot: None,
         };

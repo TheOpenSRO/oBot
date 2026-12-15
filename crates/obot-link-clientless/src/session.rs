@@ -1410,17 +1410,53 @@ impl ClientlessLink {
                     },
                     name: data.name,
                     health: data.hp,
+                    max_health: types.and_then(|t| t.object_max_hp(data.ref_id)),
+                    hunger: data.hunger,
                     level: data.level.map(u32::from),
                     item_slot: data.item_slot,
                 }));
             }
             crate::pet::op::UPDATE => {
-                let removed =
-                    crate::pet::decode_removed(&frame.data).map_err(decode_failed(frame.opcode))?;
-                if let Some(uid) = removed {
-                    self.events.push_back(GameEvent::PetGone {
-                        id: EntityId::object(i64::from(uid)),
-                    });
+                use crate::pet::Update;
+                let (uid, update) =
+                    crate::pet::decode_update(&frame.data).map_err(decode_failed(frame.opcode))?;
+                let id = EntityId::object(i64::from(uid));
+                let state = |max_health, hunger| GameEvent::PetState {
+                    id,
+                    health: None,
+                    max_health,
+                    hunger,
+                };
+                match update {
+                    Update::Removed => self.events.push_back(GameEvent::PetGone { id }),
+                    Update::Hunger(hunger) => self.events.push_back(state(None, Some(hunger))),
+                    Update::Row(row) => {
+                        let max = self.types.as_deref().and_then(|t| t.object_max_hp(row));
+                        if max.is_some() {
+                            self.events.push_back(state(max, None));
+                        }
+                    }
+                    Update::Other => {}
+                }
+            }
+            crate::status::op::OBJECT_STATUS => {
+                use crate::status::{OWNER_CHARACTER, OWNER_PET};
+                let status =
+                    crate::status::decode(&frame.data).map_err(decode_failed(frame.opcode))?;
+                match (status.owner, status.health, status.mask) {
+                    // A character's id: its object id is the low 32 bits.
+                    (OWNER_CHARACTER, _, Some(mask)) if self.is_me(status.id as u32) => {
+                        self.events.push_back(GameEvent::Status { mask });
+                    }
+                    (OWNER_PET, Some(health), _) => {
+                        self.events.push_back(GameEvent::PetState {
+                            id: EntityId::object(status.id),
+                            health: Some(health),
+                            max_health: None,
+                            hunger: None,
+                        });
+                    }
+                    _ => {}
                 }
             }
             crate::pet::op::ITEM_STATE => {
@@ -2420,6 +2456,22 @@ impl GameLink for ClientlessLink {
                 crate::pet::op::RECALL,
                 crate::pet::recall_request(pet_number(pet, IdSpace::Object)?),
             ),
+            Action::UseItemOnPet { slot, pet } => {
+                let target = pet_number(pet, IdSpace::Object)?;
+                let payload = own::use_item_on_pet_request(&self.character, slot, target)
+                    .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.send(own::op::USE_ITEM, payload)?;
+                self.pending_uses.push_back(slot);
+                Ok(())
+            }
+            Action::RevivePet { slot, pet_item } => {
+                let payload =
+                    own::use_item_on_pet_request(&self.character, slot, u32::from(pet_item))
+                        .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.send(own::op::USE_ITEM, payload)?;
+                self.pending_uses.push_back(slot);
+                Ok(())
+            }
             Action::Say { channel, to, text } => {
                 let number = chat_number(channel).ok_or(LinkError::Unsupported)?;
                 let to = match (channel, to) {
@@ -2832,6 +2884,8 @@ mod tests {
                 kind: PetKind::Unknown,
                 name: None,
                 health: 300,
+                max_health: None,
+                hunger: None,
                 level: None,
                 item_slot: None,
             })
@@ -2907,6 +2961,95 @@ mod tests {
         assert_eq!(orders[2].data, pet::follow_order(70));
         let recall = received.iter().find(|f| f.opcode == pet::op::RECALL);
         assert_eq!(recall.unwrap().data, [70, 0, 0, 0]);
+    }
+
+    #[test]
+    fn reads_the_characters_states_and_tends_its_pet() {
+        use crate::pet::tests::data_bytes;
+        use crate::pet::{self, kind};
+        use crate::status::{self, OWNER_CHARACTER, OWNER_PET};
+        let status = |owner: u8, id: i64, flags: u8, value: u32| {
+            let mut out = vec![owner];
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&[0, 0, flags]);
+            out.extend_from_slice(&value.to_le_bytes());
+            Frame::new(status::op::OBJECT_STATUS, out)
+        };
+        let server = serve(vec![
+            (
+                op::START,
+                vec![
+                    Frame::new(op::START_RESULT, vec![1]),
+                    Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+                    Frame::new(op::SELF_ID, 42i64.to_le_bytes().to_vec()),
+                    Frame::new(
+                        pet::op::DATA,
+                        data_bytes(70, 11, kind::GROWTH, 300, "Fang", 0),
+                    ),
+                    // Another character's states are not the character's.
+                    status(OWNER_CHARACTER, 43, 4, 0x8),
+                    status(OWNER_CHARACTER, 42, 4, 0x40),
+                    status(OWNER_PET, 70, 1, 120),
+                    Frame::new(pet::op::UPDATE, vec![70, 0, 0, 0, 4, 0xb8, 0x0b]),
+                ],
+            ),
+            (own::op::USE_ITEM, vec![]),
+            (own::op::USE_ITEM, vec![]),
+        ]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        let mut seen = Vec::new();
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        while seen.len() < 3 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the events never came"
+            );
+            match link.poll().unwrap() {
+                Some(e @ (GameEvent::Status { .. } | GameEvent::PetState { .. })) => seen.push(e),
+                Some(_) => {}
+                None => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        let fang = EntityId::object(70);
+        let state = |health, hunger| GameEvent::PetState {
+            id: fang,
+            health,
+            max_health: None,
+            hunger,
+        };
+        assert_eq!(
+            seen,
+            [
+                GameEvent::Status { mask: 0x40 },
+                state(Some(120), None),
+                state(None, Some(3_000)),
+            ]
+        );
+        link.act(Action::UseItemOnPet { slot: 5, pet: fang })
+            .unwrap();
+        link.act(Action::RevivePet {
+            slot: 6,
+            pet_item: 9,
+        })
+        .unwrap();
+        assert!(link
+            .act(Action::UseItemOnPet {
+                slot: 5,
+                pet: EntityId::monster(70),
+            })
+            .is_err());
+        let received = server.handle.join().unwrap();
+        let uses: Vec<&Frame> = received
+            .iter()
+            .filter(|f| f.opcode == own::op::USE_ITEM)
+            .collect();
+        let mut on_pet = own::use_item_request("Bo", 5).unwrap();
+        on_pet.extend_from_slice(&[0xc5, 70, 0, 0, 0]);
+        assert_eq!(uses[0].data, on_pet);
+        let mut revive = own::use_item_request("Bo", 6).unwrap();
+        revive.extend_from_slice(&[0xc5, 9, 0, 0, 0]);
+        assert_eq!(uses[1].data, revive);
     }
 
     #[test]

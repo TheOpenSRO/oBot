@@ -81,6 +81,26 @@ pub enum GameEvent {
         /// Why, in words.
         reason: String,
     },
+    /// Something of a pet's that is out changed. A field that is `None`
+    /// did not.
+    PetState {
+        /// The pet.
+        id: EntityId,
+        /// Its health.
+        health: Option<u32>,
+        /// Its most health: a growing pet's changes with its level.
+        max_health: Option<u32>,
+        /// Its hunger gauge, 0 to 10,000.
+        hunger: Option<u16>,
+    },
+    /// The character's abnormal states, as a mask with the bits OpenSRO
+    /// numbers them by (`docs/protocol/status_effects.md`: 0 freeze, 1
+    /// frostbite, 2 shock, 3 burn, 4 poison, 5 zombie, 6 sleep, ...). 0 for
+    /// none.
+    Status {
+        /// The mask.
+        mask: u32,
+    },
     /// A line of chat arrived.
     Chat {
         /// Where it was said.
@@ -509,6 +529,21 @@ pub enum Action {
     PetRecall {
         /// The pet.
         pet: EntityId,
+    },
+    /// Use the item in an inventory slot on a pet that is out: a pet's
+    /// health potion or its food.
+    UseItemOnPet {
+        /// The inventory slot of the item.
+        slot: u8,
+        /// The pet.
+        pet: EntityId,
+    },
+    /// Use a revival potion on a dead pet's item.
+    RevivePet {
+        /// The inventory slot of the potion.
+        slot: u8,
+        /// The inventory slot of the dead pet's item.
+        pet_item: u8,
     },
     /// Say a line in the chat. A whisper names whom it is for.
     Say {

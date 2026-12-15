@@ -188,10 +188,35 @@ pub struct Pet {
     pub name: Option<String>,
     /// Its health when it was last told.
     pub health: u32,
+    /// Its most health, from the game's tables, when they say it.
+    pub max_health: Option<u32>,
+    /// Its hunger gauge, for a pet that grows: 0 to 10,000, full at
+    /// 10,000 (OpenSRO's `server/internal/cos/rules.go`, `HGPFull`).
+    pub hunger: Option<u16>,
     /// Its level, for a pet that grows.
     pub level: Option<u32>,
     /// The bag slot of its item, when that is known.
     pub item_slot: Option<u8>,
+}
+
+impl Pet {
+    /// Its health as a percentage of its most, when that is known.
+    pub fn health_percent(&self) -> Option<u32> {
+        let max = self.max_health.filter(|max| *max > 0)?;
+        Some(
+            Gauge {
+                current: self.health,
+                max,
+            }
+            .percent(),
+        )
+    }
+
+    /// Its hunger gauge as a percentage, for a pet that grows.
+    pub fn hunger_percent(&self) -> Option<u32> {
+        self.hunger
+            .map(|hunger| u32::from(hunger).min(10_000) / 100)
+    }
 }
 
 /// What kind of body an entity is.
@@ -342,6 +367,7 @@ pub struct World {
     invitation: Option<Invitation>,
     pets: BTreeMap<EntityId, Pet>,
     pet_items: BTreeMap<u8, PetItemState>,
+    status: u32,
 }
 
 impl World {
@@ -417,6 +443,12 @@ impl World {
     /// The character's mana, once known.
     pub fn mana(&self) -> Option<Gauge> {
         self.mana
+    }
+
+    /// The character's abnormal states, as [`GameEvent::Status`] gives
+    /// them; 0 for none, and before the game has told any.
+    pub fn status(&self) -> u32 {
+        self.status
     }
 
     /// The character's gold, once the game has told it.
@@ -578,6 +610,19 @@ impl World {
             GameEvent::PetGone { id } => {
                 self.pets.remove(id);
             }
+            GameEvent::PetState {
+                id,
+                health,
+                max_health,
+                hunger,
+            } => {
+                if let Some(pet) = self.pets.get_mut(id) {
+                    pet.health = health.unwrap_or(pet.health);
+                    pet.max_health = max_health.or(pet.max_health);
+                    pet.hunger = hunger.or(pet.hunger);
+                }
+            }
+            GameEvent::Status { mask } => self.status = *mask,
             GameEvent::PetItem { slot, state } => {
                 self.pet_items.insert(*slot, *state);
                 self.match_pet_items();
@@ -1353,6 +1398,55 @@ mod tests {
     }
 
     #[test]
+    fn keeps_a_pets_health_and_hunger_and_the_characters_states() {
+        let mut world = World::new();
+        let fang = EntityId::object(70);
+        world.apply(&GameEvent::PetOut(Pet {
+            id: fang,
+            kind: PetKind::Fighter,
+            name: None,
+            health: 500,
+            max_health: Some(1_000),
+            hunger: Some(9_000),
+            level: Some(3),
+            item_slot: None,
+        }));
+        let pet = |world: &World| world.pets().next().unwrap().clone();
+        assert_eq!(
+            (pet(&world).health_percent(), pet(&world).hunger_percent()),
+            (Some(50), Some(90))
+        );
+        world.apply(&GameEvent::PetState {
+            id: fang,
+            health: Some(250),
+            max_health: None,
+            hunger: None,
+        });
+        assert_eq!(pet(&world).health_percent(), Some(25));
+        world.apply(&GameEvent::PetState {
+            id: fang,
+            health: None,
+            max_health: Some(500),
+            hunger: Some(1_234),
+        });
+        assert_eq!(
+            (pet(&world).health_percent(), pet(&world).hunger_percent()),
+            (Some(50), Some(12))
+        );
+        // Another's pet changes nothing.
+        world.apply(&GameEvent::PetState {
+            id: EntityId::object(71),
+            health: Some(1),
+            max_health: None,
+            hunger: None,
+        });
+        assert_eq!(pet(&world).health, 250);
+        assert_eq!(world.status(), 0);
+        world.apply(&GameEvent::Status { mask: 0x48 });
+        assert_eq!(world.status(), 0x48);
+    }
+
+    #[test]
     fn tells_which_item_a_pet_came_out_of() {
         let pet = |raw, item_slot| {
             GameEvent::PetOut(Pet {
@@ -1360,6 +1454,8 @@ mod tests {
                 kind: PetKind::Picker,
                 name: None,
                 health: 50,
+                max_health: None,
+                hunger: None,
                 level: None,
                 item_slot,
             })
