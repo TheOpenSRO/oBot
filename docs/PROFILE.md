@@ -66,6 +66,42 @@ run = ["python3", "whereami.py"]
 
 Only `[server]` is needed; a section that is left out turns that part off.
 
+## Playing through a running client
+
+```toml
+[server]
+character = "Name"         # the character the client plays
+
+[bridge]
+token = "/path/to/bot_bridge.token"
+addr = "127.0.0.1:15795"   # the default
+```
+
+With `[bridge]` oBot does not log in. It attaches to an OpenSRO client that
+runs on the same machine and plays its character through it: the client
+walks, fights and picks up as if you had clicked, and you can still play by
+hand. `server.user`, `server.addr` and `server.device` are not used, and no
+password is asked for.
+
+- Turn the bridge on in the client first: Escape, System, Option, Extra
+  Settings, "Let a bot program on this PC attach (bot bridge)". It is off by
+  default. The client then writes `bot_bridge.token` in its user folder
+  (`%APPDATA%\Godot\app_userdata\OpenSRO\` on Windows,
+  `~/.local/share/godot/app_userdata/OpenSRO/` on Linux,
+  `~/Library/Application Support/Godot/app_userdata/OpenSRO/` on macOS):
+  `bridge.token` is that file's path. oBot only reads it.
+- The character must be in the world. `server.character` must be the
+  character the client plays; with another, oBot lets go at once.
+- The client tells the server that a bot plays, and shows "Bot attached"
+  for as long as one is. A server that allows no bots refuses, and oBot
+  says so.
+- One program at a time can be attached.
+- Not yet through a client: selling and depositing (`[town]`'s sale and
+  storage steps are refused), a skill cast at a point on the ground, and
+  items whose use opens a box in the client.
+
+All of it is OpenSRO's `docs/protocol/bot_bridge.md`.
+
 oBot always tells the server that it is a bot, before it logs in (OpenSRO's
 `docs/protocol/bot_hello.md`). There is no setting to turn that off. A server
 whose operator allows no bots, or only the game's built-in one, refuses the

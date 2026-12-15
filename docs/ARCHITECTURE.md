@@ -58,7 +58,7 @@ together with the link code that produces or performs it.
 | Link | For | How it reaches the game | State |
 |---|---|---|---|
 | Clientless | bot farms, weak machines, servers | speaks OpenSRO's wire itself (`obot-wire`) | BUILT as far as walking and seeing players: log in, character list, start, the arrival, ready-to-play, the character's id, a walk to a point, a stop, the spawn messages for players and NPCs (which need the tables of `obot-data`), OpenSRO's own monster messages (list, spawn, leg, leaving, damage, death), the plain attack and its results, a relocation (the return after a death), the items on the ground with their pick-up, the character's own stats and bag with the use of an item, its skills (which it knows, learning one, using one on a monster or on itself), and the buffs and run speeds of the bodies in view. No other action; pets and the character's own speed are not read yet |
-| Bridge | the desktop app beside a visible client | a local connection to the client's bot bridge | DECIDED |
+| Bridge | the desktop app beside a visible client | a local connection to the client's bot bridge | BUILT: `[bridge]` in a profile attaches to a running client (OpenSRO v0.1.680 or later, its bot bridge turned on in its options). The client hands the link every game frame it receives, so the world is read by the same code as with no client; the link asks for actions with the requests a client sends, which the client carries out itself as if the player had clicked (it walks into reach, keeps its cooldowns and its selection) and never forwards. It is the clientless link's code with a different first step (`Session::attach`) and the few requests that differ. Hunting, picking up, skills, potions, buying, repair, withdrawing, chat, parties and pets go through; selling and depositing do not yet (the client's own requests for them name the NPC and are answered with messages the link does not read) |
 | Embedded | the built-in bot | in the client's process, as a GDExtension | DECIDED |
 
 Order of work: clientless first (it needs nothing from the client and is
@@ -68,9 +68,17 @@ embedded.
 ### What OpenSRO adds for the bot (DECIDED, built in OpenSRO's repository)
 
 - **A bot bridge in the client.** Off by default. When on, the client
-  publishes the game events it has already decoded and accepts actions
-  through the same code paths its own windows use. Both the bridge link and
-  the embedded link sit on it. No injection and no packet proxy.
+  hands an attached program the game frames it receives and accepts actions
+  through the same code paths its own windows use. No injection and no
+  packet proxy. BUILT in OpenSRO (`docs/protocol/bot_bridge.md` there): a
+  listener on the loopback only, a token file only a local user can read,
+  one program at a time, "Bot attached" on the screen for as long as one
+  is, and the server told (the client declares the bot, as a program beside
+  a client, and an operator's policy can refuse it). CHANGED from the first
+  plan: the client does not publish decoded events but the frames
+  themselves, and takes the game's own requests, so that one body of code
+  in oBot reads the world and asks for actions with or without a client.
+  The embedded link is still to be built on it.
 - **Bots say that they are bots.** A bot's session declares itself to the
   server, and the server's operator sets the policy: allowed, built-in only,
   or refused, with a limit on the bots playing from one address. Honest

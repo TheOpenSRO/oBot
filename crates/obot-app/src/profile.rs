@@ -111,6 +111,24 @@ pub struct Profile {
     /// Plugins, in the order they are added to the bot.
     #[serde(default, rename = "plugin")]
     pub plugins: Vec<PluginProfile>,
+    /// Playing through a running OpenSRO client's bot bridge; absent for
+    /// playing with no client.
+    pub bridge: Option<BridgeProfile>,
+}
+
+/// The bot bridge of a running OpenSRO client on this machine.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeProfile {
+    /// The client's token file, `bot_bridge.token` in its user folder.
+    pub token: String,
+    /// Where the client listens.
+    #[serde(default = "default_bridge_addr")]
+    pub addr: String,
+}
+
+fn default_bridge_addr() -> String {
+    format!("127.0.0.1:{}", obot_link_clientless::bridge::DEFAULT_PORT)
 }
 
 /// Where and as whom to play.
@@ -120,7 +138,8 @@ pub struct Server {
     /// The server's address.
     #[serde(default = "default_addr")]
     pub addr: String,
-    /// The account.
+    /// The account. Not needed with `[bridge]`: the client is logged in.
+    #[serde(default)]
     pub user: String,
     /// The character to enter the world as.
     pub character: String,
@@ -351,7 +370,14 @@ impl Profile {
             }
         };
         named("server.addr", &self.server.addr)?;
-        named("server.user", &self.server.user)?;
+        match &self.bridge {
+            // The client is logged in already.
+            Some(bridge) => {
+                named("bridge.token", &bridge.token)?;
+                named("bridge.addr", &bridge.addr)?;
+            }
+            None => named("server.user", &self.server.user)?,
+        }
         named("server.character", &self.server.character)?;
         if let Some(device) = &self.server.device {
             named("server.device", device)?;
@@ -590,6 +616,21 @@ mod tests {
             Some("obot.device")
         );
         assert!(Profile::parse(&with.replace("obot.device", " ")).is_err());
+
+        // Through a client's bridge: no account, since the client is logged
+        // in; the character is still named, and checked against the
+        // client's.
+        assert_eq!(profile.bridge, None);
+        let bridged =
+            Profile::parse("[server]\ncharacter = \"Bo\"\n[bridge]\ntoken = \"b.token\"\n")
+                .unwrap();
+        let bridge = bridged.bridge.unwrap();
+        assert_eq!(
+            (bridge.token.as_str(), bridge.addr.as_str()),
+            ("b.token", "127.0.0.1:15795")
+        );
+        assert!(Profile::parse("[server]\ncharacter = \"Bo\"\n").is_err());
+        assert!(Profile::parse("[server]\ncharacter = \"Bo\"\n[bridge]\ntoken = \"\"\n").is_err());
         assert_eq!(profile.server.addr, DEFAULT_ADDR);
         assert_eq!(profile.game, Game::default());
         assert!(profile.hunt.is_none() && profile.loot.is_none() && profile.potions.is_none());

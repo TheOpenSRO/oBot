@@ -41,6 +41,7 @@
 
 pub mod attack;
 pub mod bot;
+pub mod bridge;
 pub mod buff;
 pub mod chat;
 pub mod codec;

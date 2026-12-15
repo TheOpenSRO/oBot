@@ -86,7 +86,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             "the profile's plugin '{name}' is a program that speaks the API, which obot run does not serve: use obot serve"
         ));
     }
-    let password = read_password()?;
+    // Through a client's bridge there is no login: the client is logged in.
+    let password = if args.profile.bridge.is_some() {
+        String::new()
+    } else {
+        read_password()?
+    };
     let (mut bot, notes) = obot_app::enter(&args.profile, &password, args.timeout)?;
     for note in notes {
         println!("{note}");

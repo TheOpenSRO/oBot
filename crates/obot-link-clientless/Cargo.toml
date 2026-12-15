@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 obot-core = { workspace = true }
 obot-wire = { workspace = true }
+# The proof a program gives the client's bot bridge is a SHA-256 (bridge.rs).
+sha2 = "0.10"
 
 [lints]
 workspace = true

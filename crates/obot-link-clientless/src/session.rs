@@ -65,6 +65,14 @@ pub enum ClientError {
     },
     /// The server does not take this bot: its operator's policy.
     BotRefused(crate::bot::Answer),
+    /// The client's bot bridge did not let the program in.
+    NotAttached(crate::bridge::NotAttached),
+    /// The client's character is not the one the program was told to
+    /// play.
+    WrongCharacter {
+        /// The character the client plays.
+        found: String,
+    },
 }
 
 /// What became of the bot's declaration at the login.
@@ -118,6 +126,10 @@ impl fmt::Display for ClientError {
                     write!(f, " ({text})")?;
                 }
                 Ok(())
+            }
+            ClientError::NotAttached(no) => f.write_str(&no.words()),
+            ClientError::WrongCharacter { found } => {
+                write!(f, "the client plays the character '{found}'")
             }
             ClientError::BotRefused(answer) => {
                 let why = answer
@@ -389,6 +401,81 @@ impl Session {
         self.send(own::op::BAG_LIST, named.clone())?;
         self.send(skill::op::STATE, named)?;
 
+        self.into_link(entered, character, None)
+    }
+
+    /// Attaches to the bot bridge of a running OpenSRO client
+    /// ([`crate::bridge`]), which this session is connected to, and gives
+    /// the link that plays the client's character through it. `token` is
+    /// the text of the client's token file. `character`, when given, is the
+    /// character the program was told to play: a client that plays another
+    /// is left alone.
+    pub fn attach(
+        mut self,
+        token: &str,
+        character: Option<&str>,
+    ) -> Result<ClientlessLink, ClientError> {
+        use crate::bridge;
+        self.send(bridge::op::ATTACH, bridge::attach(token))?;
+        // The client asks the server about the bot before it answers, and
+        // waits up to five seconds for it.
+        self.timeout = self.timeout.max(Duration::from_secs(8));
+        let frame = self.wait_for(bridge::op::ATTACHED)?;
+        bridge::decode_attached(&frame.data)
+            .map_err(codec(bridge::op::ATTACHED))?
+            .map_err(ClientError::NotAttached)?;
+        let frame = self.wait_for(bridge::op::ARRIVAL)?;
+        let arrival = bridge::Arrival::decode(&frame.data).map_err(codec(bridge::op::ARRIVAL))?;
+        if character.is_some_and(|wanted| wanted != arrival.name) {
+            // Said to the client, so that it tells the server at once.
+            self.send(bridge::op::DETACH, Vec::new())?;
+            return Err(ClientError::WrongCharacter {
+                found: arrival.name,
+            });
+        }
+        self.declared = if arrival.server_knows {
+            // The client was let in, and says nothing of the policy.
+            Declared::Accepted(crate::bot::Policy::Other(0))
+        } else {
+            Declared::Unanswered
+        };
+        let entered = messages::Entered {
+            zone: arrival.zone.clone(),
+            x: arrival.x,
+            y: arrival.y,
+            z: arrival.z,
+            gender: String::new(),
+            hp: arrival.hp,
+            max_hp: arrival.max_hp,
+            others: Vec::new(),
+            frame_region: arrival.frame_region.clone(),
+            restored: None,
+            seated: Vec::new(),
+            other_headings: Vec::new(),
+            heading: None,
+            unread_tail: 0,
+        };
+        let state = BridgeState {
+            server_knows: arrival.server_knows,
+            ..BridgeState::default()
+        };
+        let mut link = self.into_link(entered, &arrival.name, Some(state))?;
+        let me = i64::from(arrival.id);
+        link.me = Some(me);
+        link.events
+            .push_back(GameEvent::SelfId(EntityId::object(me)));
+        link.ask_arrival_lists()
+            .map_err(|e| ClientError::Io(io::Error::other(e.to_string())))?;
+        Ok(link)
+    }
+
+    /// The link of a character that is in the world.
+    fn into_link(
+        self,
+        entered: messages::Entered,
+        character: &str,
+        bridge: Option<BridgeState>,
+    ) -> Result<ClientlessLink, ClientError> {
         self.stream.set_read_timeout(None)?;
         self.stream.set_nonblocking(true)?;
 
@@ -451,6 +538,7 @@ impl Session {
             me: None,
             heading: entered.heading,
             entered,
+            bridge,
         })
     }
 }
@@ -523,6 +611,8 @@ pub struct ClientlessLink {
     group: Option<GroupBuffer>,
     /// Why spawn messages could not be read, oldest first.
     spawn_problems: Vec<String>,
+    /// Set when the link plays through a client's bot bridge.
+    bridge: Option<BridgeState>,
     /// The character's id, once the server has sent it.
     me: Option<i64>,
     /// The wire angle the character faces, as far as the link knows: from
@@ -694,8 +784,199 @@ impl ClientlessLink {
         &self.spawn_problems
     }
 
+    /// What the client's bot bridge refused, oldest first, as far as it is
+    /// kept. Empty for a link with no client.
+    pub fn bridge_refusals(&self) -> &[String] {
+        self.bridge.as_ref().map_or(&[], |b| b.refusals.as_slice())
+    }
+
+    /// For a link through a client's bot bridge: whether the server
+    /// answered the client's declaration of the bot. `None` for a link with
+    /// no client, which declares itself ([`Session::declared`]).
+    pub fn server_knows_of_the_bot(&self) -> Option<bool> {
+        self.bridge.as_ref().map(|b| b.server_knows)
+    }
+
+    /// Asks for what a client asks for when it arrives: the monsters, what
+    /// lies on the ground, the character's numbers, bag and skills.
+    fn ask_arrival_lists(&mut self) -> Result<(), LinkError> {
+        self.send(monster::op::LIST_REQUEST, monster::list_request())?;
+        self.send(ground::op::LIST_REQUEST, Vec::new())?;
+        self.ask_own_state()?;
+        self.ask_skill_state()
+    }
+
+    /// The client finished a loading screen: the character as it has it.
+    fn on_arrival(&mut self, arrival: crate::bridge::Arrival) -> Result<(), LinkError> {
+        self.me = Some(i64::from(arrival.id));
+        self.world_frame = WorldFrame::parse(&arrival.frame_region);
+        if let Some(bridge) = self.bridge.as_mut() {
+            bridge.server_knows = arrival.server_knows;
+        }
+        self.max_hp = non_negative(arrival.max_hp);
+        self.events.push_back(GameEvent::SelfMoved {
+            position: Position {
+                x: arrival.x,
+                y: arrival.y,
+                z: arrival.z,
+            },
+        });
+        self.events.push_back(GameEvent::Health(Gauge {
+            current: non_negative(arrival.hp),
+            max: non_negative(arrival.max_hp),
+        }));
+        // Until now the client refused every request: it was loading.
+        self.ask_arrival_lists()
+    }
+
+    /// The client's bridge did not carry a request out. The refusal names
+    /// only the request's opcode, so it is laid at the last request of that
+    /// kind, which is the one the server will never answer.
+    fn on_bridge_refused(&mut self, refused: &crate::bridge::Refused) {
+        let reason = refused.words();
+        let Some(bridge) = self.bridge.as_mut() else {
+            self.count_unhandled(crate::bridge::op::REFUSED);
+            return;
+        };
+        if bridge.refusals.len() < SPAWN_PROBLEM_LIMIT {
+            bridge
+                .refusals
+                .push(format!("request 0x{:04x}: {reason}", refused.opcode));
+        }
+        let (skill, pickup, chat) = (bridge.last_skill, bridge.last_pickup, bridge.last_chat);
+        let event = match refused.opcode {
+            attack::op::ATTACK => Some(GameEvent::AttackRefused {
+                target: self.attack_target.map(EntityId::monster),
+                reason,
+            }),
+            skill::op::USE => skill.map(|(skill, on_self)| {
+                if on_self {
+                    self.pending_casts.pop_back();
+                }
+                GameEvent::SkillRefused { skill, reason }
+            }),
+            skill::op::LEARN => Some(GameEvent::SkillLearnRefused {
+                skill: self.pending_learns.pop_back(),
+                reason,
+            }),
+            // Not there for the client yet, or not in reach yet: either way
+            // worth asking again, which the word for "busy" says.
+            ground::op::PICK_UP => pickup.map(|raw| GameEvent::PickUpRefused {
+                id: EntityId {
+                    space: IdSpace::GroundItem,
+                    raw,
+                },
+                reason: PickUpRefusal::Busy,
+            }),
+            own::op::USE_ITEM => Some(GameEvent::ItemUseRefused {
+                slot: self.pending_uses.pop_back(),
+                reason,
+            }),
+            crate::town::op::BUY => Some(GameEvent::BuyRefused {
+                item: self.pending_buys.pop_back().map(|(item, _)| item),
+                reason,
+            }),
+            crate::town::op::WITHDRAW => Some(GameEvent::WithdrawRefused {
+                slot: self.pending_withdrawals.pop_back(),
+                reason,
+            }),
+            crate::town::op::REPAIR => Some(GameEvent::RepairRefused {
+                reason: obot_core::RepairRefusal::Busy,
+            }),
+            crate::town::op::REVIVE => Some(GameEvent::ReviveRefused { reason }),
+            crate::chat::op::SEND => chat.map(|channel| GameEvent::ChatRefused { channel, reason }),
+            crate::party::op::CREATE
+            | crate::party::op::INVITE
+            | crate::party::op::LEAVE
+            | crate::party::op::KICK
+            | crate::party::op::INVITATION => Some(GameEvent::PartyRefused { reason }),
+            crate::pet::op::COMMAND | crate::pet::op::RECALL => Some(GameEvent::PetRefused {
+                pet: None,
+                item: None,
+                reason,
+            }),
+            // A walk, a stop or a list: nothing waits for an answer.
+            _ => None,
+        };
+        self.events.extend(event);
+    }
+
+    /// The requests that are not, through a client's bridge, what the link
+    /// sends a server (OpenSRO's docs/protocol/bot_bridge.md). `None`: this
+    /// one is the same.
+    fn act_through_bridge(&mut self, action: &Action) -> Option<Result<(), LinkError>> {
+        let bridge = self.bridge.as_mut()?;
+        match action {
+            // The client stops the walk where the character stands and
+            // tells the server itself.
+            Action::Stop => Some(self.send(crate::bridge::STOP, crate::bridge::stop_request())),
+            // The client's own request names the target's kind: 1, a
+            // monster.
+            Action::UseSkill { skill, target } if target.space == IdSpace::Monster => {
+                bridge.last_skill = Some((*skill, false));
+                let payload = match skill::use_request(&self.character, *skill, target.raw) {
+                    Ok(mut payload) => {
+                        payload.push(1);
+                        payload
+                    }
+                    Err(e) => return Some(Err(LinkError::Failed(e.to_string()))),
+                };
+                self.attack_target = Some(target.raw);
+                Some(self.send(skill::op::USE, payload))
+            }
+            Action::CastSkill { skill } => {
+                bridge.last_skill = Some((*skill, true));
+                None
+            }
+            Action::PickUp(item) => {
+                bridge.last_pickup = Some(item.raw);
+                None
+            }
+            // The client gives the line its own number, so the link keeps
+            // none: the answer's number would not be this link's.
+            Action::Say { channel, to, text } => {
+                bridge.last_chat = Some(*channel);
+                let Some(number) = chat_number(*channel) else {
+                    return Some(Err(LinkError::Unsupported));
+                };
+                let to = match (channel, to) {
+                    (ChatChannel::Whisper, Some(to)) if !to.is_empty() => to.as_str(),
+                    (ChatChannel::Whisper, _) => {
+                        return Some(Err(LinkError::Failed(
+                            "a whisper needs the name of its receiver".to_owned(),
+                        )));
+                    }
+                    _ => "",
+                };
+                Some(
+                    crate::chat::send_request(number, 0, to, text)
+                        .map_err(|e| LinkError::Failed(e.to_string()))
+                        .and_then(|payload| self.send(crate::chat::op::SEND, payload)),
+                )
+            }
+            // The client's own sale and deposit name the NPC and, for a
+            // deposit, the storage slot, and are answered with messages
+            // this link does not read yet.
+            Action::Sell { .. } | Action::Deposit { .. } => Some(Err(LinkError::Unsupported)),
+            _ => None,
+        }
+    }
+
     fn translate(&mut self, frame: &Frame) -> Result<(), LinkError> {
         match frame.opcode {
+            crate::bridge::op::ARRIVAL if self.bridge.is_some() => {
+                let arrival = crate::bridge::Arrival::decode(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                self.on_arrival(arrival)?;
+            }
+            crate::bridge::op::REFUSED if self.bridge.is_some() => {
+                let refused = crate::bridge::Refused::decode(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                self.on_bridge_refused(&refused);
+            }
+            // The client ended the attachment: its bridge was turned off,
+            // or its character left the world.
+            crate::bridge::op::DETACH if self.bridge.is_some() => self.close(),
             op::SELF_ID => {
                 let id =
                     messages::decode_self_id(&frame.data).map_err(decode_failed(frame.opcode))?;
@@ -1359,11 +1640,13 @@ impl ClientlessLink {
                 },
             });
         }
+        if self.bridge.is_some() {
+            // The client says that it is ready, and it is loading until
+            // then: the lists are asked for when its arrival comes.
+            return Ok(());
+        }
         self.send(op::READY_TO_PLAY, Vec::new())?;
-        self.send(monster::op::LIST_REQUEST, monster::list_request())?;
-        self.send(ground::op::LIST_REQUEST, Vec::new())?;
-        self.ask_own_state()?;
-        self.ask_skill_state()
+        self.ask_arrival_lists()
     }
 
     /// Asks for the character's stats and its bag.
@@ -1903,9 +2186,23 @@ impl ClientlessLink {
     }
 }
 
+impl Drop for ClientlessLink {
+    /// A program that lets go of a client's bridge says so, and the client
+    /// tells the server at once that no bot plays any more.
+    fn drop(&mut self) {
+        if self.bridge.is_some() && !self.closed {
+            let _ = self.send(crate::bridge::op::DETACH, Vec::new());
+        }
+    }
+}
+
 impl GameLink for ClientlessLink {
     fn kind(&self) -> LinkKind {
-        LinkKind::Clientless
+        if self.bridge.is_some() {
+            LinkKind::Bridge
+        } else {
+            LinkKind::Clientless
+        }
     }
 
     fn poll(&mut self) -> Result<Option<GameEvent>, LinkError> {
@@ -1918,6 +2215,9 @@ impl GameLink for ClientlessLink {
     fn act(&mut self, action: Action) -> Result<(), LinkError> {
         if self.closed {
             return Err(LinkError::NotConnected);
+        }
+        if let Some(done) = self.act_through_bridge(&action) {
+            return done;
         }
         match action {
             Action::PetAttack { pet, target } => self.send(
@@ -2090,6 +2390,22 @@ impl GameLink for ClientlessLink {
             _ => Err(LinkError::Unsupported),
         }
     }
+}
+
+/// What a link through the client's bot bridge keeps beside the rest.
+#[derive(Debug, Default)]
+struct BridgeState {
+    /// Whether the server answered the client's declaration of the bot.
+    server_knows: bool,
+    /// The last skill asked for, and whether on the character itself. A
+    /// refusal by the bridge names only the request's opcode.
+    last_skill: Option<(i64, bool)>,
+    /// The item of the last pick-up asked for.
+    last_pickup: Option<i64>,
+    /// The channel of the last line of chat asked for.
+    last_chat: Option<ChatChannel>,
+    /// What the bridge refused, oldest first, as far as it is kept.
+    refusals: Vec<String>,
 }
 
 /// A region-local point as a position in `frame`.
@@ -4287,6 +4603,210 @@ mod tests {
             Err(LinkError::Failed(_) | LinkError::NotConnected)
         ));
         server.handle.join().unwrap();
+    }
+
+    #[test]
+    fn plays_through_a_clients_bridge() {
+        use crate::bridge;
+        const TOKEN: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+        // The arrival of OpenSRO's docs/protocol/bot_bridge.md: Asha, id
+        // 4242, zone field, frame 97/168, at 1.5, -2.5, 3.25, 180 of 200.
+        let arrival = vec![
+            0x04, 0x00, 0x41, 0x73, 0x68, 0x61, 0x92, 0x10, 0x00, 0x00, 0x05, 0x00, 0x66, 0x69,
+            0x65, 0x6c, 0x64, 0x06, 0x00, 0x39, 0x37, 0x2f, 0x31, 0x36, 0x38, 0x00, 0x00, 0xc0,
+            0x3f, 0x00, 0x00, 0x20, 0xc0, 0x00, 0x00, 0x50, 0x40, 0x00, 0x00, 0xa0, 0x3f, 0xb4,
+            0x00, 0x00, 0x00, 0xc8, 0x00, 0x00, 0x00, 0x01,
+        ];
+        let refused = |opcode: u16, words: &str| {
+            let mut data = opcode.to_le_bytes().to_vec();
+            data.push(3);
+            data.extend_from_slice(&(words.len() as u16).to_le_bytes());
+            data.extend_from_slice(words.as_bytes());
+            Frame::new(bridge::op::REFUSED, data)
+        };
+        let client = serve(vec![
+            (
+                bridge::op::ATTACH,
+                vec![
+                    Frame::new(bridge::op::ATTACHED, vec![1, 1, 0]),
+                    Frame::new(bridge::op::ARRIVAL, arrival.clone()),
+                ],
+            ),
+            // What a client asks for when it arrives, and no word that it
+            // is ready: the client says that itself.
+            (monster::op::LIST_REQUEST, vec![]),
+            (ground::op::LIST_REQUEST, vec![]),
+            (own::op::STATS, vec![]),
+            (own::op::BAG_LIST, vec![]),
+            (skill::op::STATE, vec![]),
+            (bridge::STOP, vec![]),
+            (
+                skill::op::USE,
+                vec![refused(skill::op::USE, "the skill is re-using for 900 ms")],
+            ),
+            (
+                ground::op::PICK_UP,
+                vec![refused(
+                    ground::op::PICK_UP,
+                    "no such item on the ground in view",
+                )],
+            ),
+            (
+                crate::chat::op::SEND,
+                vec![
+                    Frame::new(bridge::op::REFUSED, vec![0xa5, 0x00, 2]),
+                    // The player turned the bridge off.
+                    Frame::new(bridge::op::DETACH, vec![]),
+                ],
+            ),
+        ]);
+        let session = Session::connect(client.addr, TIMEOUT).unwrap();
+        let mut link = session.attach(TOKEN, Some("Asha")).unwrap();
+        assert_eq!(link.kind(), LinkKind::Bridge);
+        assert_eq!(link.server_knows_of_the_bot(), Some(true));
+        assert_eq!(link.entered().zone, "field");
+
+        link.act(Action::Stop).unwrap();
+        let wolf = EntityId::monster(5);
+        link.act(Action::UseSkill {
+            skill: 7,
+            target: wolf,
+        })
+        .unwrap();
+        let herb = EntityId {
+            space: IdSpace::GroundItem,
+            raw: 9,
+        };
+        link.act(Action::PickUp(herb)).unwrap();
+        // The client's own sale and deposit are not spoken yet.
+        assert_eq!(
+            link.act(Action::Sell {
+                slot: 3,
+                quantity: 1
+            }),
+            Err(LinkError::Unsupported)
+        );
+        link.act(Action::Say {
+            channel: ChatChannel::Whisper,
+            to: Some("Bo".to_owned()),
+            text: "hello".to_owned(),
+        })
+        .unwrap();
+
+        let events = drain(&mut link);
+        assert!(events.contains(&GameEvent::SelfId(EntityId::object(4242))));
+        assert!(events.contains(&GameEvent::EnteredWorld {
+            zone: "field".to_owned(),
+            frame: "97/168".to_owned(),
+            position: Position {
+                x: 1.5,
+                y: -2.5,
+                z: 3.25,
+            },
+        }));
+        assert!(events.contains(&GameEvent::SkillRefused {
+            skill: 7,
+            reason: "the skill is re-using for 900 ms".to_owned(),
+        }));
+        // Worth another try, which is what "busy" says to the looting.
+        assert!(events.contains(&GameEvent::PickUpRefused {
+            id: herb,
+            reason: PickUpRefusal::Busy,
+        }));
+        assert!(events.contains(&GameEvent::ChatRefused {
+            channel: ChatChannel::Whisper,
+            reason: "the client's bridge could not read the request".to_owned(),
+        }));
+        assert_eq!(events.last(), Some(&GameEvent::Disconnected));
+        assert_eq!(link.bridge_refusals().len(), 3);
+        assert!(link.bridge_refusals()[1].starts_with("request 0x006f: "));
+
+        let received = client.handle.join().unwrap();
+        assert_eq!(received[0].data, bridge::attach(TOKEN));
+        assert_eq!(received[6].data, bridge::stop_request());
+        // The client's own skill request: the name, the skill, the target
+        // and the target's kind, 1 for a monster.
+        let mut skill_request = vec![4, 0, b'A', b's', b'h', b'a'];
+        skill_request.extend_from_slice(&7i64.to_le_bytes());
+        skill_request.extend_from_slice(&5i64.to_le_bytes());
+        skill_request.push(1);
+        assert_eq!(received[7].data, skill_request);
+        assert_eq!(received.len(), 10);
+    }
+
+    #[test]
+    fn a_client_that_does_not_let_the_program_in_says_why() {
+        use crate::bridge;
+        const TOKEN: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+        for (answer, words) in [
+            (
+                [1, 2, 0],
+                "the client did not take the token: it is not this client's",
+            ),
+            ([1, 4, 2], "this server allows no bots"),
+            ([1, 5, 0], "another program is attached to the client"),
+        ] {
+            let client = serve(vec![(
+                bridge::op::ATTACH,
+                vec![Frame::new(bridge::op::ATTACHED, answer.to_vec())],
+            )]);
+            let session = Session::connect(client.addr, TIMEOUT).unwrap();
+            let Err(err) = session.attach(TOKEN, None) else {
+                panic!("attached");
+            };
+            assert_eq!(err.to_string(), words);
+            client.handle.join().unwrap();
+        }
+        // Another character than the one the program was told to play:
+        // the program lets go at once.
+        let mut arrival = vec![2, 0, b'B', b'o'];
+        arrival.extend_from_slice(&7u32.to_le_bytes());
+        arrival.extend_from_slice(&[1, 0, b'z', 3, 0, b'1', b'/', b'2']);
+        arrival.extend_from_slice(&[0; 25]);
+        let client = serve(vec![
+            (
+                bridge::op::ATTACH,
+                vec![
+                    Frame::new(bridge::op::ATTACHED, vec![1, 1, 0]),
+                    Frame::new(bridge::op::ARRIVAL, arrival),
+                ],
+            ),
+            (bridge::op::DETACH, vec![]),
+        ]);
+        let session = Session::connect(client.addr, TIMEOUT).unwrap();
+        let Err(err) = session.attach(TOKEN, Some("Asha")) else {
+            panic!("attached");
+        };
+        assert_eq!(err.to_string(), "the client plays the character 'Bo'");
+        client.handle.join().unwrap();
+
+        // A program that stops while attached says that it lets go.
+        let mut arrival = vec![2, 0, b'B', b'o'];
+        arrival.extend_from_slice(&7u32.to_le_bytes());
+        arrival.extend_from_slice(&[1, 0, b'z', 3, 0, b'1', b'/', b'2']);
+        arrival.extend_from_slice(&[0; 25]);
+        let client = serve(vec![
+            (
+                bridge::op::ATTACH,
+                vec![
+                    Frame::new(bridge::op::ATTACHED, vec![1, 1, 0]),
+                    Frame::new(bridge::op::ARRIVAL, arrival),
+                ],
+            ),
+            (monster::op::LIST_REQUEST, vec![]),
+            (ground::op::LIST_REQUEST, vec![]),
+            (own::op::STATS, vec![]),
+            (own::op::BAG_LIST, vec![]),
+            (skill::op::STATE, vec![]),
+            (bridge::op::DETACH, vec![]),
+        ]);
+        let session = Session::connect(client.addr, TIMEOUT).unwrap();
+        let link = session.attach(TOKEN, Some("Bo")).unwrap();
+        // The last byte of the arrival: this server did not answer the
+        // client's declaration.
+        assert_eq!(link.server_knows_of_the_bot(), Some(false));
+        drop(link);
+        assert_eq!(client.handle.join().unwrap().len(), 7);
     }
 
     #[test]

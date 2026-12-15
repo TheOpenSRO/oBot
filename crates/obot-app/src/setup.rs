@@ -276,6 +276,33 @@ pub fn enter(
     let plugins = crate::plugins::load(profile, &setup.behaviours, &mut notes)?;
 
     let server = &profile.server;
+    let mut link = match &profile.bridge {
+        Some(bridge) => attach(bridge, &server.character, timeout, &mut notes)?,
+        None => log_in(profile, password, timeout, &mut notes)?,
+    };
+    if let Some(tables) = tables {
+        link.set_ref_types(Box::new(tables));
+    }
+    let entered = link.entered();
+    notes.push(format!(
+        "'{}' is in zone '{}' at {:.1}, {:.1}, {:.1}",
+        server.character, entered.zone, entered.x, entered.y, entered.z
+    ));
+    let mut bot = Bot::new(link);
+    for behaviour in setup.behaviours.into_iter().chain(plugins) {
+        bot.add_behaviour(behaviour);
+    }
+    Ok((bot, notes))
+}
+
+/// Logs in to the server with no client and enters the world.
+fn log_in(
+    profile: &Profile,
+    password: &str,
+    timeout: Duration,
+    notes: &mut Vec<String>,
+) -> Result<ClientlessLink, String> {
+    let server = &profile.server;
     // Before the login: a device file that cannot be read should not cost
     // one.
     let device = match &server.device {
@@ -298,22 +325,49 @@ pub fn enter(
         .login(&server.user, password)
         .map_err(|e| e.to_string())?;
     notes.push(session.declared().words());
-    let mut link = session
+    session
         .enter_world(&server.character)
+        .map_err(|e| e.to_string())
+}
+
+/// Attaches to the bot bridge of a running client.
+fn attach(
+    bridge: &crate::profile::BridgeProfile,
+    character: &str,
+    timeout: Duration,
+    notes: &mut Vec<String>,
+) -> Result<ClientlessLink, String> {
+    let trouble = |why: String| format!("the client's token file {}: {why}", bridge.token);
+    let text = std::fs::read_to_string(&bridge.token).map_err(|e| trouble(e.to_string()))?;
+    let token = text.trim();
+    if !obot_link_clientless::bridge::is_token(token) {
+        return Err(trouble(
+            "it does not hold a token: 64 characters of 0-9 and a-f".to_owned(),
+        ));
+    }
+    let session = Session::connect(bridge.addr.as_str(), timeout).map_err(|e| {
+        format!(
+            "no client's bot bridge answers at {}: {e} (is the client running, with its bot \
+             bridge turned on in its options?)",
+            bridge.addr
+        )
+    })?;
+    let link = session
+        .attach(token, Some(character))
         .map_err(|e| e.to_string())?;
-    if let Some(tables) = tables {
-        link.set_ref_types(Box::new(tables));
-    }
-    let entered = link.entered();
     notes.push(format!(
-        "'{}' is in zone '{}' at {:.1}, {:.1}, {:.1}",
-        server.character, entered.zone, entered.x, entered.y, entered.z
+        "attached to the client at {}; it shows that a bot is attached",
+        bridge.addr
     ));
-    let mut bot = Bot::new(link);
-    for behaviour in setup.behaviours.into_iter().chain(plugins) {
-        bot.add_behaviour(behaviour);
-    }
-    Ok((bot, notes))
+    notes.push(match link.server_knows_of_the_bot() {
+        Some(false) => {
+            "the server did not answer the client's declaration of the bot: it does not know \
+             of bots"
+                .to_owned()
+        }
+        _ => "the client told the server that a bot plays, and the server took it".to_owned(),
+    });
+    Ok(link)
 }
 
 #[cfg(test)]

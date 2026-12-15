@@ -107,7 +107,12 @@ pub(crate) fn serve(args: &[String]) -> Result<(), String> {
     let args = ProfileArgs::parse(args, &["--listen"], &["--stopped"])?;
     let addr = listen_addr(args.value("--listen").unwrap_or(DEFAULT_LISTEN))?;
     let token = token()?;
-    let password = read_password()?;
+    // Through a client's bridge there is no login: the client is logged in.
+    let password = if args.profile.bridge.is_some() {
+        String::new()
+    } else {
+        read_password()?
+    };
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
