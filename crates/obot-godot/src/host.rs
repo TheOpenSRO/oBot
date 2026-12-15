@@ -94,6 +94,8 @@ pub struct Embedded {
     stats: Stats,
     /// Every skill's name and level in the game files, by id.
     skill_list: BTreeMap<i64, (String, u32)>,
+    /// The known skills last told in the lines.
+    skills_told: Vec<i64>,
 }
 
 impl Embedded {
@@ -145,6 +147,7 @@ impl Embedded {
             lines,
             stats: Stats::default(),
             skill_list: BTreeMap::new(),
+            skills_told: Vec::new(),
         })
     }
 
@@ -205,6 +208,14 @@ impl Embedded {
             let report = bot.step(now).map_err(|e| e.to_string())?;
             for (name, action) in &report.sent {
                 self.lines.say(format!("{name}: {}", action_words(action)));
+            }
+            // The skills, as a profile can name them, when they change.
+            let known: Vec<i64> = bot.world().skills().collect();
+            if known != self.skills_told {
+                self.skills_told = known;
+                if let Some(line) = skills_line(&self.skills()) {
+                    self.lines.say(line);
+                }
             }
         }
         Ok(std::mem::take(&mut lock(&self.wires).from_bot))
@@ -284,10 +295,58 @@ pub fn check_profile(profile: &str, media: Option<&str>, data: Option<&str>) -> 
     Profile::parse_embedded(profile, "-", media, data).map(|_| ())
 }
 
+/// The line that tells the character's skills by name: the highest level
+/// known of each name, with its id. None without a skill that has a name
+/// in the game files.
+fn skills_line(skills: &[(i64, String, u32)]) -> Option<String> {
+    let mut best: BTreeMap<&str, (u32, i64)> = BTreeMap::new();
+    for (id, name, level) in skills {
+        if *level == 0 {
+            continue;
+        }
+        let slot = best.entry(name.as_str()).or_insert((*level, *id));
+        if *level > slot.0 {
+            *slot = (*level, *id);
+        }
+    }
+    if best.is_empty() {
+        return None;
+    }
+    let each: Vec<String> = best
+        .iter()
+        .map(|(name, (level, id))| format!("{name} {level} ({id})"))
+        .collect();
+    Some(format!(
+        "skills, as a profile names them (name, level, id): {}",
+        each.join(", ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use obot_wire::{Frame, FrameReader};
+
+    #[test]
+    fn tells_each_skill_once_at_its_highest_level() {
+        let skill = |id, name: &str, level| (id, name.to_owned(), level);
+        assert_eq!(
+            skills_line(&[
+                skill(3, "Strike Smash", 1),
+                skill(292, "Strike Smash", 3),
+                skill(291, "Strike Smash", 2),
+                skill(27, "Castle Shield", 1),
+                // Not in the game files.
+                skill(9, "skill 9", 0),
+            ]),
+            Some(
+                "skills, as a profile names them (name, level, id): Castle Shield 1 (27), Strike Smash 3 (292)"
+                    .to_owned()
+            )
+        );
+        assert_eq!(skills_line(&[skill(9, "skill 9", 0)]), None);
+        assert_eq!(skills_line(&[]), None);
+    }
 
     fn arrival(name: &str) -> Vec<u8> {
         let text = |out: &mut Vec<u8>, s: &str| {

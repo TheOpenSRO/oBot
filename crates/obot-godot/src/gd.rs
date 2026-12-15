@@ -155,7 +155,7 @@ impl OBotEmbedded {
     }
 
     /// What this run came to, for the game's window: one line each, what
-    /// and how much separated by a tab ("Kills\t15 (75 an hour)").
+    /// and how much separated by a tab ("Kills\t15 (75/h)").
     #[func]
     fn stats(&self) -> PackedStringArray {
         let lines = self.host.as_ref().map(|host| {

@@ -14,7 +14,7 @@ use obot_core::{Action, Behaviour, EntityId, GameEvent, Lane, World};
 /// bot ran: it was stopped, or out of the world. oBot's own choice.
 const GAP: Duration = Duration::from_secs(2);
 
-/// Below this much time, nothing is said "an hour". oBot's own choice.
+/// Below this much time, no rate an hour is given. oBot's own choice.
 const RATE_AFTER: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Default)]
@@ -46,13 +46,15 @@ impl Stats {
     }
 
     /// What the run came to, as (what, how much) pairs, in the order to
-    /// show them.
+    /// show them: Time, Kills, Experience, Gold, Picked up, Items used,
+    /// Deaths. A rate an hour, "(450/h)", follows a count after the first
+    /// minute.
     pub fn lines(&self) -> Vec<(String, String)> {
         let t = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let hours = t.running.as_secs_f64() / 3600.0;
         let rate = |n: f64| {
             if t.running >= RATE_AFTER {
-                format!(" ({} an hour)", grouped((n / hours).round() as i64))
+                format!(" ({}/h)", grouped((n / hours).round() as i64))
             } else {
                 String::new()
             }
@@ -265,9 +267,9 @@ mod tests {
             counter.decide(&world, secs(s));
         }
         assert_eq!(value(&stats, "Time"), "2:00");
-        assert_eq!(value(&stats, "Kills"), "1 (30 an hour)");
-        assert_eq!(value(&stats, "Experience"), "1,500 (45,000 an hour)");
-        assert_eq!(value(&stats, "Gold"), "+300 (9,000 an hour)");
+        assert_eq!(value(&stats, "Kills"), "1 (30/h)");
+        assert_eq!(value(&stats, "Experience"), "1,500 (45,000/h)");
+        assert_eq!(value(&stats, "Gold"), "+300 (9,000/h)");
         assert_eq!(value(&stats, "Picked up"), "1 item(s), 300 gold");
         assert_eq!(value(&stats, "Items used"), "1");
         assert_eq!(value(&stats, "Deaths"), "1");
