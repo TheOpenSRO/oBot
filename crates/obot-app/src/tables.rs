@@ -127,12 +127,22 @@ impl Tables {
             .collect()
     }
 
-    /// The ids of the return scrolls: in OpenSRO's server code an item is
-    /// one when its type ids are 3, 3, 3 and 1.
+    /// The ids of the return scrolls. OpenSRO's server reads an item typed
+    /// 3, 3, 3, 1 as a return scroll only after it has picked out its
+    /// service scrolls by code name (`session/useitem.go`, then
+    /// `servicescroll.go`), and a game's item table types a skill reset, a
+    /// mastery scroll and penalty removers 3, 3, 3, 1 too (measured on a
+    /// real one: 22 rows, 10 of them service scrolls). So a return scroll
+    /// here is a 3, 3, 3, 1 whose code name says RETURN, and not a Thief
+    /// Den scroll, which takes the character to the Thief Den.
     pub fn return_scrolls(&self) -> Vec<i64> {
         self.items
             .iter()
             .filter(|row| row.type_ids == [3, 3, 3, 1])
+            .filter(|row| {
+                let code = row.code_name.to_ascii_uppercase();
+                code.contains("RETURN") && !code.contains("THIEFDEN")
+            })
             .map(|row| i64::from(row.id))
             .collect()
     }
@@ -235,6 +245,34 @@ mod tests {
         assert_eq!(left(&[ItemKind::ReturnScroll], 0, true), [5]);
         assert_eq!(ItemKind::named("potions"), Some(ItemKind::Potion));
         assert_eq!(ItemKind::named("gold"), None);
+    }
+
+    #[test]
+    fn a_return_scroll_is_one_by_its_kind_and_its_name() {
+        let mut items = ObjectTable::new();
+        for (id, code) in [
+            (61, "ITEM_ETC_SCROLL_RETURN_01"),
+            (3769, "ITEM_MALL_RETURN_SCROLL_HIGH_SPEED"),
+            (2128, "ITEM_ETC_SCROLL_RETURN_THIEFDEN_01"),
+            (51021, "ITEM_ANTHEIA_SKILLRESET"),
+            (48838, "ITEM_JOB_REMOVER"),
+        ] {
+            let mut r = row(id, [3, 3, 3, 1], 0, 0);
+            r.code_name = code.to_owned();
+            items.insert(r);
+        }
+        // A reverse return scroll is another kind.
+        let mut reverse = row(7, [3, 3, 3, 3], 0, 0);
+        reverse.code_name = "ITEM_ETC_SCROLL_REVERSE_RETURN_01".to_owned();
+        items.insert(reverse);
+        let tables = Tables {
+            objects: ObjectTable::new(),
+            items,
+            skills: None,
+            skills_problem: None,
+            skill_names: BTreeMap::new(),
+        };
+        assert_eq!(tables.return_scrolls(), [61, 3769]);
     }
 
     #[test]
