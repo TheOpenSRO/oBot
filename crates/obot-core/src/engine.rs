@@ -228,7 +228,12 @@ mod tests {
     #[test]
     fn a_stopped_bot_watches_and_sends_nothing() {
         let mut bot = in_world();
-        let attack = Always::new("attack", Lane::Body, 0, Some(Action::Attack(EntityId(7))));
+        let attack = Always::new(
+            "attack",
+            Lane::Body,
+            0,
+            Some(Action::Attack(EntityId::object(7))),
+        );
         let (asked, seen) = (attack.asked.clone(), attack.seen.clone());
         bot.add_behaviour(Box::new(attack));
 
@@ -248,7 +253,7 @@ mod tests {
             "attack",
             Lane::Body,
             0,
-            Some(Action::Attack(EntityId(7))),
+            Some(Action::Attack(EntityId::object(7))),
         )));
         bot.link_mut().push_event(GameEvent::Connected);
         bot.start();
@@ -260,7 +265,12 @@ mod tests {
         let mut bot = in_world();
         let low = Always::new("walk", Lane::Body, 1, Some(Action::MoveTo(START)));
         let idle = Always::new("idle", Lane::Body, 9, None);
-        let high = Always::new("attack", Lane::Body, 5, Some(Action::Attack(EntityId(7))));
+        let high = Always::new(
+            "attack",
+            Lane::Body,
+            5,
+            Some(Action::Attack(EntityId::object(7))),
+        );
         let (low_asked, idle_asked) = (low.asked.clone(), idle.asked.clone());
         bot.add_behaviour(Box::new(low));
         bot.add_behaviour(Box::new(idle));
@@ -271,7 +281,7 @@ mod tests {
         let report = bot.step(Duration::ZERO).unwrap();
         assert_eq!(
             report.sent,
-            [("attack".to_owned(), Action::Attack(EntityId(7)))]
+            [("attack".to_owned(), Action::Attack(EntityId::object(7)))]
         );
         assert_eq!(idle_asked.get(), 1, "a higher behaviour is asked first");
         assert_eq!(low_asked.get(), 0, "nothing below the winner is asked");
@@ -293,11 +303,11 @@ mod tests {
             "attack",
             Lane::Body,
             0,
-            Some(Action::Attack(EntityId(7))),
+            Some(Action::Attack(EntityId::object(7))),
         )));
         bot.add_behaviour(Box::new(Potion));
         bot.link_mut().push_event(GameEvent::EntityAppeared {
-            id: EntityId(7),
+            id: EntityId::object(7),
             kind: EntityKind::Monster,
             position: START,
         });
@@ -310,7 +320,10 @@ mod tests {
         let report = bot.step(Duration::ZERO).unwrap();
         assert_eq!(
             bot.link().actions(),
-            [Action::UseItem { slot: 13 }, Action::Attack(EntityId(7))]
+            [
+                Action::UseItem { slot: 13 },
+                Action::Attack(EntityId::object(7))
+            ]
         );
         assert_eq!(report.sent.len(), 2);
 
@@ -321,7 +334,7 @@ mod tests {
             max: 100,
         }));
         bot.step(Duration::from_millis(100)).unwrap();
-        assert_eq!(bot.link().actions(), [Action::Attack(EntityId(7))]);
+        assert_eq!(bot.link().actions(), [Action::Attack(EntityId::object(7))]);
     }
 
     #[test]
@@ -331,7 +344,7 @@ mod tests {
             "attack",
             Lane::Body,
             0,
-            Some(Action::Attack(EntityId(7))),
+            Some(Action::Attack(EntityId::object(7))),
         )));
         bot.start();
         assert_eq!(bot.step(Duration::ZERO).unwrap().sent.len(), 1);
@@ -347,7 +360,7 @@ mod tests {
             "attack",
             Lane::Body,
             0,
-            Some(Action::Attack(EntityId(7))),
+            Some(Action::Attack(EntityId::object(7))),
         )));
         bot.start();
         bot.link_mut().push_event(GameEvent::LeftWorld);

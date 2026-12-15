@@ -25,4 +25,4 @@ pub mod world;
 pub use behaviour::{Behaviour, Lane};
 pub use engine::{Bot, RunState, StepReport};
 pub use link::{Action, GameEvent, GameLink, LinkError, LinkKind};
-pub use world::{Entity, EntityId, EntityKind, Gauge, Position, World};
+pub use world::{Entity, EntityId, EntityKind, Gauge, IdSpace, Position, World};

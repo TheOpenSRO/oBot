@@ -87,6 +87,20 @@ pub enum GameEvent {
         /// Its name.
         name: String,
     },
+    /// A body in view has this much health.
+    EntityHealth {
+        /// Its id.
+        id: EntityId,
+        /// Its health.
+        health: Gauge,
+    },
+    /// A body in view moves at this speed on the leg it is walking.
+    EntitySpeed {
+        /// Its id.
+        id: EntityId,
+        /// World units a second.
+        speed: f32,
+    },
     /// A body in view stands at a point.
     EntityMoved {
         /// Its id.

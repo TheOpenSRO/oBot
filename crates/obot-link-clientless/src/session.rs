@@ -1,7 +1,7 @@
 //! The connection: log in, pick a character, enter the world, and from
 //! there serve the engine as a [`GameLink`].
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -15,6 +15,7 @@ use obot_wire::{Frame, FrameReader, WireError};
 use crate::codec::CodecError;
 use crate::frame::{wire_angle_toward, Frame as WorldFrame};
 use crate::messages::{self, op, LobbyCharacter, LobbyRequest, LobbyResult, OkReason};
+use crate::monster;
 use crate::movement::{self, MoveEcho, MoveStop, Movement, Source};
 use crate::spawn::{self, GroupBuffer, Mover, Record, RefTypes};
 
@@ -250,6 +251,9 @@ impl Session {
         // This link has nothing to load, so it is ready at once. The server
         // holds the character out of view until it hears this.
         self.send(op::READY_TO_PLAY, Vec::new())?;
+        // The monsters around the character come only when asked for. One
+        // request is enough: the server then keeps the view itself.
+        self.send(monster::op::LIST_REQUEST, monster::list_request())?;
 
         self.stream.set_read_timeout(None)?;
         self.stream.set_nonblocking(true)?;
@@ -271,7 +275,7 @@ impl Session {
         }));
         for other in &entered.others {
             events.push_back(GameEvent::EntityAppeared {
-                id: EntityId(other.character_id),
+                id: EntityId::object(other.character_id),
                 kind: EntityKind::Player,
                 position: Position {
                     x: other.x,
@@ -290,6 +294,8 @@ impl Session {
             unhandled: BTreeMap::new(),
             world_frame: WorldFrame::parse(&entered.frame_region),
             types: None,
+            monsters: BTreeMap::new(),
+            list_pages: Vec::new(),
             group: None,
             spawn_problems: Vec::new(),
             me: None,
@@ -315,6 +321,10 @@ pub struct ClientlessLink {
     unhandled: BTreeMap<u16, u64>,
     /// The frame the server named at the entry, when it named one.
     world_frame: Option<WorldFrame>,
+    /// The monsters in view: what later messages about them leave out.
+    monsters: BTreeMap<i64, KnownMonster>,
+    /// The pages of a monster list gathered so far.
+    list_pages: Vec<monster::Snapshot>,
     /// The game's tables, when the caller has given them.
     types: Option<Box<dyn RefTypes>>,
     /// The spawn group being received.
@@ -328,6 +338,21 @@ pub struct ClientlessLink {
     /// from the last stop.
     heading: Option<u16>,
     entered: messages::Entered,
+}
+
+/// What the link keeps of a monster in view: its messages after the first
+/// leave these out.
+#[derive(Debug, Clone, Copy)]
+struct KnownMonster {
+    /// Where it was last reported. A leg carries no height.
+    position: Position,
+    /// Its full health. A blow carries only what is left.
+    max_hp: u32,
+}
+
+/// A health the server sends signed, as a gauge's value.
+fn health_value(v: i32) -> u32 {
+    u32::try_from(v).unwrap_or(0)
 }
 
 /// The most problems [`ClientlessLink::spawn_problems`] keeps.
@@ -363,7 +388,8 @@ impl ClientlessLink {
         self.types = Some(types);
     }
 
-    /// Why spawn messages could not be read or placed, oldest first, at most
+    /// Why spawn messages could not be read or placed, or a monster list was
+    /// refused, oldest first, at most
     /// [`SPAWN_PROBLEM_LIMIT`] of them.
     pub fn spawn_problems(&self) -> &[String] {
         &self.spawn_problems
@@ -375,7 +401,8 @@ impl ClientlessLink {
                 let id =
                     messages::decode_self_id(&frame.data).map_err(decode_failed(frame.opcode))?;
                 self.me = Some(id);
-                self.events.push_back(GameEvent::SelfId(EntityId(id)));
+                self.events
+                    .push_back(GameEvent::SelfId(EntityId::object(id)));
             }
             movement::op::ECHO => {
                 let echo = MoveEcho::decode(&frame.data).map_err(decode_failed(frame.opcode))?;
@@ -387,6 +414,65 @@ impl ClientlessLink {
                 let stop = MoveStop::decode(&frame.data).map_err(decode_failed(frame.opcode))?;
                 if !self.on_move_stop(&stop) {
                     self.count_unhandled(frame.opcode);
+                }
+            }
+            monster::op::LIST_RESULT => {
+                let page =
+                    monster::decode_list_page(&frame.data).map_err(decode_failed(frame.opcode))?;
+                self.on_monster_list(page);
+            }
+            monster::op::SPAWNED => {
+                let (snapshot, _heading) =
+                    monster::decode_spawned(&frame.data).map_err(decode_failed(frame.opcode))?;
+                self.on_monster(&snapshot);
+            }
+            monster::op::MOTION_LIST => {
+                let (entries, error) = monster::decode_motion_list(&frame.data);
+                for entry in entries {
+                    self.on_monster_leg(entry.id, None, (entry.dest_x, entry.dest_z), entry.speed);
+                }
+                if let Some(e) = error {
+                    return Err(decode_failed(frame.opcode)(e));
+                }
+            }
+            monster::op::MOVED => {
+                let m = monster::decode_moved(&frame.data).map_err(decode_failed(frame.opcode))?;
+                if !self.on_monster_leg(m.id, Some((m.x, m.z)), (m.dest_x, m.dest_z), m.speed) {
+                    self.count_unhandled(frame.opcode);
+                }
+            }
+            monster::op::LEFT => {
+                let ids = monster::decode_left(&frame.data).map_err(decode_failed(frame.opcode))?;
+                for id in ids {
+                    if self.monsters.remove(&id).is_some() {
+                        self.events.push_back(GameEvent::EntityGone {
+                            id: EntityId::monster(id),
+                        });
+                    }
+                }
+            }
+            monster::op::DAMAGED => {
+                let d =
+                    monster::decode_damaged(&frame.data).map_err(decode_failed(frame.opcode))?;
+                match self.monsters.get(&d.id) {
+                    Some(known) => self.events.push_back(GameEvent::EntityHealth {
+                        id: EntityId::monster(d.id),
+                        health: Gauge {
+                            current: health_value(d.remaining_hp),
+                            max: known.max_hp,
+                        },
+                    }),
+                    None => self.count_unhandled(frame.opcode),
+                }
+            }
+            monster::op::DIED => {
+                let id = monster::decode_died(&frame.data).map_err(decode_failed(frame.opcode))?;
+                // The server drops a dead monster at once and says no more
+                // about it, so its death is also its leaving.
+                if self.monsters.remove(&id).is_some() {
+                    let id = EntityId::monster(id);
+                    self.events.push_back(GameEvent::EntityDied { id });
+                    self.events.push_back(GameEvent::EntityGone { id });
                 }
             }
             spawn::op::GROUP_BEGIN => {
@@ -425,6 +511,124 @@ impl ClientlessLink {
             other => self.count_unhandled(other),
         }
         Ok(())
+    }
+
+    /// One page of the monster list. The whole list is the truth of the
+    /// view: a monster the link holds that the list leaves out is gone.
+    fn on_monster_list(&mut self, page: monster::ListPage) {
+        if !page.error.is_empty() {
+            self.list_pages.clear();
+            self.spawn_problem(format!("the monster list was refused: {}", page.error));
+            return;
+        }
+        if page.page == 0 {
+            self.list_pages.clear();
+        }
+        self.list_pages.extend(page.monsters);
+        if u32::from(page.page) + 1 < u32::from(page.pages) {
+            return;
+        }
+        let listed = std::mem::take(&mut self.list_pages);
+        let ids: BTreeSet<i64> = listed.iter().map(|m| m.id).collect();
+        let gone: Vec<i64> = self
+            .monsters
+            .keys()
+            .filter(|id| !ids.contains(id))
+            .copied()
+            .collect();
+        for id in gone {
+            self.monsters.remove(&id);
+            self.events.push_back(GameEvent::EntityGone {
+                id: EntityId::monster(id),
+            });
+        }
+        for m in &listed {
+            self.on_monster(m);
+        }
+    }
+
+    /// A monster as a list or a spawn push describes it: new to the view,
+    /// or one the link holds, told again.
+    fn on_monster(&mut self, m: &monster::Snapshot) {
+        let id = EntityId::monster(m.id);
+        let position = Position {
+            x: m.x,
+            y: m.y,
+            z: m.z,
+        };
+        let max_hp = health_value(m.max_hp);
+        let known = self
+            .monsters
+            .insert(m.id, KnownMonster { position, max_hp })
+            .is_some();
+        if known {
+            self.events
+                .push_back(GameEvent::EntityMoved { id, position });
+        } else {
+            self.events.push_back(GameEvent::EntityAppeared {
+                id,
+                kind: EntityKind::Monster,
+                position,
+            });
+            // The display name can be empty; the species' key is the name
+            // then.
+            let name = if m.name.is_empty() {
+                &m.code_name
+            } else {
+                &m.name
+            };
+            if !name.is_empty() {
+                self.events.push_back(GameEvent::EntityNamed {
+                    id,
+                    name: name.clone(),
+                });
+            }
+        }
+        self.events.push_back(GameEvent::EntityHealth {
+            id,
+            health: Gauge {
+                current: health_value(m.hp),
+                max: max_hp,
+            },
+        });
+    }
+
+    /// A monster's leg: from a point, or from where the link has it, to a
+    /// point. A leg that ends where it starts is a stop. False when the
+    /// link does not hold the monster.
+    fn on_monster_leg(
+        &mut self,
+        raw: i64,
+        from: Option<(f32, f32)>,
+        to: (f32, f32),
+        speed: f32,
+    ) -> bool {
+        let Some(known) = self.monsters.get_mut(&raw) else {
+            return false;
+        };
+        // A leg has no height: the monster keeps the one it was listed at.
+        let y = known.position.y;
+        if let Some((x, z)) = from {
+            known.position = Position { x, y, z };
+        }
+        let from = known.position;
+        let id = EntityId::monster(raw);
+        if to == (from.x, from.z) {
+            self.events
+                .push_back(GameEvent::EntityMoved { id, position: from });
+        } else {
+            self.events.push_back(GameEvent::EntityMoving {
+                id,
+                from,
+                to: Position {
+                    x: to.0,
+                    y,
+                    z: to.1,
+                },
+            });
+            self.events.push_back(GameEvent::EntitySpeed { id, speed });
+        }
+        true
     }
 
     fn spawn_problem(&mut self, what: String) {
@@ -490,7 +694,7 @@ impl ClientlessLink {
             ));
             return;
         }
-        let id = EntityId(i64::from(body.uid));
+        let id = EntityId::object(i64::from(body.uid));
         let position = place(
             frame,
             body.region,
@@ -523,7 +727,7 @@ impl ClientlessLink {
 
     fn on_despawn(&mut self, uid: u32) {
         self.events.push_back(GameEvent::EntityGone {
-            id: EntityId(i64::from(uid)),
+            id: EntityId::object(i64::from(uid)),
         });
     }
 
@@ -572,7 +776,7 @@ impl ClientlessLink {
             self.events.push_back(GameEvent::SelfMoving { from, to });
         } else {
             self.events.push_back(GameEvent::EntityMoving {
-                id: EntityId(i64::from(echo.uid)),
+                id: EntityId::object(i64::from(echo.uid)),
                 from,
                 to,
             });
@@ -601,7 +805,7 @@ impl ClientlessLink {
             self.events.push_back(GameEvent::SelfMoved { position });
         } else {
             self.events.push_back(GameEvent::EntityMoved {
-                id: EntityId(i64::from(stop.uid)),
+                id: EntityId::object(i64::from(stop.uid)),
                 position,
             });
         }
@@ -752,7 +956,7 @@ mod tests {
     /// A server that reads one frame and answers it with the frames the
     /// script gives for that opcode, in the script's order. After an answer
     /// that lets the client into the world it also reads the client's
-    /// ready-to-play.
+    /// ready-to-play and its request for the monster list.
     struct FakeServer {
         addr: std::net::SocketAddr,
         handle: thread::JoinHandle<Vec<Frame>>,
@@ -793,6 +997,8 @@ mod tests {
                 if entered {
                     let ready = next(&mut stream, op::READY_TO_PLAY);
                     assert!(ready.data.is_empty());
+                    let list = next(&mut stream, monster::op::LIST_REQUEST);
+                    assert_eq!(list.data, [0x07]);
                 }
             }
             received
@@ -893,7 +1099,7 @@ mod tests {
                     max: 200,
                 }),
                 GameEvent::EntityAppeared {
-                    id: EntityId(77),
+                    id: EntityId::object(77),
                     kind: EntityKind::Player,
                     position: Position {
                         x: 1.0,
@@ -901,7 +1107,7 @@ mod tests {
                         z: 3.0,
                     },
                 },
-                GameEvent::SelfId(EntityId(42)),
+                GameEvent::SelfId(EntityId::object(42)),
                 GameEvent::Disconnected,
             ]
         );
@@ -954,7 +1160,7 @@ mod tests {
         assert_eq!(world.health().map(|h| h.percent()), Some(90));
         assert_eq!(world.entities().count(), 2);
         assert_eq!(
-            world.entity(EntityId(78)).map(|e| e.kind),
+            world.entity(EntityId::object(78)).map(|e| e.kind),
             Some(EntityKind::Player)
         );
         server.handle.join().unwrap();
@@ -1107,7 +1313,7 @@ mod tests {
             seen,
             [
                 GameEvent::EntityMoving {
-                    id: EntityId(77),
+                    id: EntityId::object(77),
                     from: at(10.0, 5.0, 10.0),
                     to: at(0.0, 0.0, 0.0),
                 },
@@ -1128,7 +1334,7 @@ mod tests {
                     position: at(40.0, 1.0, -70.0),
                 },
                 GameEvent::EntityMoved {
-                    id: EntityId(77),
+                    id: EntityId::object(77),
                     position: at(0.0, 0.0, 0.0),
                 },
             ]
@@ -1209,11 +1415,11 @@ mod tests {
         let events = drain(&mut link);
 
         let at = |x, y, z| Position { x, y, z };
-        let dana = EntityId(77);
+        let dana = EntityId::object(77);
         assert_eq!(
             events[3..],
             [
-                GameEvent::SelfId(EntityId(42)),
+                GameEvent::SelfId(EntityId::object(42)),
                 GameEvent::EntityAppeared {
                     id: dana,
                     kind: EntityKind::Player,
@@ -1229,22 +1435,26 @@ mod tests {
                     to: at(0.0, 0.0, 0.0),
                 },
                 GameEvent::EntityAppeared {
-                    id: EntityId(7),
+                    id: EntityId::object(7),
                     kind: EntityKind::Npc,
                     position: at(0.0, 1.0, 0.0),
                 },
                 GameEvent::EntityNamed {
-                    id: EntityId(7),
+                    id: EntityId::object(7),
                     name: "Smith".to_owned(),
                 },
                 GameEvent::EntityAppeared {
-                    id: EntityId(8),
+                    id: EntityId::object(8),
                     kind: EntityKind::Npc,
                     position: at(1.0, 1.0, 0.0),
                 },
-                GameEvent::EntityGone { id: EntityId(7) },
+                GameEvent::EntityGone {
+                    id: EntityId::object(7)
+                },
                 GameEvent::EntityGone { id: dana },
-                GameEvent::EntityGone { id: EntityId(8) },
+                GameEvent::EntityGone {
+                    id: EntityId::object(8)
+                },
                 GameEvent::Disconnected,
             ]
         );
@@ -1262,10 +1472,16 @@ mod tests {
         assert_eq!(
             events[3..],
             [
-                GameEvent::SelfId(EntityId(42)),
-                GameEvent::EntityGone { id: EntityId(7) },
-                GameEvent::EntityGone { id: EntityId(77) },
-                GameEvent::EntityGone { id: EntityId(8) },
+                GameEvent::SelfId(EntityId::object(42)),
+                GameEvent::EntityGone {
+                    id: EntityId::object(7)
+                },
+                GameEvent::EntityGone {
+                    id: EntityId::object(77)
+                },
+                GameEvent::EntityGone {
+                    id: EntityId::object(8)
+                },
                 GameEvent::Disconnected,
             ]
         );
@@ -1301,7 +1517,7 @@ mod tests {
             events[3..],
             [
                 GameEvent::EntityAppeared {
-                    id: EntityId(7),
+                    id: EntityId::object(7),
                     kind: EntityKind::Npc,
                     position: Position {
                         x: 0.0,
@@ -1309,7 +1525,9 @@ mod tests {
                         z: 0.0
                     },
                 },
-                GameEvent::EntityGone { id: EntityId(7) },
+                GameEvent::EntityGone {
+                    id: EntityId::object(7)
+                },
                 GameEvent::Disconnected,
             ]
         );
@@ -1321,6 +1539,165 @@ mod tests {
         );
         assert_eq!(link.unhandled().get(&spawn::op::GROUP_DATA), Some(&1));
         assert_eq!(link.unhandled().get(&spawn::op::GROUP_END), Some(&1));
+        server.handle.join().unwrap();
+    }
+
+    #[test]
+    fn follows_monsters_from_the_list_to_their_end() {
+        use crate::monster::tests::{list_page, motion_bytes, moved_bytes, snapshot_bytes};
+        let wolf = snapshot_bytes(1, "Wolf", "MOB_WOLF", (10.0, 1.0, 20.0), 100, 100, 3, 0);
+        let bear = snapshot_bytes(2, "", "MOB_BEAR", (30.0, 2.0, 40.0), 500, 250, 9, 0x101);
+        let mut cub = snapshot_bytes(3, "Cub", "MOB_CUB", (5.0, 0.0, 6.0), 40, 40, 1, 0);
+        cub.extend_from_slice(&0.5f32.to_le_bytes());
+        let mut damaged = 1i64.to_le_bytes().to_vec();
+        damaged.extend_from_slice(&30i32.to_le_bytes());
+        damaged.extend_from_slice(&70i32.to_le_bytes());
+        let mut left = 2u16.to_le_bytes().to_vec();
+        left.extend_from_slice(&2i64.to_le_bytes());
+        left.extend_from_slice(&99i64.to_le_bytes());
+        let frames = vec![
+            Frame::new(op::START_RESULT, vec![1]),
+            Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+            Frame::new(monster::op::LIST_RESULT, list_page(&[wolf], Some((0, 2)))),
+            Frame::new(monster::op::LIST_RESULT, list_page(&[bear], Some((1, 2)))),
+            Frame::new(
+                monster::op::MOTION_LIST,
+                motion_bytes(&[(2, (35.0, 40.0), 16.0, 0)]),
+            ),
+            Frame::new(
+                monster::op::MOVED,
+                moved_bytes(1, (11.0, 21.0), (15.0, 25.0), 50.0, 1),
+            ),
+            Frame::new(
+                monster::op::MOVED,
+                moved_bytes(1, (15.0, 25.0), (15.0, 25.0), 0.0, 0),
+            ),
+            Frame::new(monster::op::DAMAGED, damaged),
+            Frame::new(monster::op::LEFT, left),
+            Frame::new(monster::op::DIED, 1i64.to_le_bytes().to_vec()),
+            Frame::new(monster::op::SPAWNED, cub),
+            // About a monster the link was never shown.
+            Frame::new(
+                monster::op::MOVED,
+                moved_bytes(50, (0.0, 0.0), (1.0, 1.0), 16.0, 0),
+            ),
+        ];
+        let server = serve(vec![(op::START, frames)]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        let events = drain(&mut link);
+
+        let at = |x, y, z| Position { x, y, z };
+        let hp = |current, max| Gauge { current, max };
+        let (wolf, bear, cub) = (
+            EntityId::monster(1),
+            EntityId::monster(2),
+            EntityId::monster(3),
+        );
+        let appeared = |id, position| GameEvent::EntityAppeared {
+            id,
+            kind: EntityKind::Monster,
+            position,
+        };
+        let named = |id, name: &str| GameEvent::EntityNamed {
+            id,
+            name: name.to_owned(),
+        };
+        let health = |id, health| GameEvent::EntityHealth { id, health };
+        assert_eq!(
+            events[3..],
+            [
+                appeared(wolf, at(10.0, 1.0, 20.0)),
+                named(wolf, "Wolf"),
+                health(wolf, hp(100, 100)),
+                appeared(bear, at(30.0, 2.0, 40.0)),
+                named(bear, "MOB_BEAR"),
+                health(bear, hp(250, 500)),
+                GameEvent::EntityMoving {
+                    id: bear,
+                    from: at(30.0, 2.0, 40.0),
+                    to: at(35.0, 2.0, 40.0),
+                },
+                GameEvent::EntitySpeed {
+                    id: bear,
+                    speed: 16.0,
+                },
+                GameEvent::EntityMoving {
+                    id: wolf,
+                    from: at(11.0, 1.0, 21.0),
+                    to: at(15.0, 1.0, 25.0),
+                },
+                GameEvent::EntitySpeed {
+                    id: wolf,
+                    speed: 50.0,
+                },
+                GameEvent::EntityMoved {
+                    id: wolf,
+                    position: at(15.0, 1.0, 25.0),
+                },
+                health(wolf, hp(70, 100)),
+                GameEvent::EntityGone { id: bear },
+                GameEvent::EntityDied { id: wolf },
+                GameEvent::EntityGone { id: wolf },
+                appeared(cub, at(5.0, 0.0, 6.0)),
+                named(cub, "Cub"),
+                health(cub, hp(40, 40)),
+                GameEvent::Disconnected,
+            ]
+        );
+        assert_eq!(link.unhandled().get(&monster::op::MOVED), Some(&1));
+        assert_eq!(link.unhandled().len(), 1);
+        server.handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_new_list_is_the_whole_view_and_a_refused_one_changes_nothing() {
+        use crate::monster::tests::{list_page, snapshot_bytes};
+        let wolf = snapshot_bytes(1, "Wolf", "MOB_WOLF", (10.0, 1.0, 20.0), 100, 100, 3, 0);
+        let bear = snapshot_bytes(2, "Bear", "MOB_BEAR", (30.0, 2.0, 40.0), 500, 250, 9, 0);
+        let bear_later = snapshot_bytes(2, "Bear", "MOB_BEAR", (31.0, 2.0, 40.0), 500, 200, 9, 0);
+        let mut refused = 4u16.to_le_bytes().to_vec();
+        refused.extend_from_slice(b"busy");
+        let frames = vec![
+            Frame::new(op::START_RESULT, vec![1]),
+            Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+            Frame::new(monster::op::LIST_RESULT, list_page(&[wolf, bear], None)),
+            Frame::new(monster::op::LIST_RESULT, refused),
+            Frame::new(monster::op::LIST_RESULT, list_page(&[bear_later], None)),
+        ];
+        let server = serve(vec![(op::START, frames)]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        let events = drain(&mut link);
+        let bear = EntityId::monster(2);
+        assert_eq!(
+            events[9..],
+            [
+                GameEvent::EntityGone {
+                    id: EntityId::monster(1)
+                },
+                GameEvent::EntityMoved {
+                    id: bear,
+                    position: Position {
+                        x: 31.0,
+                        y: 2.0,
+                        z: 40.0
+                    },
+                },
+                GameEvent::EntityHealth {
+                    id: bear,
+                    health: Gauge {
+                        current: 200,
+                        max: 500
+                    },
+                },
+                GameEvent::Disconnected,
+            ]
+        );
+        assert_eq!(
+            link.spawn_problems(),
+            ["the monster list was refused: busy"]
+        );
         server.handle.join().unwrap();
     }
 
@@ -1358,7 +1735,7 @@ mod tests {
         )]);
         let session = Session::connect(server.addr, TIMEOUT).unwrap();
         let mut link = session.enter_world("Bo").unwrap();
-        let result = link.act(Action::Attack(EntityId(1)));
+        let result = link.act(Action::Attack(EntityId::object(1)));
         assert!(matches!(
             result,
             Err(LinkError::Unsupported | LinkError::NotConnected)

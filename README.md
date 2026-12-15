@@ -23,7 +23,7 @@ Early. What is built today:
 |---|---|
 | Engine core (`obot-core`): world model, behaviours, the link seam | Built, tested |
 | Frame codec (`obot-wire`): OpenSRO's client-server framing | Built, tested |
-| Clientless link (`obot-link-clientless`) | Logs in, lists the account's characters and enters the world, walks to a point and stops, and with your game files' tables sees other players come, walk and go: each proven against a running OpenSRO server. NPCs are read too, but that is only unit-tested. Performs no other action, does not see monsters yet, and cannot tell when a walk has arrived (the server does not say, and the character's own speed is not read yet) |
+| Clientless link (`obot-link-clientless`) | Logs in, lists the account's characters and enters the world, walks to a point and stops, and with your game files' tables sees other players come, walk and go: each proven against a running OpenSRO server. NPCs are read too, but that is only unit-tested. Sees the monsters around the character without any tables: where they stand, where they walk and how fast, and their health; a blow's damage and a death are read but only unit-tested. Performs no other action, and cannot tell when a walk has arrived (the server does not say, and the character's own speed is not read yet) |
 | Game data (`obot-data`) | Reads the object and item tables from your own `Media.pk2`, through OpenSRO's own readers. Nothing else yet |
 | `obot` command-line program | `obot login`: log in without a game client, list characters, stand in the world, walk by an offset |
 | Links to the game, the API, the desktop app, plugins, the built-in bot | Designed, not built ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |

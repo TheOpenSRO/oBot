@@ -18,8 +18,10 @@
 //! character's own id, walk the character to a point and stop it, and,
 //! given the tables of the player's own game files
 //! ([`ClientlessLink::set_ref_types`]), see the players and the NPCs in
-//! view come and go. Monsters and every other kind of body are not seen
-//! yet. It counts every message it does not understand
+//! view come and go. It asks the server for the monsters around the
+//! character and follows them: where they are, where they walk and how
+//! fast, their health, their death ([`monster`]). Pets, items on the ground
+//! and every other kind of body are not seen yet. It counts every message it does not understand
 //! ([`ClientlessLink::unhandled`]) so the next ones to add are visible.
 //!
 //! On entering the world it tells the server at once that it is ready to
@@ -33,6 +35,7 @@
 pub mod codec;
 pub mod frame;
 pub mod messages;
+pub mod monster;
 pub mod movement;
 mod session;
 pub mod spawn;

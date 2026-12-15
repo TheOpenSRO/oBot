@@ -8,9 +8,44 @@ use std::collections::BTreeMap;
 
 use crate::link::GameEvent;
 
-/// A body's id in the world, as the server names it.
+/// Which of the game's number spaces an id is from. OpenSRO's server numbers
+/// its monsters apart from everything else, so a monster and a character can
+/// carry the same number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct EntityId(pub i64);
+#[non_exhaustive]
+pub enum IdSpace {
+    /// The space players, NPCs and the other spawned objects share.
+    Object,
+    /// The monsters' own space.
+    Monster,
+}
+
+/// The id of a body: a number, and the space it is from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EntityId {
+    /// The number space.
+    pub space: IdSpace,
+    /// The number, as the game gives it.
+    pub raw: i64,
+}
+
+impl EntityId {
+    /// An id in the space players, NPCs and the other spawned objects share.
+    pub const fn object(raw: i64) -> Self {
+        EntityId {
+            space: IdSpace::Object,
+            raw,
+        }
+    }
+
+    /// A monster's id.
+    pub const fn monster(raw: i64) -> Self {
+        EntityId {
+            space: IdSpace::Monster,
+            raw,
+        }
+    }
+}
 
 /// A point in the world's current frame.
 ///
@@ -58,6 +93,11 @@ pub struct Entity {
     /// Where it was last reported to be walking to, if it is walking. See
     /// [`World::destination`] for what this does and does not say.
     pub destination: Option<Position>,
+    /// Its health, when the game has told it.
+    pub health: Option<Gauge>,
+    /// Its speed on the leg it was last reported walking, in world units a
+    /// second.
+    pub speed: Option<f32>,
     /// False once it has been reported dead. It stays in the world until
     /// the game removes it.
     pub alive: bool,
@@ -218,6 +258,8 @@ impl World {
                         name: None,
                         position: *position,
                         destination: None,
+                        health: None,
+                        speed: None,
                         alive: true,
                     },
                 );
@@ -237,6 +279,16 @@ impl World {
                 if let Some(entity) = self.entities.get_mut(id) {
                     entity.position = *from;
                     entity.destination = Some(*to);
+                }
+            }
+            GameEvent::EntityHealth { id, health } => {
+                if let Some(entity) = self.entities.get_mut(id) {
+                    entity.health = Some(*health);
+                }
+            }
+            GameEvent::EntitySpeed { id, speed } => {
+                if let Some(entity) = self.entities.get_mut(id) {
+                    entity.speed = Some(*speed);
                 }
             }
             GameEvent::EntityDied { id } => {
@@ -265,6 +317,45 @@ mod tests {
             frame: "1/2".to_owned(),
             position: at(x),
         }
+    }
+
+    #[test]
+    fn a_monster_and_an_object_with_one_number_are_two_bodies() {
+        let mut world = World::default();
+        let at = |x| Position { x, y: 0.0, z: 0.0 };
+        world.apply(&GameEvent::EntityAppeared {
+            id: EntityId::object(7),
+            kind: EntityKind::Player,
+            position: at(1.0),
+        });
+        world.apply(&GameEvent::EntityAppeared {
+            id: EntityId::monster(7),
+            kind: EntityKind::Monster,
+            position: at(2.0),
+        });
+        assert_eq!(world.entities().count(), 2);
+        world.apply(&GameEvent::EntityHealth {
+            id: EntityId::monster(7),
+            health: Gauge {
+                current: 30,
+                max: 100,
+            },
+        });
+        world.apply(&GameEvent::EntitySpeed {
+            id: EntityId::monster(7),
+            speed: 16.0,
+        });
+        let monster = world.entity(EntityId::monster(7)).unwrap();
+        assert_eq!(monster.health.map(|h| h.current), Some(30));
+        assert_eq!(monster.speed, Some(16.0));
+        assert_eq!(world.entity(EntityId::object(7)).unwrap().health, None);
+        world.apply(&GameEvent::EntityGone {
+            id: EntityId::monster(7),
+        });
+        assert_eq!(
+            world.entity(EntityId::object(7)).map(|e| e.kind),
+            Some(EntityKind::Player)
+        );
     }
 
     #[test]
@@ -307,14 +398,14 @@ mod tests {
         assert_eq!(world.position(), Some(at(5.0)));
         assert_eq!(world.me(), None);
 
-        world.apply(&GameEvent::SelfId(EntityId(42)));
-        assert_eq!(world.me(), Some(EntityId(42)));
+        world.apply(&GameEvent::SelfId(EntityId::object(42)));
+        assert_eq!(world.me(), Some(EntityId::object(42)));
     }
 
     #[test]
     fn tracks_entities_through_their_life() {
         let mut world = World::new();
-        let id = EntityId(7);
+        let id = EntityId::object(7);
         world.apply(&GameEvent::Connected);
         world.apply(&entered(0.0));
         world.apply(&GameEvent::EntityAppeared {
@@ -369,7 +460,7 @@ mod tests {
     #[test]
     fn a_body_in_view_walks_and_stops() {
         let mut world = World::new();
-        let id = EntityId(7);
+        let id = EntityId::object(7);
         world.apply(&entered(0.0));
         world.apply(&GameEvent::EntityMoving {
             id,
@@ -406,7 +497,7 @@ mod tests {
         let mut world = World::new();
         world.apply(&entered(0.0));
         world.apply(&GameEvent::EntityAppeared {
-            id: EntityId(7),
+            id: EntityId::object(7),
             kind: EntityKind::Npc,
             position: at(1.0),
         });
@@ -420,7 +511,7 @@ mod tests {
         let mut world = World::new();
         world.apply(&GameEvent::Connected);
         world.apply(&entered(0.0));
-        world.apply(&GameEvent::SelfId(EntityId(1)));
+        world.apply(&GameEvent::SelfId(EntityId::object(1)));
         world.apply(&GameEvent::Health(Gauge { current: 1, max: 1 }));
         world.apply(&GameEvent::LeftWorld);
         assert!(world.connected());
@@ -446,10 +537,12 @@ mod tests {
     fn events_about_unknown_entities_are_ignored() {
         let mut world = World::new();
         world.apply(&GameEvent::EntityMoved {
-            id: EntityId(9),
+            id: EntityId::object(9),
             position: at(1.0),
         });
-        world.apply(&GameEvent::EntityDied { id: EntityId(9) });
+        world.apply(&GameEvent::EntityDied {
+            id: EntityId::object(9),
+        });
         assert_eq!(world.entities().count(), 0);
     }
 }

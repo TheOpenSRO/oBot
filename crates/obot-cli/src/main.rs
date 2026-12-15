@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use obot_core::{Action, Bot, EntityId, EntityKind, GameLink, Position};
+use obot_core::{Action, Bot, EntityId, EntityKind, GameLink, IdSpace, Position};
 use obot_data::{Media, ObjectTable};
 use obot_link_clientless::spawn::RefTypes;
 use obot_link_clientless::{ClientError, Session};
@@ -91,7 +91,8 @@ fn usage() -> String {
          --walk       walk by this offset from where the character arrives, then\n               \
          at the end of the stay ask the server where it has it\n  \
          --media      the Media.pk2 of your own game files: with it the players\n               \
-         and NPCs in view are reported as they come and go\n\n  \
+         and NPCs in view are reported as they come and go. Monsters are\n               \
+         reported without it\n\n  \
          The password is read from the {PASSWORD_VAR} environment variable, or,\n  \
          when that is not set, from the first line of standard input. It is\n  \
          never taken from the command line.\n\n\
@@ -127,6 +128,14 @@ impl RefTypes for Tables {
 
     fn item(&self, ref_id: u32) -> Option<[u8; 4]> {
         self.items.get(ref_id).map(|row| row.type_ids)
+    }
+}
+
+/// An id as a person reads it: the number and the space it is from.
+fn id_words(id: EntityId) -> String {
+    match id.space {
+        IdSpace::Monster => format!("monster {}", id.raw),
+        _ => format!("object {}", id.raw),
     }
 }
 
@@ -359,13 +368,16 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
                     .name
                     .as_deref()
                     .map_or(String::new(), |n| format!(" '{n}'"));
+                let hp = e
+                    .health
+                    .map_or(String::new(), |h| format!(", HP {}/{}", h.current, h.max));
                 let going = e.destination.map_or(String::new(), |to| {
                     format!(", walking to {:.1}, {:.1}, {:.1}", to.x, to.y, to.z)
                 });
                 println!(
-                    "in view: {}{name} (object {}) at {:.1}, {:.1}, {:.1}{going}",
+                    "in view: {}{name} ({}) at {:.1}, {:.1}, {:.1}{hp}{going}",
                     kind_word(e.kind),
-                    id.0,
+                    id_words(*id),
                     e.position.x,
                     e.position.y,
                     e.position.z
@@ -373,12 +385,12 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
             }
         }
         for id in in_view.difference(&now) {
-            println!("out of view: object {}", id.0);
+            println!("out of view: {}", id_words(*id));
         }
         in_view = now;
         if !announced_id {
             if let Some(me) = bot.world().me() {
-                println!("the server names the character {}", me.0);
+                println!("the server names the character {}", me.raw);
                 announced_id = true;
             }
         }
@@ -464,6 +476,29 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
         thread::sleep(Duration::from_millis(20));
     }
 
+    let mut census: BTreeMap<&'static str, (usize, usize)> = BTreeMap::new();
+    for e in bot.world().entities() {
+        let (all, walking) = census.entry(kind_word(e.kind)).or_default();
+        *all += 1;
+        *walking += usize::from(e.destination.is_some());
+    }
+    for (kind, (all, walking)) in &census {
+        println!("in view at the end: {all} {kind}(s), {walking} of them last reported on a leg");
+    }
+    if let Some(e) = bot.world().entities().find(|e| e.destination.is_some()) {
+        let to = e.destination.unwrap_or(e.position);
+        let speed = e
+            .speed
+            .map_or(String::new(), |s| format!(" at speed {s:.1}"));
+        println!(
+            "  for one: {} set out from {:.1}, {:.1} to {:.1}, {:.1}{speed}",
+            id_words(e.id),
+            e.position.x,
+            e.position.z,
+            to.x,
+            to.z
+        );
+    }
     for problem in bot.link().spawn_problems() {
         println!("a spawn message was not read: {problem}");
     }
