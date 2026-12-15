@@ -53,6 +53,9 @@ pub struct Entity {
     pub kind: EntityKind,
     /// Where it was last reported.
     pub position: Position,
+    /// Where it was last reported to be walking to, if it is walking. See
+    /// [`World::destination`] for what this does and does not say.
+    pub destination: Option<Position>,
     /// False once it has been reported dead. It stays in the world until
     /// the game removes it.
     pub alive: bool,
@@ -89,6 +92,7 @@ pub struct World {
     zone: String,
     frame: String,
     position: Option<Position>,
+    destination: Option<Position>,
     health: Option<Gauge>,
     mana: Option<Gauge>,
     entities: BTreeMap<EntityId, Entity>,
@@ -129,9 +133,22 @@ impl World {
         &self.frame
     }
 
-    /// The character's own position, once known.
+    /// The character's own position, once known: where the game last
+    /// reported it. While the character walks
+    /// ([`World::destination`]) this is where the walk started.
     pub fn position(&self) -> Option<Position> {
         self.position
+    }
+
+    /// Where the character was last reported to be walking to.
+    ///
+    /// It is set when a walk starts and cleared when the game reports the
+    /// character standing somewhere. A game that says nothing when a walk
+    /// arrives, as OpenSRO's server does, leaves it set after the arrival:
+    /// `Some` means "a walk there was started and nothing has been heard
+    /// since", not "still on the way".
+    pub fn destination(&self) -> Option<Position> {
+        self.destination
     }
 
     /// The character's health, once known.
@@ -171,6 +188,7 @@ impl World {
                 self.zone.clone_from(zone);
                 self.frame.clone_from(frame);
                 self.position = Some(*position);
+                self.destination = None;
             }
             GameEvent::SelfId(id) => self.me = Some(*id),
             GameEvent::LeftWorld => {
@@ -181,7 +199,14 @@ impl World {
             }
             GameEvent::Health(gauge) => self.health = Some(*gauge),
             GameEvent::Mana(gauge) => self.mana = Some(*gauge),
-            GameEvent::SelfMoved { position } => self.position = Some(*position),
+            GameEvent::SelfMoved { position } => {
+                self.position = Some(*position);
+                self.destination = None;
+            }
+            GameEvent::SelfMoving { from, to } => {
+                self.position = Some(*from);
+                self.destination = Some(*to);
+            }
             GameEvent::EntityAppeared { id, kind, position } => {
                 self.entities.insert(
                     *id,
@@ -189,6 +214,7 @@ impl World {
                         id: *id,
                         kind: *kind,
                         position: *position,
+                        destination: None,
                         alive: true,
                     },
                 );
@@ -196,6 +222,13 @@ impl World {
             GameEvent::EntityMoved { id, position } => {
                 if let Some(entity) = self.entities.get_mut(id) {
                     entity.position = *position;
+                    entity.destination = None;
+                }
+            }
+            GameEvent::EntityMoving { id, from, to } => {
+                if let Some(entity) = self.entities.get_mut(id) {
+                    entity.position = *from;
+                    entity.destination = Some(*to);
                 }
             }
             GameEvent::EntityDied { id } => {
@@ -293,6 +326,65 @@ mod tests {
 
         world.apply(&GameEvent::EntityGone { id });
         assert!(world.entity(id).is_none());
+    }
+
+    #[test]
+    fn a_walk_keeps_its_start_and_its_destination_until_a_stop() {
+        let mut world = World::new();
+        world.apply(&entered(0.0));
+        assert_eq!(world.destination(), None);
+        world.apply(&GameEvent::SelfMoving {
+            from: at(1.0),
+            to: at(50.0),
+        });
+        assert_eq!(world.position(), Some(at(1.0)));
+        assert_eq!(world.destination(), Some(at(50.0)));
+        world.apply(&GameEvent::SelfMoved { position: at(30.0) });
+        assert_eq!(world.position(), Some(at(30.0)));
+        assert_eq!(world.destination(), None);
+
+        // A new world entry ends a walk too.
+        world.apply(&GameEvent::SelfMoving {
+            from: at(30.0),
+            to: at(50.0),
+        });
+        world.apply(&entered(7.0));
+        assert_eq!(world.destination(), None);
+    }
+
+    #[test]
+    fn a_body_in_view_walks_and_stops() {
+        let mut world = World::new();
+        let id = EntityId(7);
+        world.apply(&entered(0.0));
+        world.apply(&GameEvent::EntityMoving {
+            id,
+            from: at(1.0),
+            to: at(2.0),
+        });
+        assert_eq!(
+            world.entities().count(),
+            0,
+            "a body never seen is not invented"
+        );
+        world.apply(&GameEvent::EntityAppeared {
+            id,
+            kind: EntityKind::Player,
+            position: at(0.0),
+        });
+        world.apply(&GameEvent::EntityMoving {
+            id,
+            from: at(1.0),
+            to: at(2.0),
+        });
+        let seen = world.entity(id).unwrap();
+        assert_eq!((seen.position, seen.destination), (at(1.0), Some(at(2.0))));
+        world.apply(&GameEvent::EntityMoved {
+            id,
+            position: at(1.5),
+        });
+        let seen = world.entity(id).unwrap();
+        assert_eq!((seen.position, seen.destination), (at(1.5), None));
     }
 
     #[test]

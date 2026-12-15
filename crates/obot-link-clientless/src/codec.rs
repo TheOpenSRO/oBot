@@ -89,6 +89,11 @@ impl<'a> Reader<'a> {
         Ok(u16::from_le_bytes(self.array(what)?))
     }
 
+    /// A little-endian i16.
+    pub fn i16(&mut self, what: &'static str) -> Result<i16, CodecError> {
+        Ok(i16::from_le_bytes(self.array(what)?))
+    }
+
     /// A little-endian u32.
     pub fn u32(&mut self, what: &'static str) -> Result<u32, CodecError> {
         Ok(u32::from_le_bytes(self.array(what)?))

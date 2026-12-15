@@ -57,10 +57,18 @@ pub enum GameEvent {
     Health(Gauge),
     /// The character's mana changed.
     Mana(Gauge),
-    /// The character's own position changed.
+    /// The character stands at a point: it was placed there, or its walk
+    /// ended there.
     SelfMoved {
         /// Where it is now.
         position: Position,
+    },
+    /// The character started to walk to a point.
+    SelfMoving {
+        /// Where it was when the walk started.
+        from: Position,
+        /// Where it is going.
+        to: Position,
     },
     /// A body came into view.
     EntityAppeared {
@@ -71,12 +79,21 @@ pub enum GameEvent {
         /// Where it is.
         position: Position,
     },
-    /// A body in view moved.
+    /// A body in view stands at a point.
     EntityMoved {
         /// Its id.
         id: EntityId,
         /// Where it is now.
         position: Position,
+    },
+    /// A body in view started to walk to a point.
+    EntityMoving {
+        /// Its id.
+        id: EntityId,
+        /// Where it was when the walk started.
+        from: Position,
+        /// Where it is going.
+        to: Position,
     },
     /// A body in view died.
     EntityDied {
@@ -96,6 +113,8 @@ pub enum GameEvent {
 pub enum Action {
     /// Walk to a point.
     MoveTo(Position),
+    /// Stop walking.
+    Stop,
     /// Attack a body with the plain attack.
     Attack(EntityId),
     /// Pick up an item lying on the ground.

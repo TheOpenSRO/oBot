@@ -430,9 +430,19 @@ pub struct Entered {
     /// The region the coordinates are relative to, as the server names it
     /// ("x/y"), or empty when it names none.
     pub frame_region: String,
-    /// How many bytes followed the frame region. The server appends further
-    /// fields there (whether the position was restored, who is seated,
-    /// headings, models, item pluses); this link does not read them yet.
+    /// Whether the server put the character back where it last stood, when
+    /// the result says either way.
+    pub restored: Option<bool>,
+    /// The ids of the listed players who are seated.
+    pub seated: Vec<i64>,
+    /// The wire angle each listed player faces, in the list's order, when
+    /// the result carries headings.
+    pub other_headings: Vec<u16>,
+    /// The wire angle the character itself faces, when the result carries
+    /// headings.
+    pub heading: Option<u16>,
+    /// How many bytes followed the headings. The server appends further
+    /// fields there (models, item pluses); this link does not read them yet.
     pub unread_tail: usize,
 }
 
@@ -464,7 +474,7 @@ pub fn decode_enter_world_result(data: &[u8]) -> Result<Result<Entered, String>,
     } else {
         r.string("the frame region")?
     };
-    Ok(Ok(Entered {
+    let mut entered = Entered {
         zone,
         x,
         y,
@@ -474,8 +484,53 @@ pub fn decode_enter_world_result(data: &[u8]) -> Result<Result<Entered, String>,
         max_hp,
         others,
         frame_region,
-        unread_tail: r.rest().len(),
-    }))
+        restored: None,
+        seated: Vec::new(),
+        other_headings: Vec::new(),
+        heading: None,
+        unread_tail: 0,
+    };
+    decode_entered_tail(&mut r, &mut entered)?;
+    entered.unread_tail = r.rest().len();
+    Ok(Ok(entered))
+}
+
+/// The fields after the frame region, as `world.go`'s encoder writes them.
+/// Each group is written only when it or a later one has something to say,
+/// so the payload may end after any of them:
+///
+/// 1. a byte, 1 when the position was restored;
+/// 2. the seated players: a u16 count and an i64 id each. A result without
+///    headings writes nothing here when nobody sits;
+/// 3. the headings: a u16 count, equal to the number of listed players, and
+///    a u16 wire angle each, then the character's own u16 wire angle.
+fn decode_entered_tail(r: &mut Reader<'_>, entered: &mut Entered) -> Result<(), CodecError> {
+    if r.is_empty() {
+        return Ok(());
+    }
+    entered.restored = Some(r.u8("the restored flag")? != 0);
+    if r.is_empty() {
+        return Ok(());
+    }
+    let seated = r.u16("the seated count")?;
+    for _ in 0..seated {
+        entered.seated.push(r.i64("a seated id")?);
+    }
+    if r.is_empty() {
+        return Ok(());
+    }
+    let headings = usize::from(r.u16("the heading count")?);
+    if headings != entered.others.len() {
+        return Err(CodecError::Invalid(format!(
+            "{headings} headings for {} listed players",
+            entered.others.len()
+        )));
+    }
+    for _ in 0..headings {
+        entered.other_headings.push(r.u16("a heading")?);
+    }
+    entered.heading = Some(r.u16("the character's own heading")?);
+    Ok(())
 }
 
 /// Reads [`op::SELF_ID`]: the character's id, eight bytes and nothing else.
@@ -746,8 +801,18 @@ pub(crate) mod tests {
     #[test]
     fn an_arrival_reads_up_to_the_frame_region() {
         let mut data = entered_payload(&[(77, "Dana")], Some("1/2"));
-        data.extend_from_slice(&[1, 0, 0]); // fields this link does not read yet
+        data.push(1); // restored
+        data.extend_from_slice(&1u16.to_le_bytes()); // one seated
+        data.extend_from_slice(&77i64.to_le_bytes());
+        data.extend_from_slice(&1u16.to_le_bytes()); // one heading, Dana's
+        data.extend_from_slice(&0x2000u16.to_le_bytes());
+        data.extend_from_slice(&0x4000u16.to_le_bytes()); // the character's own
+        data.extend_from_slice(&[9, 9, 9]); // fields this link does not read yet
         let entered = decode_enter_world_result(&data).unwrap().unwrap();
+        assert_eq!(entered.restored, Some(true));
+        assert_eq!(entered.seated, [77]);
+        assert_eq!(entered.other_headings, [0x2000]);
+        assert_eq!(entered.heading, Some(0x4000));
         assert_eq!(entered.zone, "testzone");
         assert_eq!((entered.x, entered.y, entered.z), (10.5, 0.0, -20.25));
         assert_eq!(entered.gender, "man");
@@ -769,6 +834,45 @@ pub(crate) mod tests {
         assert_eq!(entered.frame_region, "");
         assert_eq!(entered.unread_tail, 0);
         assert!(entered.others.is_empty());
+        assert_eq!((entered.restored, entered.heading), (None, None));
+    }
+
+    #[test]
+    fn an_arrivals_tail_may_end_after_any_group() {
+        let base = entered_payload(&[], Some("1/2"));
+
+        // The restored flag alone.
+        let mut data = base.clone();
+        data.push(0);
+        let entered = decode_enter_world_result(&data).unwrap().unwrap();
+        assert_eq!((entered.restored, entered.heading), (Some(false), None));
+
+        // The flag and the seated list, no headings.
+        let mut data = base.clone();
+        data.push(0);
+        data.extend_from_slice(&1u16.to_le_bytes());
+        data.extend_from_slice(&5i64.to_le_bytes());
+        let entered = decode_enter_world_result(&data).unwrap().unwrap();
+        assert_eq!(
+            (entered.seated.as_slice(), entered.heading),
+            (&[5i64][..], None)
+        );
+
+        // Nobody seated, nobody listed, the character's own heading.
+        let mut data = base.clone();
+        data.extend_from_slice(&[0, 0, 0, 0, 0]);
+        data.extend_from_slice(&0x1234u16.to_le_bytes());
+        let entered = decode_enter_world_result(&data).unwrap().unwrap();
+        assert_eq!(entered.heading, Some(0x1234));
+        assert_eq!(entered.unread_tail, 0);
+
+        // A heading count that does not match the list is an error.
+        let mut data = base;
+        data.extend_from_slice(&[0, 0, 0, 3, 0]);
+        assert!(matches!(
+            decode_enter_world_result(&data),
+            Err(CodecError::Invalid(_))
+        ));
     }
 
     #[test]

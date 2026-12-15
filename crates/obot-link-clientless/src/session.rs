@@ -13,7 +13,9 @@ use obot_core::{
 use obot_wire::{Frame, FrameReader, WireError};
 
 use crate::codec::CodecError;
+use crate::frame::{wire_angle_toward, Frame as WorldFrame};
 use crate::messages::{self, op, LobbyCharacter, LobbyRequest, LobbyResult, OkReason};
+use crate::movement::{self, MoveEcho, MoveStop, Movement, Source};
 
 /// Why a step of the login failed.
 #[derive(Debug)]
@@ -281,6 +283,9 @@ impl Session {
             events,
             closed: false,
             unhandled: BTreeMap::new(),
+            world_frame: WorldFrame::parse(&entered.frame_region),
+            me: None,
+            heading: entered.heading,
             entered,
         })
     }
@@ -300,7 +305,19 @@ pub struct ClientlessLink {
     events: VecDeque<GameEvent>,
     closed: bool,
     unhandled: BTreeMap<u16, u64>,
+    /// The frame the server named at the entry, when it named one.
+    world_frame: Option<WorldFrame>,
+    /// The character's id, once the server has sent it.
+    me: Option<i64>,
+    /// The wire angle the character faces, as far as the link knows: from
+    /// the entry, from the direction of the last walk the server took, or
+    /// from the last stop.
+    heading: Option<u16>,
     entered: messages::Entered,
+}
+
+fn decode_failed(opcode: u16) -> impl Fn(CodecError) -> LinkError {
+    move |e| LinkError::Failed(format!("message 0x{opcode:04x}: {e}"))
 }
 
 impl ClientlessLink {
@@ -323,14 +340,124 @@ impl ClientlessLink {
     fn translate(&mut self, frame: &Frame) -> Result<(), LinkError> {
         match frame.opcode {
             op::SELF_ID => {
-                let id = messages::decode_self_id(&frame.data).map_err(|e| {
-                    LinkError::Failed(format!("message 0x{:04x}: {e}", frame.opcode))
-                })?;
+                let id =
+                    messages::decode_self_id(&frame.data).map_err(decode_failed(frame.opcode))?;
+                self.me = Some(id);
                 self.events.push_back(GameEvent::SelfId(EntityId(id)));
             }
-            other => *self.unhandled.entry(other).or_insert(0) += 1,
+            movement::op::ECHO => {
+                let echo = MoveEcho::decode(&frame.data).map_err(decode_failed(frame.opcode))?;
+                if !self.on_move_echo(&echo) {
+                    self.count_unhandled(frame.opcode);
+                }
+            }
+            movement::op::STOP => {
+                let stop = MoveStop::decode(&frame.data).map_err(decode_failed(frame.opcode))?;
+                if !self.on_move_stop(&stop) {
+                    self.count_unhandled(frame.opcode);
+                }
+            }
+            other => self.count_unhandled(other),
         }
         Ok(())
+    }
+
+    fn count_unhandled(&mut self, opcode: u16) {
+        *self.unhandled.entry(opcode).or_insert(0) += 1;
+    }
+
+    /// Whether an object id on the wire is the character's own. A player's
+    /// object id is the low 32 bits of its character id (OpenSRO's
+    /// `party.go`, `JIDOf`). Before the server has sent the character's id
+    /// nothing is the character's own.
+    fn is_me(&self, uid: u32) -> bool {
+        self.me.is_some_and(|me| me as u32 == uid)
+    }
+
+    /// A walk the server took. False when this link cannot place it: no
+    /// frame, a dungeon's coordinates, a run along a heading (which has no
+    /// destination), or an echo without its source.
+    fn on_move_echo(&mut self, echo: &MoveEcho) -> bool {
+        let (
+            Some(frame),
+            Some(Source::Field {
+                region: from_region,
+                x10,
+                y: from_y,
+                z10,
+            }),
+            Movement::Field { region, x, y, z },
+        ) = (self.world_frame, echo.source, echo.movement)
+        else {
+            return false;
+        };
+        let from = place(
+            frame,
+            from_region,
+            f64::from(x10) / 10.0,
+            from_y,
+            f64::from(z10) / 10.0,
+        );
+        let to = place(frame, region, f64::from(x), f32::from(y), f64::from(z));
+        if self.is_me(echo.uid) {
+            let facing = wire_angle_toward(f64::from(to.x - from.x), f64::from(to.z - from.z));
+            if facing.is_some() {
+                self.heading = facing;
+            }
+            self.events.push_back(GameEvent::SelfMoving { from, to });
+        } else {
+            self.events.push_back(GameEvent::EntityMoving {
+                id: EntityId(i64::from(echo.uid)),
+                from,
+                to,
+            });
+        }
+        true
+    }
+
+    /// A body standing at a point. False when this link cannot place it: no
+    /// frame, or a dungeon's coordinates.
+    fn on_move_stop(&mut self, stop: &MoveStop) -> bool {
+        let Some(frame) = self.world_frame else {
+            return false;
+        };
+        if stop.region & movement::REGION_DUNGEON_BIT != 0 {
+            return false;
+        }
+        let position = place(
+            frame,
+            stop.region,
+            f64::from(stop.x),
+            stop.y,
+            f64::from(stop.z),
+        );
+        if self.is_me(stop.uid) {
+            self.heading = Some(stop.angle);
+            self.events.push_back(GameEvent::SelfMoved { position });
+        } else {
+            self.events.push_back(GameEvent::EntityMoved {
+                id: EntityId(i64::from(stop.uid)),
+                position,
+            });
+        }
+        true
+    }
+
+    /// Writes one frame. The socket is non-blocking for reading; a request
+    /// is a few bytes and is written whole.
+    fn send(&mut self, opcode: u16, data: Vec<u8>) -> Result<(), LinkError> {
+        let bytes = Frame { opcode, data }
+            .encode()
+            .map_err(|e| LinkError::Failed(e.to_string()))?;
+        let written = self
+            .stream
+            .set_nonblocking(false)
+            .and_then(|()| self.stream.write_all(&bytes));
+        let restored = self.stream.set_nonblocking(true);
+        written.and(restored).map_err(|e| {
+            self.close();
+            LinkError::Failed(format!("connection error: {e}"))
+        })
     }
 
     /// Translates every whole frame the reader holds.
@@ -400,13 +527,49 @@ impl GameLink for ClientlessLink {
         Ok(self.events.pop_front())
     }
 
-    fn act(&mut self, _action: Action) -> Result<(), LinkError> {
+    fn act(&mut self, action: Action) -> Result<(), LinkError> {
         if self.closed {
             return Err(LinkError::NotConnected);
         }
-        // No action is built yet. Each is added with the message that
-        // performs it.
-        Err(LinkError::Unsupported)
+        match action {
+            Action::MoveTo(to) => {
+                let frame = self.world_frame.ok_or_else(|| {
+                    LinkError::Failed(
+                        "the server named no frame for this zone, so a destination cannot be addressed"
+                            .to_owned(),
+                    )
+                })?;
+                let (region, x, z) = frame.to_region_local(f64::from(to.x), f64::from(to.z));
+                // The wire carries whole units, truncated, as the game's own
+                // client sends them (OpenSRO's destmove.go).
+                let payload =
+                    movement::destination_request(region, x as i16, to.y as i16, z as i16);
+                self.send(movement::op::REQUEST, payload)
+            }
+            Action::Stop => {
+                // The request names the angle to face, and the server turns
+                // the character to it: only an angle the link knows is sent.
+                let angle = self.heading.ok_or_else(|| {
+                    LinkError::Failed(
+                        "the character's heading is not known yet, and a stop request must name one"
+                            .to_owned(),
+                    )
+                })?;
+                self.send(movement::op::STOP_REQUEST, movement::stop_request(angle))
+            }
+            // Each further action is added with the message that performs it.
+            _ => Err(LinkError::Unsupported),
+        }
+    }
+}
+
+/// A region-local point as a position in `frame`.
+fn place(frame: WorldFrame, region: u16, local_x: f64, y: f32, local_z: f64) -> Position {
+    let (x, z) = frame.from_region_local(region, local_x, local_z);
+    Position {
+        x: x as f32,
+        y,
+        z: z as f32,
     }
 }
 
@@ -692,7 +855,146 @@ mod tests {
     }
 
     #[test]
-    fn actions_are_not_supported_yet() {
+    fn walks_and_stops() {
+        use crate::movement::tests::{field_echo, stop};
+        // The arrival is at 10.5, 0, -20.25 in frame 1/2, with no heading.
+        let region = 0x0102;
+        let server = serve(vec![
+            (
+                op::START,
+                vec![
+                    Frame::new(op::START_RESULT, vec![1]),
+                    Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+                    Frame::new(op::SELF_ID, 42i64.to_le_bytes().to_vec()),
+                ],
+            ),
+            (
+                movement::op::REQUEST,
+                vec![
+                    // Someone else's walk, then the character's own.
+                    Frame::new(
+                        movement::op::ECHO,
+                        field_echo(77, (region, 960, 0, 960), (region, 9700, 5.0, 9500)),
+                    ),
+                    Frame::new(
+                        movement::op::ECHO,
+                        field_echo(42, (region, 1012, 3, 1040), (region, 9705, 0.0, 9800)),
+                    ),
+                ],
+            ),
+            (
+                movement::op::STOP_REQUEST,
+                vec![
+                    Frame::new(
+                        movement::op::STOP,
+                        stop(42, region, 1000.0, 1.0, 1030.0, 0x1111),
+                    ),
+                    Frame::new(movement::op::STOP, stop(77, region, 960.0, 0.0, 960.0, 0)),
+                    // Forms this link cannot place: a dungeon's stop.
+                    Frame::new(movement::op::STOP, stop(77, 0x8001, 1.0, 2.0, 3.0, 0)),
+                ],
+            ),
+        ]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+
+        let at = |x, y, z| Position { x, y, z };
+        let poll_until = |link: &mut ClientlessLink, want: &dyn Fn(&GameEvent) -> bool| {
+            let start = Instant::now();
+            let mut seen = Vec::new();
+            while start.elapsed() < TIMEOUT {
+                match link.poll().unwrap() {
+                    Some(event) => {
+                        let done = want(&event);
+                        seen.push(event);
+                        if done {
+                            return seen;
+                        }
+                    }
+                    None => thread::sleep(Duration::from_millis(2)),
+                }
+            }
+            panic!("the awaited event did not arrive; seen: {seen:?}");
+        };
+
+        // No heading is known before the first walk: a stop cannot be asked.
+        poll_until(&mut link, &|e| matches!(e, GameEvent::SelfId(_)));
+        assert!(matches!(link.act(Action::Stop), Err(LinkError::Failed(_))));
+
+        link.act(Action::MoveTo(at(52.0, 3.9, -80.0))).unwrap();
+        let seen = poll_until(&mut link, &|e| matches!(e, GameEvent::SelfMoving { .. }));
+        assert_eq!(
+            seen,
+            [
+                GameEvent::EntityMoving {
+                    id: EntityId(77),
+                    from: at(10.0, 5.0, 10.0),
+                    to: at(0.0, 0.0, 0.0),
+                },
+                GameEvent::SelfMoving {
+                    from: at(10.5, 0.0, -20.0),
+                    to: at(52.0, 3.0, -80.0),
+                },
+            ]
+        );
+
+        link.act(Action::Stop).unwrap();
+        let mut events = drain(&mut link);
+        assert_eq!(events.pop(), Some(GameEvent::Disconnected));
+        assert_eq!(
+            events,
+            [
+                GameEvent::SelfMoved {
+                    position: at(40.0, 1.0, -70.0),
+                },
+                GameEvent::EntityMoved {
+                    id: EntityId(77),
+                    position: at(0.0, 0.0, 0.0),
+                },
+            ]
+        );
+        assert_eq!(link.unhandled().get(&movement::op::STOP), Some(&1));
+
+        let received = server.handle.join().unwrap();
+        // Region 1/2, local 1012, 3, 1040: the destination's whole units.
+        assert_eq!(
+            received[1].data,
+            [1, 0x02, 0x01, 0xF4, 0x03, 0x03, 0x00, 0x10, 0x04]
+        );
+        // The stop faces the way the walk went.
+        let facing = wire_angle_toward(41.5, -60.0).unwrap();
+        assert_eq!(received[2].data, facing.to_le_bytes());
+        assert!(matches!(
+            link.act(Action::Stop),
+            Err(LinkError::NotConnected)
+        ));
+    }
+
+    #[test]
+    fn a_walk_cannot_be_addressed_without_a_frame() {
+        let server = serve(vec![(
+            op::START,
+            vec![
+                Frame::new(op::START_RESULT, vec![1]),
+                Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], None)),
+            ],
+        )]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        let to = Position {
+            x: 1.0,
+            y: 0.0,
+            z: 1.0,
+        };
+        assert!(matches!(
+            link.act(Action::MoveTo(to)),
+            Err(LinkError::Failed(_) | LinkError::NotConnected)
+        ));
+        server.handle.join().unwrap();
+    }
+
+    #[test]
+    fn other_actions_are_not_supported_yet() {
         let server = serve(vec![(
             op::START,
             vec![

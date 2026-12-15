@@ -1,8 +1,8 @@
 //! `obot`: oBot's command-line program.
 //!
 //! It can log in to an OpenSRO server without a game client, list an
-//! account's characters, and put one in the world. The character does
-//! nothing there yet; docs/ARCHITECTURE.md has the order of work.
+//! account's characters, put one in the world and walk it. That is all the
+//! character does there yet; docs/ARCHITECTURE.md has the order of work.
 
 use std::env;
 use std::io::{self, BufRead};
@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use obot_core::Bot;
+use obot_core::{Action, Bot, GameLink, Position};
 use obot_link_clientless::{ClientError, Session};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -62,24 +62,26 @@ fn usage() -> String {
          version   print the version and the platform it was built for\n  \
          help      print this text\n\n\
          obot login --user NAME [--addr HOST:PORT] [--character NAME]\n           \
-         [--register] [--stay SECONDS] [--timeout SECONDS]\n\n  \
+         [--register] [--stay SECONDS] [--timeout SECONDS] [--walk DX,DZ]\n\n  \
          --addr       the server (default 127.0.0.1:15779)\n  \
          --user       the account\n  \
          --character  enter the world as this character; without it, the\n               \
          account's characters are listed\n  \
          --register   create the account first\n  \
          --stay       seconds to stay in the world (default 10)\n  \
-         --timeout    seconds to wait for each answer (default 10)\n\n  \
+         --timeout    seconds to wait for each answer (default 10)\n  \
+         --walk       walk by this offset from where the character arrives, then\n               \
+         at the end of the stay ask the server where it has it\n\n  \
          The password is read from the {PASSWORD_VAR} environment variable, or,\n  \
          when that is not set, from the first line of standard input. It is\n  \
          never taken from the command line.\n\n\
-         In the world the character only stands there: this build performs no\n\
-         actions yet.",
+         In the world the character can walk and stop: this build performs no\n\
+         other action yet.",
         version_line()
     )
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 struct LoginArgs {
     addr: String,
     user: String,
@@ -87,6 +89,31 @@ struct LoginArgs {
     register: bool,
     stay: Duration,
     timeout: Duration,
+    /// An offset to walk by, east-west then north-south.
+    walk: Option<(f32, f32)>,
+}
+
+/// Where `login --walk` is in its walk.
+enum WalkStep {
+    /// The walk has not been asked for yet.
+    Ask,
+    /// Asked; the server has not said it took the walk.
+    AwaitLeg,
+    /// The server is walking the character.
+    Walking,
+    /// A stop was asked for; its answer is awaited until this time.
+    AwaitStop(Duration),
+}
+
+fn offset(flag: &str, text: &str) -> Result<(f32, f32), String> {
+    let bad = || format!("{flag} takes two numbers as DX,DZ, not '{text}'");
+    let (dx, dz) = text.split_once(',').ok_or_else(bad)?;
+    let dx: f32 = dx.trim().parse().map_err(|_| bad())?;
+    let dz: f32 = dz.trim().parse().map_err(|_| bad())?;
+    if !dx.is_finite() || !dz.is_finite() {
+        return Err(bad());
+    }
+    Ok((dx, dz))
 }
 
 impl LoginArgs {
@@ -97,6 +124,7 @@ impl LoginArgs {
         let mut register = false;
         let mut stay = Duration::from_secs(10);
         let mut timeout = Duration::from_secs(10);
+        let mut walk = None;
 
         let mut it = args.iter();
         while let Some(flag) = it.next() {
@@ -112,6 +140,7 @@ impl LoginArgs {
                 "--register" => register = true,
                 "--stay" => stay = seconds(flag, &value()?)?,
                 "--timeout" => timeout = seconds(flag, &value()?)?,
+                "--walk" => walk = Some(offset(flag, &value()?)?),
                 "--password" => {
                     return Err(format!(
                         "the password is not taken from the command line; set {PASSWORD_VAR} or type it on standard input"
@@ -124,6 +153,9 @@ impl LoginArgs {
         if timeout.is_zero() {
             return Err("--timeout must be at least 1".to_owned());
         }
+        if walk.is_some() && character.is_none() {
+            return Err("--walk needs --character".to_owned());
+        }
         Ok(LoginArgs {
             addr,
             user,
@@ -131,6 +163,7 @@ impl LoginArgs {
             register,
             stay,
             timeout,
+            walk,
         })
     }
 }
@@ -206,8 +239,15 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
     let mut bot = Bot::new(link);
     let start = Instant::now();
     let mut announced_id = false;
-    while start.elapsed() < args.stay {
-        bot.step(start.elapsed()).map_err(|e| e.to_string())?;
+    // The walk's steps: ask once the server has named the character, report
+    // the leg the server took, and at the end of the stay ask to stop, which
+    // makes the server say where it has the character.
+    let mut walk = args.walk.map(|offset| (offset, WalkStep::Ask));
+    // After the stop request, how long to wait for the server's answer.
+    let grace = Duration::from_secs(3);
+    loop {
+        let elapsed = start.elapsed();
+        bot.step(elapsed).map_err(|e| e.to_string())?;
         if !announced_id {
             if let Some(me) = bot.world().me() {
                 println!("the server names the character {}", me.0);
@@ -218,7 +258,82 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
             println!("the server closed the connection");
             break;
         }
-        thread::sleep(Duration::from_millis(50));
+        match &mut walk {
+            None => {
+                if elapsed >= args.stay {
+                    break;
+                }
+            }
+            Some(((dx, dz), step)) => match step {
+                WalkStep::Ask => {
+                    if let (true, Some(here)) = (announced_id, bot.world().position()) {
+                        let to = Position {
+                            x: here.x + *dx,
+                            y: here.y,
+                            z: here.z + *dz,
+                        };
+                        bot.link_mut()
+                            .act(Action::MoveTo(to))
+                            .map_err(|e| e.to_string())?;
+                        println!("asked to walk to {:.1}, {:.1}, {:.1}", to.x, to.y, to.z);
+                        *step = WalkStep::AwaitLeg;
+                    } else if elapsed >= args.stay {
+                        return Err(
+                            "the server never named the character, so no walk was asked".to_owned()
+                        );
+                    }
+                }
+                WalkStep::AwaitLeg => {
+                    if let (Some(from), Some(to)) =
+                        (bot.world().position(), bot.world().destination())
+                    {
+                        println!(
+                            "the server took the walk: from {:.1}, {:.1}, {:.1} to {:.1}, {:.1}, {:.1}",
+                            from.x, from.y, from.z, to.x, to.y, to.z
+                        );
+                        *step = WalkStep::Walking;
+                    } else if elapsed >= args.stay {
+                        return Err("the server did not take the walk (it answers a refused walk with nothing)".to_owned());
+                    }
+                }
+                WalkStep::Walking => {
+                    if bot.world().destination().is_none() {
+                        // A stop nobody asked for: the walk ended early.
+                        if let Some(at) = bot.world().position() {
+                            println!(
+                                "the server stopped the character at {:.1}, {:.1}, {:.1}",
+                                at.x, at.y, at.z
+                            );
+                        }
+                        break;
+                    }
+                    if elapsed >= args.stay {
+                        bot.link_mut()
+                            .act(Action::Stop)
+                            .map_err(|e| e.to_string())?;
+                        *step = WalkStep::AwaitStop(elapsed + grace);
+                    }
+                }
+                WalkStep::AwaitStop(deadline) => {
+                    if bot.world().destination().is_none() {
+                        if let Some(at) = bot.world().position() {
+                            println!(
+                                "asked to stop after {:.1} s: the server has the character at {:.1}, {:.1}, {:.1}",
+                                elapsed.as_secs_f32(),
+                                at.x,
+                                at.y,
+                                at.z
+                            );
+                        }
+                        break;
+                    }
+                    if elapsed >= *deadline {
+                        return Err("the server did not answer the stop request".to_owned());
+                    }
+                }
+            },
+        }
+        thread::sleep(Duration::from_millis(20));
     }
 
     let unhandled = bot.link().unhandled();
@@ -251,7 +366,7 @@ mod tests {
 
     #[test]
     fn the_usage_says_what_the_build_cannot_do() {
-        assert!(usage().contains("performs no\nactions yet"));
+        assert!(usage().contains("performs no\nother action yet"));
     }
 
     #[test]
@@ -266,8 +381,38 @@ mod tests {
                 register: false,
                 stay: Duration::from_secs(10),
                 timeout: Duration::from_secs(10),
+                walk: None,
             }
         );
+    }
+
+    #[test]
+    fn walk_takes_an_offset_and_needs_a_character() {
+        let parsed = LoginArgs::parse(&args(&[
+            "--user",
+            "ann",
+            "--character",
+            "Bo",
+            "--walk",
+            "40,-12.5",
+        ]))
+        .unwrap();
+        assert_eq!(parsed.walk, Some((40.0, -12.5)));
+        assert!(LoginArgs::parse(&args(&["--user", "ann", "--walk", "40,0"])).is_err());
+        for bad in ["40", "a,b", "1,2,3", "inf,0", "NaN,1"] {
+            assert!(
+                LoginArgs::parse(&args(&[
+                    "--user",
+                    "ann",
+                    "--character",
+                    "Bo",
+                    "--walk",
+                    bad
+                ]))
+                .is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
