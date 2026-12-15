@@ -8,24 +8,23 @@ use std::collections::BTreeMap;
 
 use crate::link::GameEvent;
 
-/// A body's unique id in the world, as the server names it.
+/// A body's id in the world, as the server names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct EntityId(pub u32);
+pub struct EntityId(pub i64);
 
-/// A point in the world: a region and a point inside it.
+/// A point in the world's current frame.
 ///
-/// Positions are region-local, as they are on OpenSRO's wire. Comparing two
-/// positions in different regions needs the region grid, which belongs to
-/// the navigation layer, not to this type.
+/// OpenSRO places a character by a zone and three coordinates relative to
+/// the frame the server names when the character enters the world
+/// ([`World::frame`]). A position means nothing without that frame, and two
+/// positions compare only inside the same one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position {
-    /// The region's id.
-    pub region: u16,
-    /// East-west offset inside the region.
+    /// East-west.
     pub x: f32,
     /// Height.
     pub y: f32,
-    /// North-south offset inside the region.
+    /// North-south.
     pub z: f32,
 }
 
@@ -48,7 +47,7 @@ pub enum EntityKind {
 /// One body the bot can see.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entity {
-    /// Its unique id.
+    /// Its id.
     pub id: EntityId,
     /// What it is.
     pub kind: EntityKind,
@@ -59,47 +58,39 @@ pub struct Entity {
     pub alive: bool,
 }
 
-/// The character's health and mana.
+/// A current value and its maximum: health, mana.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Vitals {
-    /// Current health.
-    pub hp: u32,
-    /// Maximum health.
-    pub max_hp: u32,
-    /// Current mana.
-    pub mp: u32,
-    /// Maximum mana.
-    pub max_mp: u32,
+pub struct Gauge {
+    /// The current value.
+    pub current: u32,
+    /// The maximum.
+    pub max: u32,
 }
 
-impl Vitals {
-    /// Health as a percentage of the maximum, 0 when the maximum is unknown.
-    pub fn hp_percent(&self) -> u32 {
-        percent(self.hp, self.max_hp)
+impl Gauge {
+    /// The current value as a percentage of the maximum, at most 100, and 0
+    /// when the maximum is 0.
+    pub fn percent(&self) -> u32 {
+        if self.max == 0 {
+            return 0;
+        }
+        // u64: current * 100 overflows u32 above 42,949,672.
+        let p = u64::from(self.current) * 100 / u64::from(self.max);
+        p.min(100) as u32
     }
-
-    /// Mana as a percentage of the maximum, 0 when the maximum is unknown.
-    pub fn mp_percent(&self) -> u32 {
-        percent(self.mp, self.max_mp)
-    }
-}
-
-fn percent(value: u32, max: u32) -> u32 {
-    if max == 0 {
-        return 0;
-    }
-    // u64: value * 100 overflows u32 above 42,949,672.
-    let p = u64::from(value) * 100 / u64::from(max);
-    p.min(100) as u32
 }
 
 /// The bot's picture of the game, kept up to date by [`World::apply`].
 #[derive(Debug, Clone, Default)]
 pub struct World {
     connected: bool,
+    in_world: bool,
     me: Option<EntityId>,
+    zone: String,
+    frame: String,
     position: Option<Position>,
-    vitals: Option<Vitals>,
+    health: Option<Gauge>,
+    mana: Option<Gauge>,
     entities: BTreeMap<EntityId, Entity>,
 }
 
@@ -114,14 +105,28 @@ impl World {
         self.connected
     }
 
-    /// The character's own id, once it is in the world.
+    /// Whether the character is in the world.
+    pub fn in_world(&self) -> bool {
+        self.in_world
+    }
+
+    /// The character's own id. The server sends it shortly after the
+    /// character enters the world, so it can be `None` while
+    /// [`World::in_world`] is already true.
     pub fn me(&self) -> Option<EntityId> {
         self.me
     }
 
-    /// Whether the character is in the world.
-    pub fn in_world(&self) -> bool {
-        self.me.is_some()
+    /// The zone the character is in, as the server labels it. Empty outside
+    /// the world.
+    pub fn zone(&self) -> &str {
+        &self.zone
+    }
+
+    /// The frame positions are relative to, as the server names it. Empty
+    /// outside the world, and for a zone the server gives no frame.
+    pub fn frame(&self) -> &str {
+        &self.frame
     }
 
     /// The character's own position, once known.
@@ -129,9 +134,14 @@ impl World {
         self.position
     }
 
-    /// The character's health and mana, once known.
-    pub fn vitals(&self) -> Option<Vitals> {
-        self.vitals
+    /// The character's health, once known.
+    pub fn health(&self) -> Option<Gauge> {
+        self.health
+    }
+
+    /// The character's mana, once known.
+    pub fn mana(&self) -> Option<Gauge> {
+        self.mana
     }
 
     /// One visible body.
@@ -146,47 +156,55 @@ impl World {
 
     /// Updates the world with one event.
     pub fn apply(&mut self, event: &GameEvent) {
-        match *event {
+        match event {
             GameEvent::Connected => self.connected = true,
             GameEvent::Disconnected => *self = World::default(),
-            GameEvent::EnteredWorld { me, position } => {
+            GameEvent::EnteredWorld {
+                zone,
+                frame,
+                position,
+            } => {
                 // A new world entry (login, teleport, relog): what was in
-                // view before is gone.
+                // view before is gone, and so is the old frame.
                 self.entities.clear();
-                self.me = Some(me);
-                self.position = Some(position);
+                self.in_world = true;
+                self.zone.clone_from(zone);
+                self.frame.clone_from(frame);
+                self.position = Some(*position);
             }
+            GameEvent::SelfId(id) => self.me = Some(*id),
             GameEvent::LeftWorld => {
-                self.entities.clear();
-                self.me = None;
-                self.position = None;
-                self.vitals = None;
+                *self = World {
+                    connected: self.connected,
+                    ..World::default()
+                };
             }
-            GameEvent::Vitals(vitals) => self.vitals = Some(vitals),
-            GameEvent::SelfMoved { position } => self.position = Some(position),
+            GameEvent::Health(gauge) => self.health = Some(*gauge),
+            GameEvent::Mana(gauge) => self.mana = Some(*gauge),
+            GameEvent::SelfMoved { position } => self.position = Some(*position),
             GameEvent::EntityAppeared { id, kind, position } => {
                 self.entities.insert(
-                    id,
+                    *id,
                     Entity {
-                        id,
-                        kind,
-                        position,
+                        id: *id,
+                        kind: *kind,
+                        position: *position,
                         alive: true,
                     },
                 );
             }
             GameEvent::EntityMoved { id, position } => {
-                if let Some(entity) = self.entities.get_mut(&id) {
-                    entity.position = position;
+                if let Some(entity) = self.entities.get_mut(id) {
+                    entity.position = *position;
                 }
             }
             GameEvent::EntityDied { id } => {
-                if let Some(entity) = self.entities.get_mut(&id) {
+                if let Some(entity) = self.entities.get_mut(id) {
                     entity.alive = false;
                 }
             }
             GameEvent::EntityGone { id } => {
-                self.entities.remove(&id);
+                self.entities.remove(id);
             }
         }
     }
@@ -197,31 +215,59 @@ mod tests {
     use super::*;
 
     fn at(x: f32) -> Position {
-        Position {
-            region: 0x62A8,
-            x,
-            y: 0.0,
-            z: 0.0,
+        Position { x, y: 0.0, z: 0.0 }
+    }
+
+    fn entered(x: f32) -> GameEvent {
+        GameEvent::EnteredWorld {
+            zone: "testzone".to_owned(),
+            frame: "1/2".to_owned(),
+            position: at(x),
         }
     }
 
     #[test]
     fn percent_is_bounded_and_does_not_overflow() {
-        let v = Vitals {
-            hp: 50,
-            max_hp: 200,
-            mp: 4_000_000_000,
-            max_mp: 4_000_000_000,
-        };
-        assert_eq!(v.hp_percent(), 25);
-        assert_eq!(v.mp_percent(), 100);
-        assert_eq!(Vitals::default().hp_percent(), 0);
-        let over = Vitals {
-            hp: 300,
-            max_hp: 200,
-            ..Vitals::default()
-        };
-        assert_eq!(over.hp_percent(), 100);
+        assert_eq!(
+            Gauge {
+                current: 50,
+                max: 200
+            }
+            .percent(),
+            25
+        );
+        assert_eq!(
+            Gauge {
+                current: 4_000_000_000,
+                max: 4_000_000_000
+            }
+            .percent(),
+            100
+        );
+        assert_eq!(Gauge::default().percent(), 0);
+        assert_eq!(
+            Gauge {
+                current: 300,
+                max: 200
+            }
+            .percent(),
+            100
+        );
+    }
+
+    #[test]
+    fn entering_the_world_sets_the_zone_and_the_frame_before_the_id() {
+        let mut world = World::new();
+        world.apply(&GameEvent::Connected);
+        world.apply(&entered(5.0));
+        assert!(world.in_world());
+        assert_eq!(world.zone(), "testzone");
+        assert_eq!(world.frame(), "1/2");
+        assert_eq!(world.position(), Some(at(5.0)));
+        assert_eq!(world.me(), None);
+
+        world.apply(&GameEvent::SelfId(EntityId(42)));
+        assert_eq!(world.me(), Some(EntityId(42)));
     }
 
     #[test]
@@ -229,10 +275,7 @@ mod tests {
         let mut world = World::new();
         let id = EntityId(7);
         world.apply(&GameEvent::Connected);
-        world.apply(&GameEvent::EnteredWorld {
-            me: EntityId(1),
-            position: at(0.0),
-        });
+        world.apply(&entered(0.0));
         world.apply(&GameEvent::EntityAppeared {
             id,
             kind: EntityKind::Monster,
@@ -255,41 +298,42 @@ mod tests {
     #[test]
     fn a_new_world_entry_clears_what_was_in_view() {
         let mut world = World::new();
-        world.apply(&GameEvent::EnteredWorld {
-            me: EntityId(1),
-            position: at(0.0),
-        });
+        world.apply(&entered(0.0));
         world.apply(&GameEvent::EntityAppeared {
             id: EntityId(7),
             kind: EntityKind::Npc,
             position: at(1.0),
         });
-        world.apply(&GameEvent::EnteredWorld {
-            me: EntityId(1),
-            position: at(500.0),
-        });
+        world.apply(&entered(500.0));
         assert_eq!(world.entities().count(), 0);
         assert_eq!(world.position(), Some(at(500.0)));
+    }
+
+    #[test]
+    fn leaving_the_world_keeps_the_connection() {
+        let mut world = World::new();
+        world.apply(&GameEvent::Connected);
+        world.apply(&entered(0.0));
+        world.apply(&GameEvent::SelfId(EntityId(1)));
+        world.apply(&GameEvent::Health(Gauge { current: 1, max: 1 }));
+        world.apply(&GameEvent::LeftWorld);
+        assert!(world.connected());
+        assert!(!world.in_world());
+        assert_eq!(world.me(), None);
+        assert_eq!(world.zone(), "");
+        assert!(world.health().is_none());
     }
 
     #[test]
     fn a_disconnect_forgets_everything() {
         let mut world = World::new();
         world.apply(&GameEvent::Connected);
-        world.apply(&GameEvent::EnteredWorld {
-            me: EntityId(1),
-            position: at(0.0),
-        });
-        world.apply(&GameEvent::Vitals(Vitals {
-            hp: 1,
-            max_hp: 1,
-            mp: 1,
-            max_mp: 1,
-        }));
+        world.apply(&entered(0.0));
+        world.apply(&GameEvent::Health(Gauge { current: 1, max: 1 }));
         world.apply(&GameEvent::Disconnected);
         assert!(!world.connected());
         assert!(!world.in_world());
-        assert!(world.vitals().is_none());
+        assert!(world.health().is_none());
     }
 
     #[test]

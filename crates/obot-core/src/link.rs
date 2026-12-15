@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 
-use crate::world::{EntityId, EntityKind, Position, Vitals};
+use crate::world::{EntityId, EntityKind, Gauge, Position};
 
 /// How a link reaches the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +29,7 @@ pub enum LinkKind {
 }
 
 /// Something that happened in the game.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum GameEvent {
     /// The link has a live connection to the game.
@@ -39,16 +39,24 @@ pub enum GameEvent {
     /// The character entered the world, or arrived somewhere after a
     /// teleport.
     EnteredWorld {
-        /// The character's own id.
-        me: EntityId,
-        /// Where it stands.
+        /// The zone, as the server labels it.
+        zone: String,
+        /// The frame positions are relative to, as the server names it;
+        /// empty when the server names none.
+        frame: String,
+        /// Where the character stands, in that frame.
         position: Position,
     },
+    /// The server told the character its own id. This follows
+    /// [`GameEvent::EnteredWorld`]; it is a separate message on the wire.
+    SelfId(EntityId),
     /// The character left the world (back to character select, or about to
     /// teleport).
     LeftWorld,
-    /// The character's health and mana changed.
-    Vitals(Vitals),
+    /// The character's health changed.
+    Health(Gauge),
+    /// The character's mana changed.
+    Mana(Gauge),
     /// The character's own position changed.
     SelfMoved {
         /// Where it is now.

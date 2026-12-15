@@ -12,5 +12,9 @@ publish.workspace = true
 name = "obot"
 path = "src/main.rs"
 
+[dependencies]
+obot-core = { workspace = true }
+obot-link-clientless = { workspace = true }
+
 [lints]
 workspace = true

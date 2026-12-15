@@ -23,7 +23,8 @@ Early. What is built today:
 |---|---|
 | Engine core (`obot-core`): world model, behaviours, the link seam | Built, tested |
 | Frame codec (`obot-wire`): OpenSRO's client-server framing | Built, tested |
-| `obot` command-line program | Prints its version; cannot connect to a game yet |
+| Clientless link (`obot-link-clientless`) | Logs in, lists the account's characters and enters the world, proven against a running OpenSRO server. Performs no actions and does not see other players yet |
+| `obot` command-line program | `obot login`: log in without a game client, list characters, stand in the world |
 | Links to the game, the API, the desktop app, plugins, the built-in bot | Designed, not built ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
 
 It cannot play a character yet.

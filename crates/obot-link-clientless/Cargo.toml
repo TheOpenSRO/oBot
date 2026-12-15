@@ -1,0 +1,16 @@
+[package]
+name = "obot-link-clientless"
+description = "oBot's clientless link: logs in and plays over OpenSRO's wire, with no game client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+obot-core = { workspace = true }
+obot-wire = { workspace = true }
+
+[lints]
+workspace = true

@@ -5,10 +5,22 @@ version = 4
 [[package]]
 name = "obot-cli"
 version = "0.0.1"
+dependencies = [
+ "obot-core",
+ "obot-link-clientless",
+]
 
 [[package]]
 name = "obot-core"
 version = "0.0.1"
+
+[[package]]
+name = "obot-link-clientless"
+version = "0.0.1"
+dependencies = [
+ "obot-core",
+ "obot-wire",
+]
 
 [[package]]
 name = "obot-wire"

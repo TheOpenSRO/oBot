@@ -57,7 +57,7 @@ together with the link code that produces or performs it.
 
 | Link | For | How it reaches the game | State |
 |---|---|---|---|
-| Clientless | bot farms, weak machines, servers | speaks OpenSRO's wire itself (`obot-wire`) | codec BUILT, link DECIDED |
+| Clientless | bot farms, weak machines, servers | speaks OpenSRO's wire itself (`obot-wire`) | BUILT as far as entering the world: log in, character list, start, the arrival and the character's id. No actions, and the players in view (sent as group spawns) are not read yet |
 | Bridge | the desktop app beside a visible client | a local connection to the client's bot bridge | DECIDED |
 | Embedded | the built-in bot | in the client's process, as a GDExtension | DECIDED |
 
@@ -149,8 +149,8 @@ that.
 |---|---|---|
 | `obot-core` | engine | BUILT |
 | `obot-wire` | frame codec | BUILT |
-| `obot-cli` | `obot` | BUILT (version only) |
-| `obot-link-clientless` | login, lobby, world over the wire | next |
+| `obot-cli` | `obot` | BUILT (`login`, `version`) |
+| `obot-link-clientless` | login, lobby, world over the wire | BUILT as far as entering the world |
 | `obot-api` | schema, server, client | DECIDED |
 | `obot-data` | item, skill, monster tables from the player's archives | DECIDED |
 | `obot-nav` | navmesh path finding | DECIDED |

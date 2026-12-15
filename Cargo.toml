@@ -21,6 +21,7 @@ all = { level = "warn", priority = -1 }
 [workspace.dependencies]
 obot-wire = { path = "crates/obot-wire" }
 obot-core = { path = "crates/obot-core" }
+obot-link-clientless = { path = "crates/obot-link-clientless" }
 
 [profile.release]
 opt-level = 3

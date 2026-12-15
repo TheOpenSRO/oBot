@@ -16,7 +16,7 @@ out: OpenSRO supports the bot directly.
 
 ## Session
 
-- [ ] Log in, pick or create a character, enter the world
+- [ ] Log in, pick or create a character, enter the world (clientless: logging in, listing, picking and entering work against a running server; creating a character is encoded but not offered by any command)
 - [ ] Relog after a disconnect; start the bot on login; return to town on login
 - [ ] Clientless play
 - [ ] Switch a running session between clientless and client without losing the character's place

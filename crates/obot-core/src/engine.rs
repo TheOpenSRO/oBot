@@ -139,12 +139,11 @@ impl<L: GameLink> Bot<L> {
 mod tests {
     use super::*;
     use crate::link::{GameEvent, LoopbackLink};
-    use crate::world::{EntityId, EntityKind, Position, Vitals};
+    use crate::world::{EntityId, EntityKind, Gauge, Position};
     use std::cell::Cell;
     use std::rc::Rc;
 
     const START: Position = Position {
-        region: 0x62A8,
         x: 100.0,
         y: 0.0,
         z: 100.0,
@@ -206,18 +205,23 @@ mod tests {
             100
         }
         fn decide(&mut self, world: &World, _now: Duration) -> Option<Action> {
-            let vitals = world.vitals()?;
-            (vitals.hp_percent() < 50).then_some(Action::UseItem { slot: 13 })
+            let health = world.health()?;
+            (health.percent() < 50).then_some(Action::UseItem { slot: 13 })
+        }
+    }
+
+    fn entered() -> GameEvent {
+        GameEvent::EnteredWorld {
+            zone: "testzone".to_owned(),
+            frame: String::new(),
+            position: START,
         }
     }
 
     fn in_world() -> Bot<LoopbackLink> {
         let mut bot = Bot::new(LoopbackLink::new());
         bot.link_mut().push_event(GameEvent::Connected);
-        bot.link_mut().push_event(GameEvent::EnteredWorld {
-            me: EntityId(1),
-            position: START,
-        });
+        bot.link_mut().push_event(entered());
         bot
     }
 
@@ -297,11 +301,9 @@ mod tests {
             kind: EntityKind::Monster,
             position: START,
         });
-        bot.link_mut().push_event(GameEvent::Vitals(Vitals {
-            hp: 40,
-            max_hp: 100,
-            mp: 10,
-            max_mp: 10,
+        bot.link_mut().push_event(GameEvent::Health(Gauge {
+            current: 40,
+            max: 100,
         }));
         bot.start();
 
@@ -314,11 +316,9 @@ mod tests {
 
         // Healed: the potion behaviour goes quiet, the attack goes on.
         bot.link_mut().take_actions();
-        bot.link_mut().push_event(GameEvent::Vitals(Vitals {
-            hp: 90,
-            max_hp: 100,
-            mp: 10,
-            max_mp: 10,
+        bot.link_mut().push_event(GameEvent::Health(Gauge {
+            current: 90,
+            max: 100,
         }));
         bot.step(Duration::from_millis(100)).unwrap();
         assert_eq!(bot.link().actions(), [Action::Attack(EntityId(7))]);
@@ -354,10 +354,7 @@ mod tests {
         assert!(bot.step(Duration::ZERO).unwrap().sent.is_empty());
         assert_eq!(bot.state(), RunState::Running);
 
-        bot.link_mut().push_event(GameEvent::EnteredWorld {
-            me: EntityId(1),
-            position: START,
-        });
+        bot.link_mut().push_event(entered());
         assert_eq!(bot.step(Duration::ZERO).unwrap().sent.len(), 1);
     }
 }
