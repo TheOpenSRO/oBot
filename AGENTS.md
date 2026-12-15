@@ -55,6 +55,7 @@ of them.
 | `crates/obot-plugin-host` | Runs WebAssembly plugins as behaviours, in a sandbox. |
 | `crates/obot-plugin` | What a plugin in Rust is written against. |
 | `crates/obot-plugin-example` | An example plugin, built for `wasm32-unknown-unknown`. |
+| `python/` | The API for Python: the `obot` package, for plugins that are programs. |
 | `docs/` | Architecture and the feature checklist. |
 
 ## Changes that belong in OpenSRO

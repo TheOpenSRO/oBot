@@ -34,7 +34,8 @@ Early. What is built today:
 | Pets | Calls out the pets whose items you name, sets the fighting pet on what the character hits and has the picking pet fetch what drops, with the rule that an item is never used when that might put a pet away ([docs/PROFILE.md](docs/PROFILE.md)). Feeding, reviving and the pet's bag are not built |
 | The desktop app (`obot-gui`) | A window onto a served bot, speaking only the API: the character, a map of the bodies in view with click-to-walk, a list of them with attack and pick-up, the bag, and a log of what happens ([docs/GUI.md](docs/GUI.md)). Settings, item names and a map picture are not in it yet |
 | Plugins in Rust | A behaviour of your own, compiled to WebAssembly and run inside the bot in a sandbox: it hears the API's events, sees the bot's state each step and answers with one of the API's actions. One file runs on every platform ([docs/PLUGINS.md](docs/PLUGINS.md)) |
-| The other links to the game, plugins in Python, the built-in bot | Designed, not built ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
+| Plugins in Python | A program of its own that speaks the API, with the `obot` package in [`python/`](python); `obot serve` starts the ones a profile names and ends them with the bot ([docs/PLUGINS.md](docs/PLUGINS.md)) |
+| The other links to the game, the built-in bot | Designed, not built ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
 
 It cannot play a character yet.
 

@@ -154,7 +154,7 @@ impl Ask {
             ["whisper", to, words @ ..] => say(pb::ChatChannel::Whisper, Some(to), words),
             ["party", "say", words @ ..] => say(pb::ChatChannel::Party, None, words),
             ["party", "form", with, kind @ ..] => Ok(act(A::PartyForm(pb::PartyForm {
-                with: Some(player(id("party form", with)?)),
+                player: Some(player(id("party form", with)?)),
                 flags: Some(party_kind(kind)?),
             }))),
             ["party", "invite", who] => Ok(act(A::PartyInvite(player(id("party invite", who)?)))),

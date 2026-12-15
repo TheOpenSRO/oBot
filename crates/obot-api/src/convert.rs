@@ -300,7 +300,7 @@ pub fn action(action: &Action) -> Option<pb::ActRequest> {
             text: text.clone(),
         }),
         Action::PartyForm { with, flags } => A::PartyForm(pb::PartyForm {
-            with: Some(entity_id(with)),
+            player: Some(entity_id(with)),
             flags: Some(party_flags(flags)),
         }),
         Action::PartyInvite { who } => A::PartyInvite(entity_id(who)),
@@ -397,7 +397,11 @@ pub fn action_from(request: &pb::ActRequest) -> Result<Action, String> {
             })
         }
         A::PartyForm(form) => Ok(Action::PartyForm {
-            with: entity_id_from(form.with.as_ref().ok_or("a party needs a second player")?)?,
+            with: entity_id_from(
+                form.player
+                    .as_ref()
+                    .ok_or("a party needs a second player")?,
+            )?,
             flags: party_flags_from(form.flags.as_ref()),
         }),
         A::PartyInvite(who) => Ok(Action::PartyInvite {
@@ -540,7 +544,7 @@ pub fn event(event: GameEvent) -> Option<pb::event::Event> {
             text,
         } => Some(E::Chat(pb::Chat {
             channel: chat_channel(channel).into(),
-            from,
+            sender: from,
             text,
         })),
         GameEvent::ChatSent { channel, to, text } => Some(E::ChatSent(pb::ChatSent {

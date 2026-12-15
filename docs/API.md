@@ -45,6 +45,11 @@ does. `PetPicked` tells of a fetch that went to the character, and
 `PetRefused` of an order the server refused; an item that went into the
 pet's own bag is told only by leaving the ground.
 
+## From Python
+
+The `obot` package in [`python/`](../python) is this API for Python:
+[PLUGINS.md](PLUGINS.md#plugins-in-python).
+
 ## The token
 
 Every call carries `authorization: Bearer TOKEN`. `obot serve` reads the token

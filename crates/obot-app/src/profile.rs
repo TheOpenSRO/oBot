@@ -57,6 +57,9 @@
 //! wasm = "whereami.wasm"     # a plugin compiled to WebAssembly
 //! name = "whereami"          # another name than its own (optional)
 //! priority = 5               # another priority than its own (optional)
+//!
+//! [[plugin]]
+//! run = ["python3", "whereami.py"]   # a plugin that is a program
 //! ```
 //!
 //! Only `[server]` is needed. A profile holds no password: a key that is
@@ -281,12 +284,27 @@ pub struct PartyProfile {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginProfile {
-    /// The file of a plugin compiled to WebAssembly.
-    pub wasm: String,
-    /// Another name for the plugin's behaviour than its own.
+    /// The file of a plugin compiled to WebAssembly. A plugin has this or
+    /// `run`.
+    pub wasm: Option<String>,
+    /// A plugin that is a program of its own, speaking the API: the
+    /// program and its arguments. A program that serves the bot's API
+    /// starts it.
+    pub run: Option<Vec<String>>,
+    /// Another name for the plugin than its own.
     pub name: Option<String>,
-    /// Another priority than its own.
+    /// Another priority than its own, for a plugin compiled to
+    /// WebAssembly.
     pub priority: Option<i32>,
+}
+
+impl PluginProfile {
+    /// The program of a plugin that is one, and what to call the plugin.
+    pub fn program(&self) -> Option<(String, &[String])> {
+        let run = self.run.as_deref()?;
+        let name = self.name.clone().unwrap_or_else(|| run.join(" "));
+        Some((name, run))
+    }
 }
 
 /// Pets.
@@ -375,8 +393,22 @@ impl Profile {
             );
         }
         for plugin in &self.plugins {
-            if plugin.wasm.trim().is_empty() {
-                return Err("the profile: a plugin needs its file, wasm = \"...\"".to_owned());
+            match (&plugin.wasm, &plugin.run) {
+                (Some(wasm), None) if !wasm.trim().is_empty() => {}
+                (None, Some(run)) if run.first().is_some_and(|p| !p.trim().is_empty()) => {
+                    if plugin.priority.is_some() {
+                        return Err(
+                            "the profile: priority is for a plugin compiled to WebAssembly; a program sends its actions through the API"
+                                .to_owned(),
+                        );
+                    }
+                }
+                _ => {
+                    return Err(
+                        "the profile: a plugin is a file, wasm = \"...\", or a program, run = [\"...\"]"
+                            .to_owned(),
+                    );
+                }
             }
             if let Some(name) = &plugin.name {
                 if !obot_plugin_host::name_is_valid(name) {
@@ -615,27 +647,31 @@ mod tests {
         let base = "[server]\nuser = \"u\"\ncharacter = \"c\"\n";
         assert!(Profile::parse(base).unwrap().plugins.is_empty());
         let profile = Profile::parse(&format!(
-            "{base}[[plugin]]\nwasm = \"a.wasm\"\n[[plugin]]\nwasm = \"b.wasm\"\nname = \"second\"\npriority = -2\n"
+            "{base}[[plugin]]\nwasm = \"a.wasm\"\n[[plugin]]\nwasm = \"b.wasm\"\nname = \"second\"\npriority = -2\n[[plugin]]\nrun = [\"python3\", \"c.py\"]\n[[plugin]]\nrun = [\"d\"]\nname = \"fourth\"\n"
         ))
         .unwrap();
+        let file = |wasm: &str, name: Option<&str>, priority| PluginProfile {
+            wasm: Some(wasm.to_owned()),
+            run: None,
+            name: name.map(str::to_owned),
+            priority,
+        };
+        assert_eq!(profile.plugins[0], file("a.wasm", None, None));
+        assert_eq!(profile.plugins[1], file("b.wasm", Some("second"), Some(-2)));
+        assert_eq!(profile.plugins[0].program(), None);
+        let run = ["python3".to_owned(), "c.py".to_owned()];
         assert_eq!(
-            profile.plugins,
-            [
-                PluginProfile {
-                    wasm: "a.wasm".to_owned(),
-                    name: None,
-                    priority: None,
-                },
-                PluginProfile {
-                    wasm: "b.wasm".to_owned(),
-                    name: Some("second".to_owned()),
-                    priority: Some(-2),
-                },
-            ]
+            profile.plugins[2].program(),
+            Some(("python3 c.py".to_owned(), &run[..]))
         );
+        assert_eq!(profile.plugins[3].program().unwrap().0, "fourth");
         for bad in [
             "[[plugin]]\n",
             "[[plugin]]\nwasm = \" \"\n",
+            "[[plugin]]\nrun = []\n",
+            "[[plugin]]\nrun = [\"\"]\n",
+            "[[plugin]]\nwasm = \"a.wasm\"\nrun = [\"b\"]\n",
+            "[[plugin]]\nrun = [\"b\"]\npriority = 3\n",
             "[[plugin]]\nwasm = \"a.wasm\"\nname = \"Not A Name\"\n",
             "[[plugin]]\nwasm = \"a.wasm\"\nlane = \"body\"\n",
         ] {

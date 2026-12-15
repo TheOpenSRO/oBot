@@ -47,7 +47,7 @@ impl Plugin for WhereAmI {
             return;
         };
         let whispered = chat.channel == pb::ChatChannel::Whisper as i32;
-        let Some(from) = chat.from.as_ref().filter(|_| whispered) else {
+        let Some(from) = chat.sender.as_ref().filter(|_| whispered) else {
             return;
         };
         if chat.text.trim() != QUESTION {
@@ -87,7 +87,7 @@ mod tests {
     fn chat(channel: pb::ChatChannel, from: Option<&str>, text: &str) -> pb::event::Event {
         pb::event::Event::Chat(pb::Chat {
             channel: channel.into(),
-            from: from.map(str::to_owned),
+            sender: from.map(str::to_owned),
             text: text.to_owned(),
         })
     }

@@ -466,7 +466,7 @@ fn around(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
                                     // experience; the profile sets another
                                     // kind.
                                     A::PartyForm(pb::PartyForm {
-                                        with: Some(id),
+                                        player: Some(id),
                                         flags: Some(pb::PartyFlags {
                                             exp_share: true,
                                             ..pb::PartyFlags::default()

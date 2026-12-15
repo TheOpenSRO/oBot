@@ -12,3 +12,11 @@ Thumbs.db
 # Local profiles hold account names and passwords.
 /profiles/
 *.profile.toml
+
+
+# The Python package's build: the client compiled from the schema is made
+# when the package is built, and is not kept here.
+/python/build/
+/python/*.egg-info/
+/python/obot/v1/*_pb2*.py
+__pycache__/

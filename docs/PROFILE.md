@@ -58,6 +58,9 @@ fetch = true
 
 [[plugin]]
 wasm = "whereami.wasm"
+
+[[plugin]]
+run = ["python3", "whereami.py"]
 ```
 
 Only `[server]` is needed; a section that is left out turns that part off.
@@ -92,7 +95,7 @@ Only `[server]` is needed; a section that is left out turns that part off.
 | `pets.call` | The ids of the items whose pets to call out. An item is used five seconds after an arrival at the earliest, once the server has told which pets are already out, and again after a minute when nothing came of it. Using a pet's item while the pet is out puts the pet away, so an item is used only when the bot knows its pet is not out: while a pet is out whose item it cannot tell (after a new login, a pet with things in its bag), it calls none. A pet whose item says it is dead is not called. |
 | `pets.attack` | The fighting pet attacks each monster the character lands a blow on. Needs `game.media`, which says what kind a pet is. |
 | `pets.fetch` | The picking pet fetches the nearest thing on the ground within 500 units of the character that is the character's to take: gold only, or everything but the skipped items, as `[loot]` says, and everything when there is no `[loot]`. Gold goes to the character, most items into the pet's own bag. An item not fetched within 15 seconds, or refused (a full bag), is left; with `[loot]` the character picks up too, and the two do not share the work. Needs `game.media`. |
-| `[[plugin]]` | Once for each plugin: `wasm` is the file of a plugin compiled to WebAssembly ([PLUGINS.md](PLUGINS.md)), read from where the program is run unless the path is whole. `name` gives its behaviour another name than its own, `priority` another priority. Plugins are added after oBot's own behaviours, in the profile's order. A plugin that cannot be loaded stops the program before it logs in. |
+| `[[plugin]]` | Once for each plugin: `wasm` is the file of a plugin compiled to WebAssembly ([PLUGINS.md](PLUGINS.md)), read from where the program is run unless the path is whole. `name` gives its behaviour another name than its own, `priority` another priority. Plugins are added after oBot's own behaviours, in the profile's order. A plugin that cannot be loaded stops the program before it logs in. Or `run` instead of `wasm`: a plugin that is a program of its own, given as the program and its arguments. `obot serve` starts it when the API is served and ends it with the bot; `name` is what it is called in the bot's lines. |
 
 A character goes to town only by return scroll. With `game.data` it finds
 its way back to `hunt.area` by itself; a way is looked for again after a

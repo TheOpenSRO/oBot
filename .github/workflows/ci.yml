@@ -40,6 +40,19 @@ jobs:
           OBOT_EXAMPLE_WASM="$PWD/target/wasm32-unknown-unknown/release/obot_plugin_example.wasm" \
             cargo test -p obot-plugin-host --locked --test example
 
+  python:
+    name: Python client
+    # Always on GitHub's runner: it brings the Python the job asks for.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # The package compiles the API's schema while it is installed.
+      - run: python -m pip install ./python
+      - run: python -m unittest discover -s python/tests -v
+
   build:
     name: ${{ matrix.target }}
     runs-on: ${{ (matrix.own && github.event_name != 'pull_request') && fromJSON('["self-hosted", "obot"]') || matrix.os }}

@@ -81,6 +81,11 @@ impl ProfileArgs {
 /// connection ends.
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let args = ProfileArgs::parse(args, &[], &[])?;
+    if let Some((name, _)) = args.profile.plugins.iter().find_map(|p| p.program()) {
+        return Err(format!(
+            "the profile's plugin '{name}' is a program that speaks the API, which obot run does not serve: use obot serve"
+        ));
+    }
     let password = read_password()?;
     let (mut bot, notes) = obot_app::enter(&args.profile, &password, args.timeout)?;
     for note in notes {

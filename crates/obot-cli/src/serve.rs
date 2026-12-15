@@ -2,6 +2,7 @@
 
 use std::env;
 use std::net::SocketAddr;
+use std::process::{Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -9,8 +10,8 @@ use obot_api::{Token, DEFAULT_LISTEN};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
-use crate::read_password;
 use crate::run::{ProfileArgs, STEP};
+use crate::{read_password, PASSWORD_VAR};
 
 /// The environment variable the API's token is read from.
 pub(crate) use obot_api::TOKEN_VAR;
@@ -37,6 +38,66 @@ fn listen_addr(text: &str) -> Result<SocketAddr, String> {
              token would cross the network in the clear"
                 .to_owned(),
         )
+    }
+}
+
+/// The environment variable that tells a plugin's program where the bot
+/// is served.
+const ADDRESS_VAR: &str = "OBOT_API";
+
+/// The programs of a profile's plugins, running. They are ended when this
+/// is dropped: a plugin does not outlive its bot.
+struct Programs(Vec<(String, Option<Child>)>);
+
+impl Programs {
+    /// Starts each program with where the bot is served and the API's
+    /// token in its environment, and without the game password.
+    fn start(profile: &obot_app::Profile, addr: SocketAddr) -> Result<Self, String> {
+        let mut programs = Self(Vec::new());
+        for (name, run) in profile.plugins.iter().filter_map(|p| p.program()) {
+            // The token is already in this program's environment, which
+            // the plugin's program gets.
+            let child = Command::new(&run[0])
+                .args(&run[1..])
+                .env(ADDRESS_VAR, addr.to_string())
+                .env_remove(PASSWORD_VAR)
+                .spawn()
+                .map_err(|e| format!("the plugin '{name}' could not be started: {e}"))?;
+            println!("plugin '{name}' is started");
+            programs.0.push((name, Some(child)));
+        }
+        Ok(programs)
+    }
+
+    /// Says which programs have ended since the last look. The bot goes
+    /// on without them.
+    fn look(&mut self) {
+        for (name, child) in &mut self.0 {
+            let ended = match child {
+                Some(running) => match running.try_wait() {
+                    Ok(Some(status)) => Some(status.to_string()),
+                    Ok(None) => None,
+                    Err(e) => Some(e.to_string()),
+                },
+                None => None,
+            };
+            if let Some(how) = ended {
+                println!("plugin '{name}' ended: {how}");
+                *child = None;
+            }
+        }
+    }
+}
+
+impl Drop for Programs {
+    fn drop(&mut self) {
+        for (_, child) in &mut self.0 {
+            if let Some(mut running) = child.take() {
+                // One that ended by itself meanwhile is no failure.
+                let _ = running.kill();
+                let _ = running.wait();
+            }
+        }
     }
 }
 
@@ -70,6 +131,7 @@ pub(crate) fn serve(args: &[String]) -> Result<(), String> {
         let _ = stopped.await;
     }));
     println!("the API is served on {addr}");
+    let mut programs = Programs::start(&args.profile, addr)?;
     if args.switch("--stopped") {
         println!("the bot waits to be started");
     } else {
@@ -91,6 +153,7 @@ pub(crate) fn serve(args: &[String]) -> Result<(), String> {
         if server.is_finished() {
             break Err("the API stopped".to_owned());
         }
+        programs.look();
         if args.stay.is_some_and(|stay| now >= stay) {
             println!("stayed {:.1} s", now.as_secs_f32());
             break Ok(());
@@ -102,6 +165,7 @@ pub(crate) fn serve(args: &[String]) -> Result<(), String> {
             result = Err(why);
         }
     }
+    drop(programs);
     let _ = stop.send(());
     // Watchers still connected do not keep the program open.
     runtime.shutdown_timeout(Duration::from_secs(2));
@@ -111,6 +175,46 @@ pub(crate) fn serve(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starts_and_ends_the_programs_of_plugins() {
+        // The test's own program stands in for a plugin: asked for a test
+        // that does not exist, it runs none and ends at once.
+        let me = env::current_exe().unwrap();
+        let me = me.to_str().unwrap().replace('\\', "/");
+        let profile = |plugins: &str| {
+            obot_app::Profile::parse(&format!(
+                "[server]\nuser = \"u\"\ncharacter = \"c\"\n{plugins}"
+            ))
+            .unwrap()
+        };
+        let addr: SocketAddr = DEFAULT_LISTEN.parse().unwrap();
+        let mut programs = Programs::start(
+            &profile(&format!(
+                "[[plugin]]\nwasm = \"a.wasm\"\n[[plugin]]\nrun = [\"{me}\", \"no_such_test_as_this\"]\nname = \"quick\"\n"
+            )),
+            addr,
+        )
+        .unwrap();
+        // Only the plugin that is a program was started.
+        assert_eq!(programs.0.len(), 1);
+        assert_eq!(programs.0[0].0, "quick");
+        let ended = Instant::now() + Duration::from_secs(30);
+        while programs.0[0].1.is_some() {
+            assert!(Instant::now() < ended, "the program did not end");
+            thread::sleep(Duration::from_millis(20));
+            programs.look();
+        }
+        drop(programs);
+
+        let Err(why) = Programs::start(
+            &profile("[[plugin]]\nrun = [\"/nonexistent/obot/program\"]\n"),
+            addr,
+        ) else {
+            panic!("a program that does not exist was started");
+        };
+        assert!(why.starts_with("the plugin '/nonexistent/obot/program' could not be started"));
+    }
 
     #[test]
     fn serves_on_the_loopback_only() {

@@ -296,7 +296,7 @@ message Say {
 // Form a party with a player: they are invited, and the party exists when
 // they accept.
 message PartyForm {
-  EntityId with = 1;
+  EntityId player = 1;
   PartyFlags flags = 2;
 }
 
@@ -427,7 +427,7 @@ message PetRefused {
 message Chat {
   ChatChannel channel = 1;
   // Who said it. A notice has no speaker.
-  optional string from = 2;
+  optional string sender = 2;
   string text = 3;
 }
 

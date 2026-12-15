@@ -1,0 +1,23 @@
+[build-system]
+# grpcio-tools compiles the API's schema into the client when the package
+# is built: see setup.py.
+requires = ["setuptools>=68", "grpcio-tools>=1.60"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "obot"
+version = "0.0.1"
+description = "oBot's API for Python: a plugin as a program of its own"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+# What the built client needs depends on what it was built with: setup.py
+# says it.
+dynamic = ["dependencies"]
+
+[project.urls]
+Homepage = "https://opensro.org"
+Repository = "https://github.com/TheOpenSRO/oBot"
+
+[tool.setuptools]
+packages = ["obot", "obot.v1"]

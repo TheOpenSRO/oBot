@@ -131,13 +131,14 @@ ever worth doing.
 The in-game windows are not this app. They are Godot windows in the OpenSRO
 client's own style, talking to the embedded engine through the same API.
 
-## Plugins (Rust BUILT; Python DECIDED)
+## Plugins (BUILT)
 
-- **Python:** a separate process speaking the API, with an optional bundled
-  interpreter. The bot's binaries then never link libpython, a plugin crash
-  cannot take the bot down, and plugins can use any package. Per-event
-  latency is the cost; the host filters events so a plugin gets only what it
-  subscribed to.
+- **Python:** BUILT ([PLUGINS.md](PLUGINS.md)), in `python/`: a separate
+  process speaking the API, started and ended by `obot serve`. The bot's
+  binaries never link libpython, a plugin crash cannot take the bot down,
+  and plugins can use any package. Per-event latency is the cost. DECIDED
+  and not built: an optional bundled interpreter, and the host filtering
+  events so that a plugin gets only what it subscribed to.
 - **Rust:** BUILT ([PLUGINS.md](PLUGINS.md)). In-process, compiled to
   WebAssembly: sandboxed, and one plugin file runs on every platform. A
   plugin is a behaviour; what it is shown and what it answers are the

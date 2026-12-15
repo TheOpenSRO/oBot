@@ -364,7 +364,7 @@ mod tests {
             seq: 0,
             event: Some(pb::event::Event::Chat(pb::Chat {
                 channel: pb::ChatChannel::All.into(),
-                from: Some("Ann".to_owned()),
+                sender: Some("Ann".to_owned()),
                 text: "hi".to_owned(),
             })),
         }

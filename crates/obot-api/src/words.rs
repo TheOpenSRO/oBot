@@ -248,7 +248,7 @@ pub fn action_words(request: &Option<pb::ActRequest>) -> String {
         },
         Some(A::PartyForm(form)) => format!(
             "form a party with {} ({})",
-            id_words(&form.with),
+            id_words(&form.player),
             flags_words(&form.flags)
         ),
         Some(A::PartyInvite(who)) => format!("invite {} to the party", id_words(&Some(*who))),
@@ -323,7 +323,7 @@ pub fn event_words(event: &pb::Event) -> String {
         Some(E::StoreRefused(no)) => format!("the storage refused: {}", no.reason),
         Some(E::Revived(_)) => "the character came back from death".to_owned(),
         Some(E::ReviveRefused(no)) => format!("the revive was refused: {}", no.reason),
-        Some(E::Chat(line)) => match &line.from {
+        Some(E::Chat(line)) => match &line.sender {
             Some(from) => format!("[{}] {from}: {}", channel_words(line.channel), line.text),
             None => format!("[{}] {}", channel_words(line.channel), line.text),
         },
@@ -426,7 +426,7 @@ mod tests {
         assert_eq!(
             chat(E::Chat(pb::Chat {
                 channel: pb::ChatChannel::Whisper as i32,
-                from: Some("Ann".to_owned()),
+                sender: Some("Ann".to_owned()),
                 text: "party?".to_owned(),
             })),
             "[whisper] Ann: party?"
@@ -434,7 +434,7 @@ mod tests {
         assert_eq!(
             chat(E::Chat(pb::Chat {
                 channel: pb::ChatChannel::Notice as i32,
-                from: None,
+                sender: None,
                 text: "restart at noon".to_owned(),
             })),
             "[notice] restart at noon"

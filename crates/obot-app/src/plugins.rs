@@ -1,9 +1,12 @@
 //! Loading the plugins a profile names.
 //!
-//! A plugin is a file compiled to WebAssembly, run in a sandbox by
-//! [`obot_plugin_host`]. What a plugin says, and why it was stopped when it
-//! was, goes to the standard error of the program, a line at a time, as
-//! `plugin NAME: ...`.
+//! The plugins loaded here are the files compiled to WebAssembly, run in a
+//! sandbox by [`obot_plugin_host`]. What such a plugin says, and why it was
+//! stopped when it was, goes to the standard error of the program, a line
+//! at a time, as `plugin NAME: ...`.
+//!
+//! A plugin that is a program of its own is not loaded: the program that
+//! serves the bot's API starts it.
 
 use std::fs;
 
@@ -34,7 +37,9 @@ pub fn load(
     taken.push(API.to_owned());
     let mut out: Vec<Box<dyn Behaviour>> = Vec::new();
     for wanted in &profile.plugins {
-        let path = &wanted.wasm;
+        let Some(path) = &wanted.wasm else {
+            continue;
+        };
         let trouble = |why: String| format!("the plugin {path}: {why}");
         let size = fs::metadata(path)
             .map_err(|e| trouble(e.to_string()))?
