@@ -1439,6 +1439,22 @@ impl ClientlessLink {
                     Update::Other => {}
                 }
             }
+            crate::berserk::op::BERSERK_RESULT => {
+                let (orbs, active) = crate::berserk::decode_result(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                self.events.push_back(GameEvent::Berserk {
+                    orbs,
+                    active: Some(active),
+                });
+            }
+            crate::berserk::op::CHAR_INFO => {
+                let count = crate::berserk::decode_count(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                if let Some(orbs) = count {
+                    self.events
+                        .push_back(GameEvent::Berserk { orbs, active: None });
+                }
+            }
             crate::status::op::OBJECT_STATUS => {
                 use crate::status::{OWNER_CHARACTER, OWNER_PET};
                 let status =
@@ -2464,6 +2480,11 @@ impl GameLink for ClientlessLink {
                 self.pending_uses.push_back(slot);
                 Ok(())
             }
+            Action::Berserk => {
+                let payload = crate::berserk::request(&self.character)
+                    .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.send(crate::berserk::op::BERSERK, payload)
+            }
             Action::RevivePet { slot, pet_item } => {
                 let payload =
                     own::use_item_on_pet_request(&self.character, slot, u32::from(pet_item))
@@ -2991,26 +3012,41 @@ mod tests {
                     status(OWNER_CHARACTER, 42, 4, 0x40),
                     status(OWNER_PET, 70, 1, 120),
                     Frame::new(pet::op::UPDATE, vec![70, 0, 0, 0, 4, 0xb8, 0x0b]),
+                    Frame::new(crate::berserk::op::CHAR_INFO, vec![4, 5, 9, 0, 0, 0]),
                 ],
             ),
             (own::op::USE_ITEM, vec![]),
             (own::op::USE_ITEM, vec![]),
+            (
+                crate::berserk::op::BERSERK,
+                vec![Frame::new(
+                    crate::berserk::op::BERSERK_RESULT,
+                    vec![1, 0, 0, 0, 0, 1],
+                )],
+            ),
         ]);
         let session = Session::connect(server.addr, TIMEOUT).unwrap();
         let mut link = session.enter_world("Bo").unwrap();
         let mut seen = Vec::new();
         let deadline = std::time::Instant::now() + TIMEOUT;
-        while seen.len() < 3 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the events never came"
-            );
-            match link.poll().unwrap() {
-                Some(e @ (GameEvent::Status { .. } | GameEvent::PetState { .. })) => seen.push(e),
-                Some(_) => {}
-                None => thread::sleep(Duration::from_millis(5)),
+        let wait = |link: &mut ClientlessLink, seen: &mut Vec<GameEvent>, n: usize| {
+            while seen.len() < n {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the events never came"
+                );
+                match link.poll().unwrap() {
+                    Some(
+                        e @ (GameEvent::Status { .. }
+                        | GameEvent::PetState { .. }
+                        | GameEvent::Berserk { .. }),
+                    ) => seen.push(e),
+                    Some(_) => {}
+                    None => thread::sleep(Duration::from_millis(5)),
+                }
             }
-        }
+        };
+        wait(&mut link, &mut seen, 4);
         let fang = EntityId::object(70);
         let state = |health, hunger| GameEvent::PetState {
             id: fang,
@@ -3024,6 +3060,10 @@ mod tests {
                 GameEvent::Status { mask: 0x40 },
                 state(Some(120), None),
                 state(None, Some(3_000)),
+                GameEvent::Berserk {
+                    orbs: 5,
+                    active: None
+                },
             ]
         );
         link.act(Action::UseItemOnPet { slot: 5, pet: fang })
@@ -3039,7 +3079,20 @@ mod tests {
                 pet: EntityId::monster(70),
             })
             .is_err());
+        link.act(Action::Berserk).unwrap();
+        wait(&mut link, &mut seen, 5);
+        assert_eq!(
+            seen[4],
+            GameEvent::Berserk {
+                orbs: 0,
+                active: Some(true)
+            }
+        );
         let received = server.handle.join().unwrap();
+        let asked = received
+            .iter()
+            .find(|f| f.opcode == crate::berserk::op::BERSERK);
+        assert_eq!(asked.unwrap().data, crate::berserk::request("Bo").unwrap());
         let uses: Vec<&Frame> = received
             .iter()
             .filter(|f| f.opcode == own::op::USE_ITEM)

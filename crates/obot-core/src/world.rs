@@ -368,6 +368,7 @@ pub struct World {
     pets: BTreeMap<EntityId, Pet>,
     pet_items: BTreeMap<u8, PetItemState>,
     status: u32,
+    berserk_orbs: Option<u8>,
 }
 
 impl World {
@@ -449,6 +450,12 @@ impl World {
     /// them; 0 for none, and before the game has told any.
     pub fn status(&self) -> u32 {
         self.status
+    }
+
+    /// How many of the berserk gauge's orbs are lit, once the game has
+    /// said.
+    pub fn berserk_orbs(&self) -> Option<u8> {
+        self.berserk_orbs
     }
 
     /// The character's gold, once the game has told it.
@@ -623,6 +630,7 @@ impl World {
                 }
             }
             GameEvent::Status { mask } => self.status = *mask,
+            GameEvent::Berserk { orbs, .. } => self.berserk_orbs = Some(*orbs),
             GameEvent::PetItem { slot, state } => {
                 self.pet_items.insert(*slot, *state);
                 self.match_pet_items();

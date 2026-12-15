@@ -209,6 +209,7 @@ pub fn action_words(action: &Action) -> String {
         Action::UseItemOnPet { slot, pet } => {
             format!("use the item in slot {slot} on the pet {}", id_words(*pet))
         }
+        Action::Berserk => "go berserk".to_owned(),
         Action::RevivePet { slot, pet_item } => {
             format!("revive the pet of slot {pet_item} with the item in slot {slot}")
         }

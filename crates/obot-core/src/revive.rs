@@ -5,8 +5,15 @@
 //! acting. Where the character goes after it is back is theirs: a hunt
 //! that was given an area walks back to it.
 //!
+//! It can read a resurrection scroll first, once a death: OpenSRO's server
+//! lets the dead use that item alone, and it revives where the character
+//! lies (`server/internal/session/resurrectfill.go`). When that is refused
+//! or there is none, it asks as above. It can also wait a while before
+//! anything, for another player to revive the character.
+//!
 //! The waits here are oBot's own choices.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use crate::behaviour::{Behaviour, Lane};
@@ -27,6 +34,9 @@ pub struct Revive {
     dead_since: Option<Duration>,
     asked_at: Option<Duration>,
     deaths: u32,
+    scrolls: BTreeSet<i64>,
+    scroll_tried: bool,
+    wait: Duration,
 }
 
 impl Revive {
@@ -39,6 +49,18 @@ impl Revive {
     /// characters, and refuses the others.
     pub fn at_present_point(mut self) -> Self {
         self.at_present_point = true;
+        self
+    }
+
+    /// The ids of the resurrection scrolls, one of which is read first.
+    pub fn with_scrolls(mut self, ids: impl IntoIterator<Item = i64>) -> Self {
+        self.scrolls = ids.into_iter().collect();
+        self
+    }
+
+    /// Lies this long before anything, when it is longer than [`DELAY`].
+    pub fn waiting(mut self, wait: Duration) -> Self {
+        self.wait = wait;
         self
     }
 
@@ -73,6 +95,7 @@ impl Behaviour for Revive {
         if !Self::dead(world) {
             self.dead_since = None;
             self.asked_at = None;
+            self.scroll_tried = false;
             return None;
         }
         let since = match self.dead_since {
@@ -84,13 +107,22 @@ impl Behaviour for Revive {
             }
         };
         let due = match self.asked_at {
-            None => now.saturating_sub(since) >= DELAY,
+            None => now.saturating_sub(since) >= DELAY.max(self.wait),
             Some(at) => now.saturating_sub(at) >= RETRY,
         };
         if !due {
             return None;
         }
         self.asked_at = Some(now);
+        if !self.scroll_tried {
+            self.scroll_tried = true;
+            let scroll = world
+                .inventory()
+                .find(|(_, stack)| stack.quantity > 0 && self.scrolls.contains(&stack.item_id));
+            if let Some((slot, _)) = scroll {
+                return Some(Action::UseItem { slot });
+            }
+        }
         Some(Action::Revive {
             at_present_point: self.at_present_point,
         })
@@ -128,6 +160,48 @@ mod tests {
             world.apply(&event);
         }
         world
+    }
+
+    #[test]
+    fn reads_a_scroll_first_once_a_death_and_can_wait() {
+        let mut w = world(0);
+        w.apply(&GameEvent::Inventory(vec![(
+            4,
+            crate::world::ItemStack {
+                item_id: 77,
+                quantity: 2,
+            },
+        )]));
+        let mut revive = Revive::new().with_scrolls([77]);
+        assert_eq!(revive.decide(&w, secs(0.0)), None);
+        assert_eq!(
+            revive.decide(&w, secs(2.0)),
+            Some(Action::UseItem { slot: 4 })
+        );
+        // Refused, or not yet answered: the plain ask next.
+        assert_eq!(
+            revive.decide(&w, secs(7.0)),
+            Some(Action::Revive {
+                at_present_point: false
+            })
+        );
+        // Back, then dead again: the scroll first again.
+        revive.decide(&world(50), secs(8.0));
+        assert_eq!(revive.decide(&w, secs(9.0)), None);
+        assert_eq!(
+            revive.decide(&w, secs(11.0)),
+            Some(Action::UseItem { slot: 4 })
+        );
+        let mut patient = Revive::new().waiting(Duration::from_secs(30));
+        assert_eq!(patient.decide(&w, secs(0.0)), None);
+        assert_eq!(patient.decide(&w, secs(29.0)), None);
+        assert!(patient.holds_lane());
+        assert_eq!(
+            patient.decide(&w, secs(30.0)),
+            Some(Action::Revive {
+                at_present_point: false
+            })
+        );
     }
 
     #[test]

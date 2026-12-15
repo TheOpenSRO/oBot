@@ -224,6 +224,11 @@ pub struct HuntProfile {
     /// The skills to use, the preferred first.
     #[serde(default)]
     pub skills: Vec<SkillUse>,
+    /// Go berserk whenever the gauge is full in a fight.
+    #[serde(default)]
+    pub berserk: bool,
+    /// After this many minutes, read a return scroll and hunt no more.
+    pub return_after_minutes: Option<u32>,
 }
 
 /// An area on the ground: a circle, given either in the map's own units
@@ -392,6 +397,12 @@ pub struct ReviveProfile {
     /// Where the character lies, and not at its return point.
     #[serde(default)]
     pub at_present_point: bool,
+    /// Read a resurrection scroll first, when the bag holds one.
+    #[serde(default)]
+    pub scroll: bool,
+    /// Lie this many seconds before anything, for another player to
+    /// revive the character.
+    pub wait_seconds: Option<u32>,
 }
 
 /// A route to walk after the character was put somewhere.
@@ -1024,12 +1035,7 @@ mod tests {
             }]
         );
         assert_eq!((town.sell, town.max_stacks), (vec![900], Some(40)));
-        assert_eq!(
-            profile.revive,
-            Some(ReviveProfile {
-                at_present_point: false
-            })
-        );
+        assert_eq!(profile.revive, Some(ReviveProfile::default()));
         let base = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n";
         // Skills by name.
         let named = Profile::parse(&format!(

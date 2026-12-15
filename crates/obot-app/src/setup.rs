@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use obot_core::{
-    Accept, Behaviour, Bot, Buffs, Finder, Hunt, Loot, PartyFlags, PartyKeeper, Pets, Position,
-    Protect, Revive, Route, Stock, Town, Waypoint,
+    Accept, Behaviour, Berserk, Bot, Buffs, Finder, Hunt, Loot, PartyFlags, PartyKeeper, Pets,
+    Position, Protect, Revive, Route, Stock, TimeLimit, Town, Waypoint,
 };
 use obot_link_clientless::{ClientlessLink, Session};
 
@@ -156,6 +156,18 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
             }
         }
         out.push(Box::new(hunt));
+        if wanted.berserk {
+            out.push(Box::new(Berserk::new()));
+        }
+        if let Some(minutes) = wanted.return_after_minutes {
+            let scrolls = tables.map(Tables::return_scrolls).unwrap_or_default();
+            notes.push(format!(
+                "after {minutes} minute(s) the bot reads a return scroll and hunts no more"
+            ));
+            out.push(Box::new(
+                TimeLimit::new(Duration::from_secs(u64::from(minutes) * 60)).with_scrolls(scrolls),
+            ));
+        }
     }
     // The items left lying: those named, and those of the kinds and degrees
     // the filter leaves. The pet fetches by the same list.
@@ -328,6 +340,26 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
         let mut revive = Revive::new();
         if wanted.at_present_point {
             revive = revive.at_present_point();
+        }
+        if wanted.scroll {
+            match tables {
+                Some(tables) => {
+                    use crate::tables::potion_types::RESURRECTION_SCROLL;
+                    let scrolls = tables.items_typed(&[RESURRECTION_SCROLL]);
+                    notes.push(format!(
+                        "your game files name {} resurrection scroll(s)",
+                        scrolls.len()
+                    ));
+                    revive = revive.with_scrolls(scrolls);
+                }
+                None => notes.push(
+                    "no resurrection scroll: the game files, which say which items are, were not read"
+                        .to_owned(),
+                ),
+            }
+        }
+        if let Some(seconds) = wanted.wait_seconds {
+            revive = revive.waiting(Duration::from_secs(u64::from(seconds)));
         }
         out.push(Box::new(revive));
     }

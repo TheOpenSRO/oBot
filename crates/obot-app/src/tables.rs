@@ -207,6 +207,9 @@ pub mod potion_types {
     pub const PET_HUNGER: [u8; 4] = [3, 3, 1, 9];
     /// A dead pet's revival potion, used on the pet's item.
     pub const PET_REVIVAL: [u8; 4] = [3, 3, 1, 6];
+    /// A resurrection scroll, which the dead read
+    /// (`session/resurrectfill.go`, `isResurrectionScroll`).
+    pub const RESURRECTION_SCROLL: [u8; 4] = [3, 3, 13, 6];
 }
 
 impl RefTypes for Tables {

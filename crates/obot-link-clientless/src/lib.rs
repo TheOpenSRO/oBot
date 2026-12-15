@@ -40,6 +40,7 @@
 //! say where it has the character.
 
 pub mod attack;
+pub mod berserk;
 pub mod bot;
 pub mod bridge;
 pub mod buff;

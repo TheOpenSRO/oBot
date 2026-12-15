@@ -22,6 +22,7 @@
 //! so a recorded session replays to the same actions.
 
 pub mod behaviour;
+pub mod berserk;
 pub mod buffs;
 pub mod engine;
 pub mod hunt;
@@ -33,10 +34,12 @@ pub mod place;
 pub mod protect;
 pub mod revive;
 pub mod route;
+pub mod time_limit;
 pub mod town;
 pub mod world;
 
 pub use behaviour::{Behaviour, Lane};
+pub use berserk::Berserk;
 pub use buffs::Buffs;
 pub use engine::{Bot, RunState, StepReport};
 pub use hunt::Hunt;
@@ -50,6 +53,7 @@ pub use pets::Pets;
 pub use protect::Protect;
 pub use revive::Revive;
 pub use route::{Finder, Found, Route, WayFinder, Waypoint};
+pub use time_limit::TimeLimit;
 pub use town::{Stock, Town};
 pub use world::Buff;
 pub use world::{

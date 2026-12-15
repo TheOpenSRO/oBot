@@ -155,6 +155,10 @@ answer it, and oBot says that too and plays.
 | `loot.degree_at_least` | Leave equipment under this degree. Needs `game.media`. |
 | `loot.seals` | `true` (the default): a Seal item is picked up whatever `loot.leave` and `loot.degree_at_least` say. |
 | `loot.by` | Who picks up: `"both"` (the default: the character, and the picking pet with `[pets] fetch`), or `"pet"`: the picking pet alone while it is out, and the character only while it is not. Needs `[pets] fetch = true`. |
+| `revive.scroll` | `true`: read a resurrection scroll first, once a death, when the bag holds one. Needs `game.media`. |
+| `revive.wait_seconds` | Lie this many seconds before reviving, for another player to revive the character. |
+| `hunt.berserk` | `true`: go berserk whenever the gauge is full in a fight. |
+| `hunt.return_after_minutes` | After this many minutes, read a return scroll and hunt no more. Potions, buffs and pets go on. |
 | `potions.health_below`, `potions.mana_below` | Drink a health or a mana potion under this percentage; a vigor potion when none of that kind is left. Needs `game.media`, as every `potions` key does. |
 | `potions.vigor_health_below`, `potions.vigor_mana_below` | Drink a vigor potion, which restores both, under this percentage of health or of mana. |
 | `potions.universal_pill` | `true`: take a Universal pill while frozen, frostbitten, shocked, burning, poisoned or a zombie. |

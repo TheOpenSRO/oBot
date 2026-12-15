@@ -101,6 +101,13 @@ pub enum GameEvent {
         /// The mask.
         mask: u32,
     },
+    /// The berserk gauge: how many of its five orbs are lit.
+    Berserk {
+        /// The lit orbs.
+        orbs: u8,
+        /// Whether the character is berserk, when the message says.
+        active: Option<bool>,
+    },
     /// A line of chat arrived.
     Chat {
         /// Where it was said.
@@ -538,6 +545,8 @@ pub enum Action {
         /// The pet.
         pet: EntityId,
     },
+    /// Go berserk. The server starts it only with a full gauge.
+    Berserk,
     /// Use a revival potion on a dead pet's item.
     RevivePet {
         /// The inventory slot of the potion.
