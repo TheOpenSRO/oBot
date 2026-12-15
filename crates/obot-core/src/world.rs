@@ -5,6 +5,7 @@
 //! translates the game's messages into them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use crate::link::GameEvent;
 
@@ -115,6 +116,33 @@ pub struct Entity {
     pub alive: bool,
 }
 
+/// A lasting effect of a skill on a body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Buff {
+    /// The skill.
+    pub skill: i64,
+    /// What its end will name it by.
+    pub token: u32,
+    /// When it ends, on the clock [`World::advance`] is given; `None` for
+    /// no end, and for one that started before the clock was known.
+    pub ends_at: Option<Duration>,
+}
+
+/// Moves `from` towards `to` by `distance` on the ground, and no further
+/// than `to`.
+fn towards(from: Position, to: Position, distance: f32) -> Position {
+    let length = (to.x - from.x).hypot(to.z - from.z);
+    if length <= distance || length <= f32::EPSILON {
+        return to;
+    }
+    let part = distance / length;
+    Position {
+        x: from.x + (to.x - from.x) * part,
+        y: from.y + (to.y - from.y) * part,
+        z: from.z + (to.z - from.z) * part,
+    }
+}
+
 /// What a slot of the character's bag holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemStack {
@@ -178,6 +206,10 @@ pub struct World {
     skills: BTreeSet<i64>,
     skill_points: Option<u32>,
     masteries: BTreeMap<i64, u32>,
+    base_speed: Option<f32>,
+    speeds: BTreeMap<EntityId, f32>,
+    buffs: BTreeMap<EntityId, BTreeMap<u32, Buff>>,
+    clock: Option<Duration>,
     entities: BTreeMap<EntityId, Entity>,
 }
 
@@ -217,8 +249,9 @@ impl World {
     }
 
     /// The character's own position, once known: where the game last
-    /// reported it. While the character walks
-    /// ([`World::destination`]) this is where the walk started.
+    /// reported it, moved along its walk since by [`World::advance`] when
+    /// the character's speed is known ([`World::speed`]). That part is a
+    /// reckoning, and the game's next report replaces it.
     pub fn position(&self) -> Option<Position> {
         self.position
     }
@@ -252,6 +285,58 @@ impl World {
     /// The character's level, once the game has told it.
     pub fn level(&self) -> Option<u32> {
         self.level
+    }
+
+    /// The character's own run speed in world units a second, once known.
+    pub fn speed(&self) -> Option<f32> {
+        self.me
+            .and_then(|me| self.speeds.get(&me).copied())
+            .or(self.base_speed)
+    }
+
+    /// The buffs on a body, as far as the game has told them.
+    pub fn buffs_of(&self, id: EntityId) -> impl Iterator<Item = Buff> + '_ {
+        self.buffs
+            .get(&id)
+            .into_iter()
+            .flat_map(|b| b.values().copied())
+    }
+
+    /// The character's own buffs. None before the game has named the
+    /// character.
+    pub fn buffs(&self) -> impl Iterator<Item = Buff> + '_ {
+        self.me.into_iter().flat_map(|me| self.buffs_of(me))
+    }
+
+    /// Whether the character has a buff of this skill.
+    pub fn has_buff(&self, skill: i64) -> bool {
+        self.buffs().any(|b| b.skill == skill)
+    }
+
+    /// Moves the clock to `now` and every walking body along its walk: the
+    /// character itself, and each body whose walk and speed the game has
+    /// told. A body stops at the end of its walk. The engine calls this
+    /// once a step, with the time it was given.
+    pub fn advance(&mut self, now: Duration) {
+        let Some(before) = self.clock.replace(now) else {
+            return;
+        };
+        let dt = now.saturating_sub(before).as_secs_f32();
+        if dt <= 0.0 {
+            return;
+        }
+        if let (Some(at), Some(to), Some(speed)) = (self.position, self.destination, self.speed()) {
+            if speed > 0.0 {
+                self.position = Some(towards(at, to, speed * dt));
+            }
+        }
+        for entity in self.entities.values_mut() {
+            if let (Some(to), Some(speed)) = (entity.destination, entity.speed) {
+                if speed > 0.0 {
+                    entity.position = towards(entity.position, to, speed * dt);
+                }
+            }
+        }
     }
 
     /// Whether the character knows this skill, as far as the game has told.
@@ -320,6 +405,33 @@ impl World {
             GameEvent::Mana(gauge) => self.mana = Some(*gauge),
             GameEvent::Gold(gold) => self.gold = Some(*gold),
             GameEvent::Level(level) => self.level = Some(*level),
+            GameEvent::Speed(speed) => self.base_speed = Some(*speed),
+            GameEvent::BuffStarted {
+                owner,
+                skill,
+                token,
+                remaining,
+            } => {
+                let ends_at = self.clock.zip(*remaining).map(|(now, left)| now + left);
+                self.buffs.entry(*owner).or_default().insert(
+                    *token,
+                    Buff {
+                        skill: *skill,
+                        token: *token,
+                        ends_at,
+                    },
+                );
+            }
+            GameEvent::BuffEnded { owner, tokens } => {
+                if let Some(buffs) = self.buffs.get_mut(owner) {
+                    for token in tokens {
+                        buffs.remove(token);
+                    }
+                    if buffs.is_empty() {
+                        self.buffs.remove(owner);
+                    }
+                }
+            }
             GameEvent::Skills {
                 known,
                 points,
@@ -391,6 +503,7 @@ impl World {
             | GameEvent::PickUpRefused { .. }
             | GameEvent::ItemUsed { .. }
             | GameEvent::SkillUsed { .. }
+            | GameEvent::SkillRefused { .. }
             | GameEvent::SkillLearnRefused { .. }
             | GameEvent::ItemUseRefused { .. } => {}
             GameEvent::EntityItem { id, item } => {
@@ -407,6 +520,12 @@ impl World {
                 if let Some(entity) = self.entities.get_mut(id) {
                     entity.speed = Some(*speed);
                 }
+                // A character's speed is kept by its id as well: the
+                // character's own is told this way, and it is no body in
+                // its own view.
+                if id.space == IdSpace::Object {
+                    self.speeds.insert(*id, *speed);
+                }
             }
             GameEvent::EntityDied { id } => {
                 if let Some(entity) = self.entities.get_mut(id) {
@@ -415,6 +534,10 @@ impl World {
             }
             GameEvent::EntityGone { id } => {
                 self.entities.remove(id);
+                if Some(*id) != self.me {
+                    self.speeds.remove(id);
+                    self.buffs.remove(id);
+                }
             }
         }
     }
@@ -434,6 +557,126 @@ mod tests {
             frame: "1/2".to_owned(),
             position: at(x),
         }
+    }
+
+    #[test]
+    fn reckons_the_walks_from_the_speeds_it_was_told() {
+        let mut world = World::default();
+        let me = EntityId::object(42);
+        let flat = |x: f32, z: f32| Position { x, y: 0.0, z };
+        world.apply(&GameEvent::SelfId(me));
+        world.apply(&GameEvent::SelfMoved {
+            position: flat(0.0, 0.0),
+        });
+        world.advance(Duration::from_secs(10));
+        world.apply(&GameEvent::SelfMoving {
+            from: flat(0.0, 0.0),
+            to: flat(30.0, 40.0),
+        });
+        // No speed known: the character stays where the walk started.
+        world.advance(Duration::from_secs(11));
+        assert_eq!(world.position(), Some(flat(0.0, 0.0)));
+        assert_eq!(world.speed(), None);
+
+        world.apply(&GameEvent::Speed(10.0));
+        world.advance(Duration::from_secs(12));
+        assert_eq!(world.position(), Some(flat(6.0, 8.0)));
+        // A speed told for the character's own id goes before the base.
+        world.apply(&GameEvent::EntitySpeed {
+            id: me,
+            speed: 20.0,
+        });
+        assert_eq!(world.speed(), Some(20.0));
+        world.advance(Duration::from_secs(13));
+        assert_eq!(world.position(), Some(flat(18.0, 24.0)));
+        // It stops at the end of the walk, and the game's word replaces
+        // the reckoning.
+        world.advance(Duration::from_secs(60));
+        assert_eq!(world.position(), Some(flat(30.0, 40.0)));
+        world.apply(&GameEvent::SelfMoved {
+            position: flat(29.0, 41.0),
+        });
+        world.advance(Duration::from_secs(61));
+        assert_eq!(world.position(), Some(flat(29.0, 41.0)));
+
+        // A monster walks at the speed told for it; one with no speed told
+        // stays.
+        for raw in [1, 2] {
+            let id = EntityId::monster(raw);
+            world.apply(&GameEvent::EntityAppeared {
+                id,
+                kind: EntityKind::Monster,
+                position: flat(0.0, 0.0),
+            });
+            world.apply(&GameEvent::EntityMoving {
+                id,
+                from: flat(0.0, 0.0),
+                to: flat(0.0, 100.0),
+            });
+        }
+        world.apply(&GameEvent::EntitySpeed {
+            id: EntityId::monster(1),
+            speed: 16.0,
+        });
+        world.advance(Duration::from_secs(63));
+        assert_eq!(
+            world.entity(EntityId::monster(1)).unwrap().position,
+            flat(0.0, 32.0)
+        );
+        assert_eq!(
+            world.entity(EntityId::monster(2)).unwrap().position,
+            flat(0.0, 0.0)
+        );
+        // Time that does not move forward moves nothing.
+        world.advance(Duration::from_secs(62));
+        assert_eq!(
+            world.entity(EntityId::monster(1)).unwrap().position,
+            flat(0.0, 32.0)
+        );
+    }
+
+    #[test]
+    fn keeps_the_buffs_by_body() {
+        let mut world = World::default();
+        let me = EntityId::object(42);
+        let other = EntityId::object(43);
+        let start = |owner, skill, token, secs| GameEvent::BuffStarted {
+            owner,
+            skill,
+            token,
+            remaining: Some(Duration::from_secs(secs)),
+        };
+        // Told before the game names the character: still the character's.
+        world.apply(&start(me, 7, 1, 60));
+        assert!(!world.has_buff(7));
+        world.apply(&GameEvent::SelfId(me));
+        assert!(world.has_buff(7));
+        assert_eq!(world.buffs().next().unwrap().ends_at, None);
+
+        world.advance(Duration::from_secs(100));
+        world.apply(&start(me, 8, 2, 60));
+        world.apply(&start(other, 9, 1, 5));
+        assert_eq!(
+            world
+                .buffs()
+                .map(|b| (b.skill, b.ends_at))
+                .collect::<Vec<_>>(),
+            [(7, None), (8, Some(Duration::from_secs(160)))]
+        );
+        assert!(!world.has_buff(9));
+        assert_eq!(world.buffs_of(other).count(), 1);
+
+        world.apply(&GameEvent::BuffEnded {
+            owner: me,
+            tokens: vec![1, 5],
+        });
+        assert!(!world.has_buff(7) && world.has_buff(8));
+        // A body that leaves takes its buffs along; the character's own
+        // stay.
+        world.apply(&GameEvent::EntityGone { id: other });
+        world.apply(&GameEvent::EntityGone { id: me });
+        assert_eq!(world.buffs_of(other).count(), 0);
+        assert!(world.has_buff(8));
     }
 
     #[test]

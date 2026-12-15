@@ -115,6 +115,7 @@ impl<L: GameLink> Bot<L> {
             }
             report.events += 1;
         }
+        self.world.advance(now);
 
         if self.state != RunState::Running || !self.world.in_world() {
             return Ok(report);

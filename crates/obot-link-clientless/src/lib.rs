@@ -25,7 +25,9 @@
 //! the ground and picks them up ([`ground`]). It keeps the character's own
 //! health, mana, gold, level and bag current, and uses an item from the bag
 //! ([`own`]). It tells which skills the character knows, learns one and uses
-//! one on a monster ([`skill`]). Pets
+//! one on a monster or on the character itself ([`skill`]). It follows the
+//! buffs and the run speeds of the bodies in view, the character's own
+//! included ([`buff`]). Pets
 //! and every other kind of body are not seen yet. It counts every message it does not understand
 //! ([`ClientlessLink::unhandled`]) so the next ones to add are visible.
 //!
@@ -38,6 +40,7 @@
 //! say where it has the character.
 
 pub mod attack;
+pub mod buff;
 pub mod codec;
 pub mod frame;
 pub mod ground;

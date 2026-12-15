@@ -9,6 +9,8 @@
 //! at a time, each added together with the link code that produces or
 //! performs it, so nothing in it is a guess about the game.
 
+use std::time::Duration;
+
 use std::collections::VecDeque;
 use std::fmt;
 
@@ -69,6 +71,36 @@ pub enum GameEvent {
         slot: u8,
         /// What it holds now.
         stack: Option<ItemStack>,
+    },
+    /// The character's own run speed when nothing says otherwise, in world
+    /// units a second. A speed told for the character's id
+    /// ([`GameEvent::EntitySpeed`]) goes before it.
+    Speed(f32),
+    /// A lasting effect of a skill started on a body, the character's own
+    /// included.
+    BuffStarted {
+        /// The body.
+        owner: EntityId,
+        /// The skill.
+        skill: i64,
+        /// What the end will name it by.
+        token: u32,
+        /// How long it lasts from now; `None` for no end.
+        remaining: Option<Duration>,
+    },
+    /// Lasting effects on a body ended.
+    BuffEnded {
+        /// The body.
+        owner: EntityId,
+        /// The tokens of the ones that ended.
+        tokens: Vec<u32>,
+    },
+    /// The game refused a skill the character was to use on itself.
+    SkillRefused {
+        /// The skill.
+        skill: i64,
+        /// Why, in the game's own words.
+        reason: String,
     },
     /// What the character has of skills, whole.
     Skills {
@@ -263,6 +295,11 @@ pub enum Action {
         skill: i64,
         /// The body to use it on.
         target: EntityId,
+    },
+    /// Use a skill on the character itself.
+    CastSkill {
+        /// The skill's id in the game's skill table.
+        skill: i64,
     },
     /// Learn a skill.
     LearnSkill {

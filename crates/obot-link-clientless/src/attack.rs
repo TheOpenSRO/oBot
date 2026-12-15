@@ -65,6 +65,9 @@ pub struct AttackResult {
     /// The skill a blow came from; `None` for a plain swing, for a refusal
     /// and from a server that does not say.
     pub skill: Option<u32>,
+    /// Whether the result answers a skill the character used on itself:
+    /// the server repeats the request's kind of target, and this is "none".
+    pub self_cast: bool,
 }
 
 /// Decodes an [`op::RESULT`].
@@ -95,6 +98,7 @@ pub fn decode_result(data: &[u8]) -> Result<AttackResult, CodecError> {
         monster: (rest.len() >= 42).then(|| i64_at(34)).filter(|id| *id != 0),
         exp_gained: if rest.len() >= 51 { i64_at(43) } else { 0 },
         skill: crate::skill::skill_of_blow(rest),
+        self_cast: rest.len() >= 43 && rest[42] == 0,
     })
 }
 
@@ -118,7 +122,7 @@ pub(crate) mod tests {
         buf[32] = u8::from(r.player_critical);
         out.extend_from_slice(&buf);
         out.extend_from_slice(&r.monster.unwrap_or(0).to_le_bytes());
-        out.push(1);
+        out.push(u8::from(!r.self_cast));
         out.extend_from_slice(&r.exp_gained.to_le_bytes());
         out.extend_from_slice(&0i64.to_le_bytes());
         if let Some(skill) = r.skill {
@@ -141,6 +145,7 @@ pub(crate) mod tests {
             monster: Some(monster),
             exp_gained: 0,
             skill: None,
+            self_cast: false,
         }
     }
 
@@ -168,6 +173,7 @@ pub(crate) mod tests {
             player_critical: true,
             exp_gained: 40,
             skill: None,
+            self_cast: false,
             monster_died: true,
             ..blow(9, 55, 0)
         };
@@ -182,6 +188,18 @@ pub(crate) mod tests {
         assert_eq!(decode_result(&result_bytes(&named)).unwrap(), named);
         let bare = refusal(None, "malformed request");
         assert_eq!(decode_result(&result_bytes(&bare)).unwrap(), bare);
+    }
+
+    #[test]
+    fn tells_the_answer_to_a_skill_on_oneself() {
+        let own = AttackResult {
+            self_cast: true,
+            ..refusal(None, "not enough mana")
+        };
+        assert_eq!(decode_result(&result_bytes(&own)).unwrap(), own);
+        // The oldest form of the result says nothing of the kind.
+        let bytes = result_bytes(&own);
+        assert!(!decode_result(&bytes[..bytes.len() - 17]).unwrap().self_cast);
     }
 
     #[test]
@@ -201,6 +219,7 @@ pub(crate) mod tests {
             player_critical: true,
             exp_gained: 40,
             skill: None,
+            self_cast: false,
             ..blow(9, 55, 3)
         };
         let bytes = result_bytes(&sent);

@@ -23,9 +23,18 @@
 //! skill from a refused attack by the server's words, which is a reading of
 //! its own: the result does not name the skill.
 //!
-//! What it does not know: how far the character's blow reaches. That needs
-//! the sizes of both bodies and the weapon's range, which no link reports
-//! yet. So it walks to the monster's own point, where every reach holds.
+//! - A blow reaches when the distance on the ground is within the two
+//!   bodies' radii and the weapon's range, with 2 units to spare; a player
+//!   character's radius is 4 (`server/internal/combat/reach.go`).
+//! - For 6 seconds after it arrives in the world a character can attack
+//!   nothing (`arrival.go`).
+//!
+//! What it does not know: the monster's radius and the weapon's range,
+//! which are in the game's tables. So it walks to the monster's own point,
+//! and takes [`NEAR`], what the rule gives with both at nothing, as the
+//! distance at which a blow surely reaches. While the world has the
+//! character still on its way and further off than that, it does not ask.
+//! With a bow it walks closer than it would have to.
 //! The waiting times below are this behaviour's own choices.
 
 use std::time::Duration;
@@ -40,6 +49,17 @@ pub const RETRY: Duration = Duration::from_secs(1);
 /// How long after a blow the fight is taken to be going on by itself.
 pub const ENGAGED: Duration = Duration::from_secs(5);
 
+/// The distance on the ground at which a blow surely reaches: a player
+/// character's radius of 4 and the 2 units the server allows.
+pub const NEAR: f32 = 6.0;
+
+/// How long after an arrival in the world nothing can be attacked.
+pub const ARRIVAL_GUARD: Duration = Duration::from_secs(6);
+
+/// How long a walk that was asked may take to show in the world before it
+/// is asked again.
+const WALK_PATIENCE: Duration = Duration::from_secs(2);
+
 /// How long a skill is left alone after the server said it is not ready or
 /// cannot be paid for.
 pub const COOLING: Duration = Duration::from_secs(2);
@@ -50,7 +70,7 @@ const WAIT_REFUSALS: [&str; 3] = ["skill on cooldown", "not enough mana", "not e
 
 /// The refusals after which a skill is set aside: the character does not
 /// have it, or cannot use it as it is equipped.
-const DROP_REFUSALS: [&str; 6] = [
+pub(crate) const DROP_REFUSALS: [&str; 6] = [
     "skill not known",
     "no such skill",
     "you cannot use this skill",
@@ -101,6 +121,12 @@ pub struct Hunt {
     skills: Vec<SkillSlot>,
     /// The skill last asked for and not heard about since.
     asked_skill: Option<i64>,
+    /// When the last walk was asked.
+    walked_at: Option<Duration>,
+    /// The character arrived in the world since the last decision.
+    arrived: bool,
+    /// Nothing is asked of the server's fighting before this time.
+    guard_until: Option<Duration>,
 }
 
 impl Hunt {
@@ -153,6 +179,7 @@ impl Hunt {
     fn forget_target(&mut self) {
         self.target = None;
         self.walked_to = None;
+        self.walked_at = None;
         self.asked_at = None;
         self.landed = false;
         self.landed_at = None;
@@ -215,8 +242,15 @@ impl Behaviour for Hunt {
                 if self.asked_skill == Some(*skill) {
                     self.asked_skill = None;
                 }
-                if let Some(slot) = self.skills.iter_mut().find(|s| s.id == *skill) {
-                    slot.news = Some(SkillNews::Used);
+                match self.skills.iter_mut().find(|s| s.id == *skill) {
+                    Some(slot) => slot.news = Some(SkillNews::Used),
+                    // A skill that is not this behaviour's, a buff for one:
+                    // the server's own swinging may have ended with it, so
+                    // the fight is asked for again.
+                    None => {
+                        self.landed = false;
+                        self.landed_at = None;
+                    }
                 }
             }
             GameEvent::AttackRefused { reason, .. } => {
@@ -236,7 +270,11 @@ impl Behaviour for Hunt {
                     }
                 }
             }
-            GameEvent::EnteredWorld { .. } | GameEvent::LeftWorld | GameEvent::Disconnected => {
+            GameEvent::EnteredWorld { .. } => {
+                self.forget_target();
+                self.arrived = true;
+            }
+            GameEvent::LeftWorld | GameEvent::Disconnected => {
                 self.forget_target();
             }
             _ => {}
@@ -244,6 +282,9 @@ impl Behaviour for Hunt {
     }
 
     fn decide(&mut self, world: &World, now: Duration) -> Option<Action> {
+        if std::mem::take(&mut self.arrived) {
+            self.guard_until = Some(now + ARRIVAL_GUARD);
+        }
         let me = world.position()?;
         if let Some(id) = self.target {
             if !world.entity(id).is_some_and(|e| e.alive) {
@@ -270,6 +311,7 @@ impl Behaviour for Hunt {
                 .is_none_or(|to| flat_distance(to, point) > SAME_POINT)
         {
             self.walked_to = Some(point);
+            self.walked_at = Some(now);
             // The character keeps its own height: the monster's is not a
             // height to walk to.
             return Some(Action::MoveTo(Position {
@@ -277,6 +319,32 @@ impl Behaviour for Hunt {
                 y: me.y,
                 z: point.z,
             }));
+        }
+        if self.guard_until.is_some_and(|until| now < until) {
+            return None;
+        }
+        // With the character's speed known the world follows its walk, and
+        // nothing is asked from further off than a blow surely reaches
+        // while it is still on its way.
+        if !engaged && world.speed().is_some() {
+            if let Some(to) = self.walked_to {
+                let on_the_way = flat_distance(me, to) > SAME_POINT;
+                let far = flat_distance(me, world.entity(id)?.position) > NEAR;
+                if on_the_way && far {
+                    // A walk the world does not show was not taken, or was
+                    // cut short: it is asked again.
+                    let shown = world
+                        .destination()
+                        .is_some_and(|d| flat_distance(d, to) <= SAME_POINT);
+                    let waited = self
+                        .walked_at
+                        .is_none_or(|at| now.saturating_sub(at) >= WALK_PATIENCE);
+                    if !shown && waited {
+                        self.walked_to = None;
+                    }
+                    return None;
+                }
+            }
         }
         if self
             .asked_at
@@ -362,6 +430,94 @@ mod tests {
         assert_eq!(hunt.decide(&world, secs(0.1)), Some(Action::Attack(near)));
         assert_eq!(hunt.decide(&world, secs(0.5)), None);
         assert_eq!(hunt.decide(&world, secs(1.1)), Some(Action::Attack(near)));
+    }
+
+    #[test]
+    fn with_its_speed_known_it_asks_only_once_it_is_near() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 100.0, 0.0);
+        world.apply(&GameEvent::Speed(10.0));
+        world.advance(secs(0.0));
+        let mut hunt = Hunt::any();
+        let walk = hunt.decide(&world, secs(0.0));
+        let Some(Action::MoveTo(to)) = walk else {
+            panic!("no walk: {walk:?}");
+        };
+        // The game takes the walk, and the world follows it.
+        world.apply(&GameEvent::SelfMoving {
+            from: world.position().unwrap(),
+            to,
+        });
+        for tenth in 1..94 {
+            let now = secs(tenth as f32 / 10.0);
+            world.advance(now);
+            assert_eq!(hunt.decide(&world, now), None, "asked at {now:?}");
+        }
+        // 94 units walked: 6 from the monster.
+        world.advance(secs(9.45));
+        assert_eq!(hunt.decide(&world, secs(9.45)), Some(Action::Attack(wolf)));
+    }
+
+    #[test]
+    fn a_walk_the_world_does_not_show_is_asked_again() {
+        let mut world = world_at(0.0, 0.0);
+        monster(&mut world, 1, "Wolf", 100.0, 0.0);
+        world.apply(&GameEvent::Speed(10.0));
+        let mut hunt = Hunt::any();
+        assert!(matches!(
+            hunt.decide(&world, secs(0.0)),
+            Some(Action::MoveTo(_))
+        ));
+        // The game says nothing about the walk.
+        assert_eq!(hunt.decide(&world, secs(1.0)), None);
+        assert_eq!(hunt.decide(&world, secs(2.1)), None);
+        assert!(matches!(
+            hunt.decide(&world, secs(2.2)),
+            Some(Action::MoveTo(_))
+        ));
+    }
+
+    #[test]
+    fn asks_nothing_of_the_fight_for_a_while_after_an_arrival() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 3.0, 0.0);
+        let mut hunt = Hunt::any();
+        hunt.on_event(
+            &world,
+            &GameEvent::EnteredWorld {
+                zone: "field".to_owned(),
+                frame: String::new(),
+                position: at(0.0, 0.0),
+            },
+        );
+        // The walk is asked at once; the attack waits.
+        assert!(matches!(
+            hunt.decide(&world, secs(10.0)),
+            Some(Action::MoveTo(_))
+        ));
+        assert_eq!(hunt.decide(&world, secs(10.1)), None);
+        assert_eq!(hunt.decide(&world, secs(15.9)), None);
+        assert_eq!(hunt.decide(&world, secs(16.0)), Some(Action::Attack(wolf)));
+    }
+
+    #[test]
+    fn a_skill_that_is_not_its_own_makes_it_ask_for_the_fight_again() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 3.0, 0.0);
+        let mut hunt = Hunt::any();
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(hunt.decide(&world, secs(0.1)), Some(Action::Attack(wolf)));
+        hunt.on_event(
+            &world,
+            &GameEvent::AttackLanded {
+                target: wolf,
+                damage: 5,
+                critical: false,
+            },
+        );
+        assert_eq!(hunt.decide(&world, secs(1.5)), None);
+        hunt.on_event(&world, &GameEvent::SkillUsed { skill: 77 });
+        assert_eq!(hunt.decide(&world, secs(1.6)), Some(Action::Attack(wolf)));
     }
 
     fn knowing(world: &mut World, skills: &[i64]) {

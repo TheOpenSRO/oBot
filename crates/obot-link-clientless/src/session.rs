@@ -14,6 +14,7 @@ use obot_core::{
 use obot_wire::{Frame, FrameReader, WireError};
 
 use crate::attack;
+use crate::buff;
 use crate::codec::CodecError;
 use crate::frame::{wire_angle_toward, Frame as WorldFrame};
 use crate::ground;
@@ -285,6 +286,7 @@ impl Session {
             current: non_negative(entered.hp),
             max: non_negative(entered.max_hp),
         }));
+        events.push_back(GameEvent::Speed(buff::BASE_RUN_SPEED));
         for other in &entered.others {
             events.push_back(GameEvent::EntityAppeared {
                 id: EntityId::object(other.character_id),
@@ -312,6 +314,7 @@ impl Session {
             bag: BTreeMap::new(),
             pending_uses: VecDeque::new(),
             pending_learns: VecDeque::new(),
+            pending_casts: VecDeque::new(),
             ground: BTreeMap::new(),
             monsters: BTreeMap::new(),
             list_pages: Vec::new(),
@@ -321,6 +324,16 @@ impl Session {
             heading: entered.heading,
             entered,
         })
+    }
+}
+
+/// The body a buff message is about: characters and monsters are numbered
+/// apart.
+fn buff_owner(id: i64, monster: bool) -> EntityId {
+    if monster {
+        EntityId::monster(id)
+    } else {
+        EntityId::object(id)
     }
 }
 
@@ -346,6 +359,9 @@ pub struct ClientlessLink {
     pending_uses: VecDeque<u8>,
     /// The skills asked to be learned and not answered yet, oldest first.
     pending_learns: VecDeque<i64>,
+    /// The skills asked to be used on the character itself and not
+    /// answered yet, oldest first.
+    pending_casts: VecDeque<i64>,
     /// The items on the ground the link has reported.
     ground: BTreeMap<i64, GroundItem>,
     /// The character's name, which an attack request carries.
@@ -581,6 +597,33 @@ impl ClientlessLink {
                     Err(reason) => self.spawn_problem(format!("the bag was refused: {reason}")),
                 }
             }
+            buff::op::START => {
+                let start = buff::decode_start(&frame.data).map_err(decode_failed(frame.opcode))?;
+                let owner = buff_owner(start.owner, start.monster);
+                self.events.push_back(GameEvent::BuffStarted {
+                    owner,
+                    skill: start.skill,
+                    token: start.token,
+                    remaining: start.remaining_ms.map(Duration::from_millis),
+                });
+                self.on_run_speed(owner, start.run_speed as f32);
+            }
+            buff::op::END => {
+                let end = buff::decode_end(&frame.data).map_err(decode_failed(frame.opcode))?;
+                let owner = buff_owner(end.owner, end.monster);
+                if !end.tokens.is_empty() {
+                    self.events.push_back(GameEvent::BuffEnded {
+                        owner,
+                        tokens: end.tokens,
+                    });
+                }
+                self.on_run_speed(owner, end.run_speed as f32);
+            }
+            buff::op::SPEED_CHANGE => {
+                let (id, run) =
+                    buff::decode_speed_change(&frame.data).map_err(decode_failed(frame.opcode))?;
+                self.on_run_speed(EntityId::object(i64::from(id)), run);
+            }
             skill::op::STATE_RESULT => {
                 match skill::decode_state(&frame.data).map_err(decode_failed(frame.opcode))? {
                     Ok(state) => self.events.push_back(GameEvent::Skills {
@@ -783,6 +826,15 @@ impl ClientlessLink {
         self.send(own::op::BAG_LIST, named)
     }
 
+    /// A body's run speed, as a buff message or a speed change tells it. A
+    /// speed that is not above nothing is no speed to walk at, and is left
+    /// out.
+    fn on_run_speed(&mut self, id: EntityId, speed: f32) {
+        if speed > 0.0 && speed.is_finite() {
+            self.events.push_back(GameEvent::EntitySpeed { id, speed });
+        }
+    }
+
     /// Asks for the character's skill state.
     fn ask_skill_state(&mut self) -> Result<(), LinkError> {
         let named =
@@ -858,6 +910,22 @@ impl ClientlessLink {
     /// A blow's outcome, or a refusal. A result that names no monster is
     /// taken to be about the one last attacked.
     fn on_attack_result(&mut self, r: attack::AttackResult) {
+        if r.self_cast {
+            // Answers come in the order of the requests.
+            let Some(skill) = self.pending_casts.pop_front() else {
+                self.count_unhandled(attack::op::RESULT);
+                return;
+            };
+            self.events.push_back(if r.error.is_empty() {
+                GameEvent::SkillUsed { skill }
+            } else {
+                GameEvent::SkillRefused {
+                    skill,
+                    reason: r.error,
+                }
+            });
+            return;
+        }
         let raw = r.monster.or(self.attack_target);
         if !r.error.is_empty() {
             self.events.push_back(GameEvent::AttackRefused {
@@ -1335,6 +1403,13 @@ impl GameLink for ClientlessLink {
                 self.attack_target = Some(target.raw);
                 self.send(skill::op::USE, payload)
             }
+            Action::CastSkill { skill } => {
+                let payload = skill::cast_request(&self.character, skill)
+                    .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.send(skill::op::USE, payload)?;
+                self.pending_casts.push_back(skill);
+                Ok(())
+            }
             Action::LearnSkill { skill } => {
                 let payload = skill::learn_request(&self.character, skill)
                     .map_err(|e| LinkError::Failed(e.to_string()))?;
@@ -1537,6 +1612,7 @@ mod tests {
                     current: 180,
                     max: 200,
                 }),
+                GameEvent::Speed(50.0),
                 GameEvent::EntityAppeared {
                     id: EntityId::object(77),
                     kind: EntityKind::Player,
@@ -1591,7 +1667,7 @@ mod tests {
             loopback.push_event(event);
         }
         let mut bot = Bot::new(loopback);
-        assert_eq!(bot.step(Duration::ZERO).unwrap().events, 5);
+        assert_eq!(bot.step(Duration::ZERO).unwrap().events, 6);
         let world = bot.world();
         assert!(world.connected() && world.in_world());
         assert_eq!(world.zone(), "testzone");
@@ -1856,7 +1932,7 @@ mod tests {
         let at = |x, y, z| Position { x, y, z };
         let dana = EntityId::object(77);
         assert_eq!(
-            events[3..],
+            events[4..],
             [
                 GameEvent::SelfId(EntityId::object(42)),
                 GameEvent::EntityAppeared {
@@ -1909,7 +1985,7 @@ mod tests {
         let mut link = session.enter_world("Bo").unwrap();
         let events = drain(&mut link);
         assert_eq!(
-            events[3..],
+            events[4..],
             [
                 GameEvent::SelfId(EntityId::object(42)),
                 GameEvent::EntityGone {
@@ -1953,7 +2029,7 @@ mod tests {
         link.set_ref_types(Box::new(crate::spawn::tests::types()));
         let events = drain(&mut link);
         assert_eq!(
-            events[3..],
+            events[4..],
             [
                 GameEvent::EntityAppeared {
                     id: EntityId::object(7),
@@ -2044,7 +2120,7 @@ mod tests {
         };
         let health = |id, health| GameEvent::EntityHealth { id, health };
         assert_eq!(
-            events[3..],
+            events[4..],
             [
                 appeared(wolf, at(10.0, 1.0, 20.0)),
                 named(wolf, "Wolf"),
@@ -2110,7 +2186,7 @@ mod tests {
         let events = drain(&mut link);
         let bear = EntityId::monster(2);
         assert_eq!(
-            events[9..],
+            events[10..],
             [
                 GameEvent::EntityGone {
                     id: EntityId::monster(1)
@@ -2279,7 +2355,7 @@ mod tests {
         let events = drain(&mut link);
         let bear = EntityId::monster(2);
         assert_eq!(
-            events[6..],
+            events[7..],
             [
                 GameEvent::EnteredWorld {
                     zone: "town".to_owned(),
@@ -2393,7 +2469,7 @@ mod tests {
             },
         };
         assert_eq!(
-            before[3..],
+            before[4..],
             [
                 on_ground(coin, 1.0, 2.0),
                 GameEvent::EntityItem {
@@ -2435,6 +2511,114 @@ mod tests {
         assert_eq!(
             received.last().unwrap().data,
             ground::pick_up_request("Bo", 6).unwrap()
+        );
+    }
+
+    #[test]
+    fn follows_buffs_and_speeds_and_uses_a_skill_on_the_character_itself() {
+        use crate::attack::tests::{blow, refusal, result_bytes};
+        use crate::buff::tests::{end_bytes, start_bytes};
+        let start = buff::Start {
+            owner: 42,
+            monster: false,
+            skill: 77,
+            token: 5,
+            remaining_ms: Some(59_000),
+            run_speed: 65,
+        };
+        let end = buff::End {
+            owner: 42,
+            monster: false,
+            tokens: vec![5],
+            run_speed: 50,
+        };
+        let bare_speed = buff::End {
+            owner: 7,
+            monster: true,
+            tokens: vec![],
+            run_speed: 80,
+        };
+        let mut change = 42u32.to_le_bytes().to_vec();
+        change.extend_from_slice(&16.0f32.to_le_bytes());
+        change.extend_from_slice(&0.0f32.to_le_bytes());
+        let own = |r: attack::AttackResult| attack::AttackResult {
+            self_cast: true,
+            ..r
+        };
+        let server = serve(vec![
+            (
+                op::START,
+                vec![
+                    Frame::new(op::START_RESULT, vec![1]),
+                    Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+                    Frame::new(buff::op::START, start_bytes(&start, 60_000)),
+                    Frame::new(buff::op::END, end_bytes(&end)),
+                    Frame::new(buff::op::END, end_bytes(&bare_speed)),
+                    // A run speed of nothing is left out.
+                    Frame::new(buff::op::SPEED_CHANGE, change),
+                ],
+            ),
+            (
+                skill::op::USE,
+                vec![
+                    Frame::new(
+                        attack::op::RESULT,
+                        result_bytes(&own(refusal(None, "not enough mana"))),
+                    ),
+                    Frame::new(attack::op::RESULT, result_bytes(&own(blow(0, 0, 0)))),
+                ],
+            ),
+            (skill::op::USE, vec![]),
+        ]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        link.act(Action::CastSkill { skill: 77 }).unwrap();
+        link.act(Action::CastSkill { skill: 78 }).unwrap();
+        let events = drain(&mut link);
+        let me = EntityId::object(42);
+        assert_eq!(
+            events[2..],
+            [
+                GameEvent::Health(Gauge {
+                    current: u32::try_from(link.entered().hp).unwrap(),
+                    max: u32::try_from(link.entered().max_hp).unwrap(),
+                }),
+                GameEvent::Speed(50.0),
+                GameEvent::BuffStarted {
+                    owner: me,
+                    skill: 77,
+                    token: 5,
+                    remaining: Some(Duration::from_secs(59)),
+                },
+                GameEvent::EntitySpeed {
+                    id: me,
+                    speed: 65.0
+                },
+                GameEvent::BuffEnded {
+                    owner: me,
+                    tokens: vec![5],
+                },
+                GameEvent::EntitySpeed {
+                    id: me,
+                    speed: 50.0
+                },
+                GameEvent::EntitySpeed {
+                    id: EntityId::monster(7),
+                    speed: 80.0
+                },
+                GameEvent::SkillRefused {
+                    skill: 77,
+                    reason: "not enough mana".to_owned(),
+                },
+                GameEvent::SkillUsed { skill: 78 },
+                GameEvent::Disconnected,
+            ]
+        );
+        assert!(link.unhandled().is_empty());
+        let received = server.handle.join().unwrap();
+        assert_eq!(
+            received.last().unwrap().data,
+            skill::cast_request("Bo", 78).unwrap()
         );
     }
 
@@ -2661,7 +2845,7 @@ mod tests {
             }
         }
         assert_eq!(
-            before[3..],
+            before[4..],
             [
                 hp(60),
                 mp.clone(),

@@ -12,8 +12,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use obot_core::{
-    Action, Behaviour, Bot, EntityId, EntityKind, GameEvent, GameLink, Gauge, Hunt, IdSpace, Lane,
-    Loot, Position, Protect, World,
+    Action, Behaviour, Bot, Buffs, EntityId, EntityKind, GameEvent, GameLink, Gauge, Hunt, IdSpace,
+    Lane, Loot, Position, Protect, World,
 };
 use obot_data::{Media, ObjectTable};
 use obot_link_clientless::spawn::RefTypes;
@@ -84,7 +84,8 @@ fn usage() -> String {
          obot login --user NAME [--addr HOST:PORT] [--character NAME]\n           \
          [--register] [--stay SECONDS] [--timeout SECONDS] [--walk DX,DZ]\n           \
          [--media PATH] [--hunt NAME] [--loot]\n           \
-         [--potions PERCENT] [--skill ID[:SECONDS]]... [--learn ID]...\n\n  \
+         [--potions PERCENT] [--skill ID[:SECONDS]]... [--learn ID]...\n           \
+         [--buff ID]...\n\n  \
          --addr       the server (default 127.0.0.1:15779)\n  \
          --user       the account\n  \
          --character  enter the world as this character; without it, the\n               \
@@ -106,14 +107,16 @@ fn usage() -> String {
          The id is the skill's in the game's skill table. SECONDS is its reuse\n               \
          time, if you know it; without it oBot asks and takes the server's no.\n               \
          Give the flag again for more skills, the one you prefer first\n  \
-         --learn      learn this skill on arrival. Give it again for more\n\n  \
+         --learn      learn this skill on arrival. Give it again for more\n  \
+         --buff       keep this skill's buff on the character: use the skill on\n               \
+         the character itself whenever its buff is missing. Give it again for more\n\n  \
          The password is read from the {PASSWORD_VAR} environment variable, or,\n  \
          when that is not set, from the first line of standard input. It is\n  \
          never taken from the command line.\n\n\
          obot data --media PATH\n\n  \
          --media      the Media.pk2 of your own game files. oBot ships no game\n               \
          data: it reads yours, and prints how many object rows it found.\n\n\
-         In the world the character can walk, stop, fight monsters with and without skills, learn a skill, pick items up and drink potions: this build performs no\nother action yet.",
+         In the world the character can walk, stop, fight monsters with and without skills, keep its buffs up, learn a skill, pick items up and drink potions: this build performs no\nother action yet.",
         version_line()
     )
 }
@@ -186,7 +189,7 @@ impl Behaviour for Narrator {
         0
     }
 
-    fn on_event(&mut self, _world: &World, event: &GameEvent) {
+    fn on_event(&mut self, world: &World, event: &GameEvent) {
         match event {
             GameEvent::AttackLanded {
                 target,
@@ -255,6 +258,26 @@ impl Behaviour for Narrator {
                 println!("the character knows {list} and has {points} skill point(s)");
             }
             GameEvent::SkillUsed { skill } => println!("used skill {skill}"),
+            GameEvent::SkillRefused { skill, reason } => {
+                println!("the server refused skill {skill} on the character: {reason}");
+            }
+            GameEvent::BuffStarted {
+                owner,
+                skill,
+                remaining,
+                ..
+            } if Some(*owner) == world.me() => {
+                let lasts = remaining.map_or(String::new(), |r| {
+                    format!(", {:.0} s left", r.as_secs_f32())
+                });
+                println!("the character has the buff of skill {skill}{lasts}");
+            }
+            GameEvent::BuffEnded { owner, tokens } if Some(*owner) == world.me() => {
+                println!("{} buff(s) of the character ended", tokens.len());
+            }
+            GameEvent::EntitySpeed { id, speed } if Some(*id) == world.me() => {
+                println!("the character's run speed is {speed:.0}");
+            }
             GameEvent::SkillLearned { skill } => println!("learned skill {skill}"),
             GameEvent::SkillLearnRefused { skill, reason } => {
                 let skill = skill.map_or(String::new(), |s| format!(" skill {s}"));
@@ -287,6 +310,7 @@ fn action_words(action: &Action) -> String {
         Action::UseSkill { skill, target } => {
             format!("use skill {skill} on {}", id_words(*target))
         }
+        Action::CastSkill { skill } => format!("use skill {skill} on the character"),
         Action::LearnSkill { skill } => format!("learn skill {skill}"),
         other => format!("{other:?}"),
     }
@@ -357,6 +381,8 @@ struct LoginArgs {
     skills: Vec<(i64, Option<Duration>)>,
     /// The skills to learn on arrival.
     learn: Vec<i64>,
+    /// The skills whose buffs to keep on the character.
+    buffs: Vec<i64>,
 }
 
 /// Reads `--skill`'s value: an id, or an id and its reuse time in seconds.
@@ -417,6 +443,7 @@ impl LoginArgs {
         let mut potions = None;
         let mut skills = Vec::new();
         let mut learn = Vec::new();
+        let mut buffs = Vec::new();
 
         let mut it = args.iter();
         while let Some(flag) = it.next() {
@@ -437,14 +464,18 @@ impl LoginArgs {
                 "--hunt" => hunt = Some(value()?),
                 "--loot" => loot = true,
                 "--skill" => skills.push(skill_arg(&value()?)?),
-                "--learn" => {
+                "--learn" | "--buff" => {
                     let text = value()?;
-                    learn.push(
-                        text.parse()
-                            .ok()
-                            .filter(|id| *id > 0)
-                            .ok_or_else(|| format!("--learn takes a skill id, not '{text}'"))?,
-                    );
+                    let id = text
+                        .parse()
+                        .ok()
+                        .filter(|id| *id > 0)
+                        .ok_or_else(|| format!("{flag} takes a skill id, not '{text}'"))?;
+                    if flag == "--learn" {
+                        learn.push(id);
+                    } else {
+                        buffs.push(id);
+                    }
                 }
                 "--potions" => {
                     let text = value()?;
@@ -486,6 +517,7 @@ impl LoginArgs {
             potions,
             skills,
             learn,
+            buffs,
         })
     }
 }
@@ -600,7 +632,15 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
         println!("asked to learn skill {skill}");
     }
     // Whether the bot acts by itself.
-    let acting = args.hunt.is_some() || args.loot || args.potions.is_some();
+    let acting =
+        args.hunt.is_some() || args.loot || args.potions.is_some() || !args.buffs.is_empty();
+    if !args.buffs.is_empty() {
+        let mut buffs = Buffs::new();
+        for id in &args.buffs {
+            buffs = buffs.with_skill(*id);
+        }
+        bot.add_behaviour(Box::new(buffs));
+    }
     if let Some(name) = &args.hunt {
         let mut hunt = if name.eq_ignore_ascii_case("any") {
             Hunt::any()
@@ -879,6 +919,7 @@ mod tests {
                 potions: None,
                 skills: vec![],
                 learn: vec![],
+                buffs: vec![],
             }
         );
     }

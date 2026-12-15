@@ -16,9 +16,13 @@
 //! - A learn names the skill; the answer is yes, or no with a reason.
 //!   Answers come in the order of the requests.
 //!
-//! Only a use on a monster is written here. A skill on oneself, on another
-//! player or on a point of the ground is asked with more fields, which this
-//! link does not send yet.
+//! - A use may end with the kind of its target: 0 for none, which is how a
+//!   skill is used on the character itself; 1 for a monster, which is also
+//!   what a use without the byte means. The answer repeats a kind that is
+//!   not 1 ([`crate::attack::AttackResult::self_cast`]).
+//!
+//! A skill on another player or on a point of the ground is asked with more
+//! fields, which this link does not send yet.
 
 use crate::codec::{put_string, CodecError, Reader};
 
@@ -50,6 +54,14 @@ pub fn use_request(character: &str, skill: i64, monster: i64) -> Result<Vec<u8>,
     put_string(&mut out, character)?;
     out.extend_from_slice(&skill.to_le_bytes());
     out.extend_from_slice(&monster.to_le_bytes());
+    Ok(out)
+}
+
+/// The request to use a skill on the character itself.
+pub fn cast_request(character: &str, skill: i64) -> Result<Vec<u8>, CodecError> {
+    let mut out = use_request(character, skill, 0)?;
+    // The target's kind: none.
+    out.push(0);
     Ok(out)
 }
 
@@ -245,8 +257,11 @@ pub(crate) mod tests {
         let mut want = vec![2, 0, b'B', b'o'];
         want.extend_from_slice(&9i64.to_le_bytes());
         assert_eq!(learn_request("Bo", 9).unwrap(), want);
+        let mut cast = want.clone();
         want.extend_from_slice(&41i64.to_le_bytes());
         assert_eq!(use_request("Bo", 9, 41).unwrap(), want);
+        cast.extend_from_slice(&[0; 9]);
+        assert_eq!(cast_request("Bo", 9).unwrap(), cast);
     }
 
     #[test]
