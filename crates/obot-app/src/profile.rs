@@ -68,6 +68,45 @@
 
 use serde::Deserialize;
 
+/// A JSON value as TOML; None for null. See [`Profile::text_of`].
+fn toml_of(value: &serde_json::Value) -> Result<Option<toml::Value>, String> {
+    use serde_json::Value as J;
+    Ok(Some(match value {
+        J::Null => return Ok(None),
+        J::Bool(b) => toml::Value::Boolean(*b),
+        J::Number(n) => match (n.as_i64(), n.as_f64()) {
+            (Some(i), _) => toml::Value::Integer(i),
+            // Whole and within what a float holds exactly.
+            (None, Some(f)) if f.fract() == 0.0 && f.abs() < 9.0e15 => {
+                toml::Value::Integer(f as i64)
+            }
+            (None, Some(f)) if f.is_finite() => toml::Value::Float(f),
+            _ => {
+                return Err(format!(
+                    "the profile: {n} is not a number a profile can hold"
+                ))
+            }
+        },
+        J::String(s) => toml::Value::String(s.clone()),
+        J::Array(items) => {
+            let mut out = Vec::new();
+            for item in items {
+                out.extend(toml_of(item)?);
+            }
+            toml::Value::Array(out)
+        }
+        J::Object(keys) => {
+            let mut out = toml::Table::new();
+            for (key, item) in keys {
+                if let Some(item) = toml_of(item)? {
+                    out.insert(key.clone(), item);
+                }
+            }
+            toml::Value::Table(out)
+        }
+    }))
+}
+
 /// The address a profile without one connects to: OpenSRO's default.
 pub const DEFAULT_ADDR: &str = "127.0.0.1:15779";
 
@@ -470,6 +509,35 @@ impl Profile {
         Ok(profile)
     }
 
+    /// A profile's keys, for a window that edits them: its sections as
+    /// one JSON object, with only what the text holds (no default is
+    /// added). Only the text's TOML is checked; [`Profile::check_text`]
+    /// says whether a bot would take it.
+    pub fn fields_of(text: &str) -> Result<serde_json::Value, String> {
+        let table: toml::Table =
+            toml::from_str(text).map_err(|e| format!("the profile: {}", e.message()))?;
+        serde_json::to_value(&table).map_err(|e| format!("the profile: {e}"))
+    }
+
+    /// The text of a profile from its keys, as [`Profile::fields_of`]
+    /// gives them. A key whose value is null is left out. A number with no
+    /// fraction is written as a whole number: a window's numbers can all
+    /// be fractions, and a key that takes a fraction takes a whole number
+    /// too, while a key that takes a whole number takes no fraction.
+    /// Comments are not kept.
+    pub fn text_of(fields: &serde_json::Value) -> Result<String, String> {
+        let serde_json::Value::Object(sections) = fields else {
+            return Err("the profile's fields are not an object of sections".to_owned());
+        };
+        let mut table = toml::Table::new();
+        for (key, value) in sections {
+            if let Some(value) = toml_of(value)? {
+                table.insert(key.clone(), value);
+            }
+        }
+        toml::to_string(&table).map_err(|e| format!("the profile could not be written: {e}"))
+    }
+
     /// `entry`: whether the profile must say how to reach the world.
     fn check(&self, entry: bool) -> Result<(), String> {
         let named = |what: &str, text: &str| {
@@ -756,6 +824,40 @@ mod tests {
         [potions]
         health_below = 70
     "#;
+
+    #[test]
+    fn a_window_edits_the_keys_and_the_text_follows() {
+        let text = "[hunt]\nmonsters = \"Mangyang\"\narea = { x = 6811.0, y = 1197.0, radius = 40.0 }\n\n[[plugin]]\nwasm = \"p.wasm\"\n";
+        let fields = Profile::fields_of(text).unwrap();
+        assert_eq!(fields["hunt"]["monsters"], "Mangyang");
+        assert_eq!(fields["hunt"]["area"]["x"], 6811.0);
+        // No default is added.
+        assert!(fields.get("loot").is_none());
+        // As a window sends them back: every number a fraction, a key
+        // taken away by null, a section added.
+        let edited = serde_json::json!({
+            "hunt": {"monsters": "Mangyang", "area": {"x": 6811.0, "y": 1197.0, "radius": 40.0}, "skills": null},
+            "loot": {"skip": [4.0, 9.0], "degree_at_least": 8.0},
+            "potions": {"health_below": 60.0},
+            "plugin": [{"wasm": "p.wasm"}]
+        });
+        let text = Profile::text_of(&edited).unwrap();
+        let profile = Profile::parse_embedded(&text, "Bo", Some("m.pk2"), None).unwrap();
+        let loot = profile.loot.unwrap();
+        assert_eq!((loot.skip, loot.degree_at_least), (vec![4, 9], Some(8)));
+        assert_eq!(profile.potions.unwrap().health_below, Some(60));
+        assert_eq!(profile.hunt.unwrap().area.unwrap().radius, 40.0);
+        // What the window does not know of is kept.
+        assert_eq!(profile.plugins.len(), 1);
+        // A fraction stays one; what is not an object is refused.
+        let half = Profile::text_of(
+            &serde_json::json!({"hunt": {"skills": [{"id": 3, "reuse_seconds": 4.5}]}}),
+        )
+        .unwrap();
+        assert!(half.contains("4.5"), "{half}");
+        assert!(Profile::text_of(&serde_json::json!([1])).is_err());
+        assert!(Profile::fields_of("[hunt").is_err());
+    }
 
     #[test]
     fn the_example_for_the_game_is_a_good_profile() {

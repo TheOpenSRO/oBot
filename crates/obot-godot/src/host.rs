@@ -282,6 +282,29 @@ impl Embedded {
     }
 }
 
+/// A profile's keys as JSON, `{"fields": {...}}`, or `{"error": "..."}`
+/// when its text is not TOML. See `Profile::fields_of`.
+pub fn profile_fields(text: &str) -> String {
+    match Profile::fields_of(text) {
+        Ok(fields) => serde_json::json!({ "fields": fields }),
+        Err(why) => serde_json::json!({ "error": why }),
+    }
+    .to_string()
+}
+
+/// A profile's text from its keys as JSON, `{"text": "..."}`, or
+/// `{"error": "..."}`. See `Profile::text_of`.
+pub fn profile_text(fields: &str) -> String {
+    let made = serde_json::from_str::<serde_json::Value>(fields)
+        .map_err(|e| format!("the profile's fields are not JSON: {e}"))
+        .and_then(|fields| Profile::text_of(&fields));
+    match made {
+        Ok(text) => serde_json::json!({ "text": text }),
+        Err(why) => serde_json::json!({ "error": why }),
+    }
+    .to_string()
+}
+
 /// A profile to start from ([`Profile::EMBEDDED_EXAMPLE`]).
 pub fn example_profile() -> &'static str {
     Profile::EMBEDDED_EXAMPLE
@@ -326,6 +349,20 @@ fn skills_line(skills: &[(i64, String, u32)]) -> Option<String> {
 mod tests {
     use super::*;
     use obot_wire::{Frame, FrameReader};
+
+    #[test]
+    fn gives_a_profiles_fields_and_takes_them_back() {
+        let got: serde_json::Value =
+            serde_json::from_str(&profile_fields("[potions]\nhealth_below = 60\n")).unwrap();
+        assert_eq!(got["fields"]["potions"]["health_below"], 60);
+        let back: serde_json::Value =
+            serde_json::from_str(&profile_text(&got["fields"].to_string())).unwrap();
+        assert_eq!(back["text"], "[potions]\nhealth_below = 60\n");
+        let bad: serde_json::Value = serde_json::from_str(&profile_fields("[potions")).unwrap();
+        assert!(bad["error"].as_str().unwrap().starts_with("the profile"));
+        let bad: serde_json::Value = serde_json::from_str(&profile_text("{")).unwrap();
+        assert!(bad["error"].as_str().unwrap().contains("not JSON"));
+    }
 
     #[test]
     fn tells_each_skill_once_at_its_highest_level() {

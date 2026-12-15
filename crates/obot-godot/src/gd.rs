@@ -38,6 +38,23 @@ impl OBotEmbedded {
         GString::from(crate::host::example_profile())
     }
 
+    /// A profile's keys for the game's Macro window, as JSON:
+    /// `{"fields": {section: {key: value}}}` with only what the text
+    /// holds, or `{"error": "..."}` when the text is not TOML.
+    #[func]
+    fn profile_fields(&self, profile: GString) -> GString {
+        GString::from(crate::host::profile_fields(&profile.to_string()).as_str())
+    }
+
+    /// A profile's text from its keys, as `profile_fields` gives them:
+    /// `{"text": "..."}` or `{"error": "..."}`. A null value leaves its key
+    /// out; a number with no fraction is written whole. Comments are not
+    /// kept. `check_profile` says whether a bot would take the text.
+    #[func]
+    fn profile_text(&self, fields: GString) -> GString {
+        GString::from(crate::host::profile_text(&fields.to_string()).as_str())
+    }
+
     /// What is wrong with a profile's text, in one line; empty when
     /// `start` would take it with the same `media` and `data`. It reads
     /// no file and starts nothing.
