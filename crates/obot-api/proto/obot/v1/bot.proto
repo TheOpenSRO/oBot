@@ -1,0 +1,291 @@
+// oBot's API, version 1.
+//
+// One bot is served: one character in one world. Every call needs the
+// token the bot was started with, as the metadata entry
+// "authorization: Bearer TOKEN".
+//
+// Positions and distances are in the game's world units. Ids are the
+// game's own, and are numbered apart by kind: see IdSpace.
+
+syntax = "proto3";
+
+package obot.v1;
+
+service Bot {
+  // What the bot and its character are now.
+  rpc GetStatus(GetStatusRequest) returns (Status);
+  // Lets the bot act by itself. Answers with the status after.
+  rpc Start(StartRequest) returns (Status);
+  // Stops the bot acting by itself. It still follows the game. Answers
+  // with the status after.
+  rpc Stop(StopRequest) returns (Status);
+  // The character's bag.
+  rpc GetInventory(GetInventoryRequest) returns (Inventory);
+  // The bodies in view.
+  rpc ListEntities(ListEntitiesRequest) returns (Entities);
+  // Performs one action with the character, whether or not the bot is
+  // acting by itself.
+  rpc Act(ActRequest) returns (ActResponse);
+  // Everything that happens, from the moment of the call on.
+  rpc WatchEvents(WatchEventsRequest) returns (stream Event);
+}
+
+message GetStatusRequest {}
+message StartRequest {}
+message StopRequest {}
+message GetInventoryRequest {}
+message ListEntitiesRequest {}
+message WatchEventsRequest {}
+message ActResponse {}
+
+// A point in the world.
+message Position {
+  float x = 1;
+  float y = 2;
+  float z = 3;
+}
+
+// A value and its full value.
+message Gauge {
+  uint32 current = 1;
+  uint32 max = 2;
+}
+
+// Which numbering an id belongs to.
+enum IdSpace {
+  ID_SPACE_UNSPECIFIED = 0;
+  // Characters, NPCs and what else shares their numbering.
+  ID_SPACE_OBJECT = 1;
+  ID_SPACE_MONSTER = 2;
+  ID_SPACE_GROUND_ITEM = 3;
+}
+
+message EntityId {
+  IdSpace space = 1;
+  int64 raw = 2;
+}
+
+enum RunState {
+  RUN_STATE_UNSPECIFIED = 0;
+  // The bot follows the game and does nothing by itself.
+  RUN_STATE_STOPPED = 1;
+  RUN_STATE_RUNNING = 2;
+}
+
+// A lasting effect of a skill.
+message Buff {
+  int64 skill = 1;
+  uint32 token = 2;
+  // Seconds left, when the buff has an end and the bot knows it.
+  optional float remaining_seconds = 3;
+}
+
+message Status {
+  RunState state = 1;
+  bool connected = 2;
+  bool in_world = 3;
+  string zone = 4;
+  string frame = 5;
+  // The character's own id, once the game has told it.
+  optional EntityId me = 6;
+  // Where the character is. While it walks this is reckoned from its
+  // speed, and the game's next word replaces it.
+  optional Position position = 7;
+  // Where it was last said to be walking to.
+  optional Position destination = 8;
+  optional Gauge health = 9;
+  optional Gauge mana = 10;
+  optional uint64 gold = 11;
+  optional uint32 level = 12;
+  // Run speed, in world units a second.
+  optional float speed = 13;
+  optional uint32 skill_points = 14;
+  // The ids of the skills the character knows.
+  repeated int64 skills = 15;
+  repeated Buff buffs = 16;
+  // The names of the bot's behaviours, in the order they are asked.
+  repeated string behaviours = 17;
+}
+
+message InventorySlot {
+  uint32 slot = 1;
+  int64 item_id = 2;
+  uint32 quantity = 3;
+}
+
+message Inventory {
+  repeated InventorySlot slots = 1;
+}
+
+enum EntityKind {
+  ENTITY_KIND_UNSPECIFIED = 0;
+  ENTITY_KIND_PLAYER = 1;
+  ENTITY_KIND_MONSTER = 2;
+  ENTITY_KIND_NPC = 3;
+  ENTITY_KIND_GROUND_ITEM = 4;
+  // A pet, a ride or a transport.
+  ENTITY_KIND_COS = 5;
+}
+
+// What an item on the ground is.
+message GroundItem {
+  int64 item_id = 1;
+  uint32 quantity = 2;
+  bool gold = 3;
+  // The character that alone may pick it up, when there is one.
+  optional int64 owner = 4;
+}
+
+// A body in view.
+message Entity {
+  EntityId id = 1;
+  EntityKind kind = 2;
+  optional string name = 3;
+  Position position = 4;
+  optional Position destination = 5;
+  optional Gauge health = 6;
+  optional float speed = 7;
+  bool alive = 8;
+  optional GroundItem item = 9;
+}
+
+message Entities {
+  repeated Entity entities = 1;
+}
+
+message ActRequest {
+  oneof action {
+    // Walk to a point.
+    Position move_to = 1;
+    StopWalking stop_walking = 2;
+    // Attack a body with the plain attack.
+    EntityId attack = 3;
+    // Pick up an item on the ground.
+    EntityId pick_up = 4;
+    UseItem use_item = 5;
+    UseSkill use_skill = 6;
+    CastSkill cast_skill = 7;
+    LearnSkill learn_skill = 8;
+  }
+}
+
+message StopWalking {}
+
+message UseItem {
+  // The bag slot.
+  uint32 slot = 1;
+}
+
+message UseSkill {
+  int64 skill = 1;
+  EntityId target = 2;
+}
+
+// A skill used on the character itself.
+message CastSkill {
+  int64 skill = 1;
+}
+
+message LearnSkill {
+  int64 skill = 1;
+}
+
+message Event {
+  // Counts up by one. A gap means the watcher was too slow and events
+  // were dropped for it.
+  uint64 seq = 1;
+  oneof event {
+    // Something about the character itself or the bot changed: here is
+    // the whole status after.
+    Status status_changed = 10;
+    // The character's bag changed: here it is whole.
+    Inventory inventory_changed = 11;
+    // A body came into view or something about it changed: here it is
+    // after.
+    Entity entity_changed = 12;
+    // A body left the view.
+    EntityId entity_gone = 13;
+    AttackLanded attack_landed = 14;
+    AttackRefused attack_refused = 15;
+    SkillUsed skill_used = 16;
+    SkillRefused skill_refused = 17;
+    SkillLearned skill_learned = 18;
+    SkillLearnRefused skill_learn_refused = 19;
+    PickedUp picked_up = 20;
+    PickUpRefused pick_up_refused = 21;
+    ItemUsed item_used = 22;
+    ItemUseRefused item_use_refused = 23;
+    BuffStarted buff_started = 24;
+    BuffEnded buff_ended = 25;
+    // The bot sent an action by itself.
+    ActionSent action_sent = 26;
+  }
+}
+
+message AttackLanded {
+  EntityId target = 1;
+  uint32 damage = 2;
+  bool critical = 3;
+}
+
+message AttackRefused {
+  optional EntityId target = 1;
+  // Why, in the game's own words.
+  string reason = 2;
+}
+
+message SkillUsed {
+  int64 skill = 1;
+}
+
+message SkillRefused {
+  int64 skill = 1;
+  string reason = 2;
+}
+
+message SkillLearned {
+  int64 skill = 1;
+}
+
+message SkillLearnRefused {
+  optional int64 skill = 1;
+  string reason = 2;
+}
+
+message PickedUp {
+  EntityId id = 1;
+  int64 item_id = 2;
+  uint32 quantity = 3;
+  bool gold = 4;
+}
+
+message PickUpRefused {
+  EntityId id = 1;
+  // Why, in oBot's words for the game's refusal code.
+  string reason = 2;
+}
+
+message ItemUsed {
+  optional uint32 slot = 1;
+}
+
+message ItemUseRefused {
+  optional uint32 slot = 1;
+  string reason = 2;
+}
+
+message BuffStarted {
+  EntityId owner = 1;
+  Buff buff = 2;
+}
+
+message BuffEnded {
+  EntityId owner = 1;
+  repeated uint32 tokens = 2;
+}
+
+message ActionSent {
+  // The behaviour that chose it.
+  string behaviour = 1;
+  ActRequest action = 2;
+}

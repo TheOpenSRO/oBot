@@ -13,6 +13,10 @@ name = "obot"
 path = "src/main.rs"
 
 [dependencies]
+obot-api = { workspace = true }
+obot-app = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
+tonic = "0.12"
 obot-core = { workspace = true }
 obot-data = { workspace = true }
 obot-link-clientless = { workspace = true }

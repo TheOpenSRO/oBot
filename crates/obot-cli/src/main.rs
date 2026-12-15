@@ -11,13 +11,17 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use obot_app::Tables;
 use obot_core::{
     Action, Behaviour, Bot, Buffs, EntityId, EntityKind, GameEvent, GameLink, Gauge, Hunt, IdSpace,
     Lane, Loot, Position, Protect, World,
 };
-use obot_data::{Media, ObjectTable, SkillTable};
-use obot_link_clientless::spawn::RefTypes;
+use obot_data::Media;
 use obot_link_clientless::{ClientError, Session};
+
+mod ctl;
+mod run;
+mod serve;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -46,6 +50,27 @@ fn main() -> ExitCode {
             Err(e) => {
                 eprintln!("obot: {e}\n\n{}", usage());
                 ExitCode::from(2)
+            }
+        },
+        Some("run") => match run::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("obot: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("serve") => match serve::serve(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("obot: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("ctl") => match ctl::ctl(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("obot: {e}");
+                ExitCode::FAILURE
             }
         },
         Some("data") => match &args[1..] {
@@ -78,6 +103,9 @@ fn usage() -> String {
          usage: obot <command>\n\n\
          commands:\n  \
          login     log in to an OpenSRO server without a game client\n  \
+         run       run a bot from a profile file\n  \
+         serve     run a bot from a profile file and serve its API\n  \
+         ctl       ask something of a bot that serve runs\n  \
          data      check that the game's tables can be read from your own files\n  \
          version   print the version and the platform it was built for\n  \
          help      print this text\n\n\
@@ -120,73 +148,30 @@ fn usage() -> String {
          The password is read from the {PASSWORD_VAR} environment variable, or,\n  \
          when that is not set, from the first line of standard input. It is\n  \
          never taken from the command line.\n\n\
+         obot run --profile FILE [--stay SECONDS] [--timeout SECONDS]\n\n  \
+         --profile    a TOML file that says where to play, as whom, and what the\n               \
+         bot does: hunting, skills, buffs, picking up, potions. It holds no\n               \
+         password. docs/PROFILE.md describes it\n  \
+         --stay       seconds to run; without it, until the connection ends\n\n\
+         obot serve --profile FILE [--listen ADDR:PORT] [--stopped]\n           \
+         [--stay SECONDS] [--timeout SECONDS]\n\n  \
+         --listen     where the API is served (default {listen}). A loopback\n               \
+         address only: the API is not encrypted yet\n  \
+         --stopped    the bot follows the game and waits to be started over the API\n\n  \
+         The API is gRPC, obot.v1; docs/API.md describes it. Every call needs the\n  \
+         token in the {token} environment variable, at least 16 characters.\n\n\
+         obot ctl [--api ADDR:PORT] COMMAND\n\n  \
+         status | start | stop | inventory | entities | watch [SECONDS]\n  \
+         walk X,Z | halt | attack MONSTER | skill ID MONSTER | cast ID\n  \
+         learn ID | use SLOT | pickup ITEM\n\n\
          obot data --media PATH\n\n  \
          --media      the Media.pk2 of your own game files. oBot ships no game\n               \
          data: it reads yours, and prints how many object rows it found.\n\n\
          In the world the character can walk, stop, fight monsters with and without skills, keep its buffs up, learn a skill, pick items up and drink potions: this build performs no\nother action yet.",
-        version_line()
+        version_line(),
+        listen = obot_api::DEFAULT_LISTEN,
+        token = serve::TOKEN_VAR,
     )
-}
-
-/// The object and item tables of the player's own game files, as the link
-/// asks for them.
-struct Tables {
-    objects: ObjectTable,
-    items: ObjectTable,
-    /// The skill table, when the files have one this build can read.
-    skills: Option<SkillTable>,
-}
-
-impl Tables {
-    fn load(media: &str) -> Result<Self, String> {
-        let media = Media::open(media).map_err(|e| e.to_string())?;
-        let (objects, _) = media.objects().map_err(|e| e.to_string())?;
-        let (items, _) = media.items().map_err(|e| e.to_string())?;
-        // The world is read without the skill table, so its absence is
-        // told and not fatal.
-        let skills = match media.skills() {
-            Ok((skills, _)) => Some(skills),
-            Err(e) => {
-                println!("the skill table was not read: {e}");
-                None
-            }
-        };
-        Ok(Tables {
-            objects,
-            items,
-            skills,
-        })
-    }
-}
-
-/// The type ids of the items whose use restores the user's own health and
-/// mana, as OpenSRO's server sorts them (`useitem.go`): 3/3/1 with a last
-/// id of 1 for health, 2 for mana, 3 for both.
-const RECOVERY: [u8; 3] = [3, 3, 1];
-
-impl Tables {
-    /// The ids of the items that restore health, then of those that restore
-    /// mana.
-    fn potions(&self) -> (Vec<i64>, Vec<i64>) {
-        let of = |kinds: [u8; 2]| {
-            self.items
-                .iter()
-                .filter(|row| row.type_ids[..3] == RECOVERY && kinds.contains(&row.type_ids[3]))
-                .map(|row| i64::from(row.id))
-                .collect()
-        };
-        (of([1, 3]), of([2, 3]))
-    }
-}
-
-impl RefTypes for Tables {
-    fn object(&self, ref_id: u32) -> Option<[u8; 4]> {
-        self.objects.get(ref_id).map(|row| row.type_ids)
-    }
-
-    fn item(&self, ref_id: u32) -> Option<[u8; 4]> {
-        self.items.get(ref_id).map(|row| row.type_ids)
-    }
 }
 
 /// Prints what the fight does. It never acts.
@@ -633,6 +618,9 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
     let tables = match &args.media {
         Some(media) => {
             let tables = Tables::load(media)?;
+            if let Some(why) = &tables.skills_problem {
+                println!("the skill table was not read: {why}");
+            }
             println!(
                 "read {} object row(s) and {} item row(s) from your game files",
                 tables.objects.len(),

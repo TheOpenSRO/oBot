@@ -1,0 +1,343 @@
+//! A profile: everything a bot run is set up from, as a TOML file.
+//!
+//! ```toml
+//! [server]
+//! addr = "127.0.0.1:15779"   # the default
+//! user = "account"
+//! character = "Name"
+//!
+//! [game]
+//! media = "/path/to/Media.pk2"
+//!
+//! [hunt]
+//! monsters = "any"           # the default; or one monster's name
+//! area = { x = -200.0, z = -880.0, radius = 250.0 }
+//! skills = [{ id = 3 }, { id = 41, reuse_seconds = 4.0 }]
+//!
+//! [buffs]
+//! skills = [113]
+//!
+//! [loot]
+//! gold_only = false
+//! skip = [4]
+//!
+//! [potions]
+//! health_below = 70
+//! mana_below = 30
+//! ```
+//!
+//! Only `[server]` is needed. A profile holds no password: a key that is
+//! not one of these is refused, and the refusal does not repeat the file's
+//! text.
+
+use serde::Deserialize;
+
+/// The address a profile without one connects to: OpenSRO's default.
+pub const DEFAULT_ADDR: &str = "127.0.0.1:15779";
+
+fn default_addr() -> String {
+    DEFAULT_ADDR.to_owned()
+}
+
+fn any() -> String {
+    "any".to_owned()
+}
+
+/// A profile. See the module text.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    /// Where and as whom to play.
+    pub server: Server,
+    /// The player's own game files.
+    #[serde(default)]
+    pub game: Game,
+    /// Hunting; absent for none.
+    pub hunt: Option<HuntProfile>,
+    /// The buffs to keep up.
+    #[serde(default)]
+    pub buffs: BuffsProfile,
+    /// Picking up; absent for none.
+    pub loot: Option<LootProfile>,
+    /// Potions; absent for none.
+    pub potions: Option<PotionsProfile>,
+}
+
+/// Where and as whom to play.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Server {
+    /// The server's address.
+    #[serde(default = "default_addr")]
+    pub addr: String,
+    /// The account.
+    pub user: String,
+    /// The character to enter the world as.
+    pub character: String,
+}
+
+/// The player's own game files.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Game {
+    /// The path of `Media.pk2`.
+    pub media: Option<String>,
+}
+
+/// Hunting.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HuntProfile {
+    /// One monster's name, or `any`.
+    #[serde(default = "any")]
+    pub monsters: String,
+    /// The area to stay in.
+    pub area: Option<Area>,
+    /// The skills to use, the preferred first.
+    #[serde(default)]
+    pub skills: Vec<SkillUse>,
+}
+
+/// An area on the ground.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Area {
+    /// The centre's x.
+    pub x: f32,
+    /// The centre's z.
+    pub z: f32,
+    /// The radius.
+    pub radius: f32,
+}
+
+/// One skill to hunt with.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillUse {
+    /// The skill's id in the game's skill table.
+    pub id: i64,
+    /// Its reuse time, to go before the one in the game files.
+    pub reuse_seconds: Option<f32>,
+}
+
+/// The buffs to keep up.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct BuffsProfile {
+    /// The skills whose buffs to keep on the character.
+    #[serde(default)]
+    pub skills: Vec<i64>,
+}
+
+/// Picking up.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct LootProfile {
+    /// Take gold and leave every item.
+    #[serde(default)]
+    pub gold_only: bool,
+    /// The ids of items to leave lying.
+    #[serde(default)]
+    pub skip: Vec<i64>,
+}
+
+/// Potions.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PotionsProfile {
+    /// Drink for health under this percentage.
+    pub health_below: Option<u32>,
+    /// Drink for mana under this percentage.
+    pub mana_below: Option<u32>,
+}
+
+impl Profile {
+    /// Reads a profile from a TOML text and checks it.
+    pub fn parse(text: &str) -> Result<Profile, String> {
+        // The error's own message, without the lines of the file it would
+        // print beside it: a file may hold what should not be shown.
+        let profile: Profile =
+            toml::from_str(text).map_err(|e| format!("the profile: {}", e.message()))?;
+        profile.check()?;
+        Ok(profile)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let named = |what: &str, text: &str| {
+            if text.trim().is_empty() {
+                Err(format!("the profile: {what} is empty"))
+            } else {
+                Ok(())
+            }
+        };
+        named("server.addr", &self.server.addr)?;
+        named("server.user", &self.server.user)?;
+        named("server.character", &self.server.character)?;
+        let id = |what: &str, id: i64| {
+            if id > 0 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the profile: {what} has the id {id}, which is none"
+                ))
+            }
+        };
+        if let Some(hunt) = &self.hunt {
+            named("hunt.monsters", &hunt.monsters)?;
+            if let Some(area) = hunt.area {
+                let whole = area.x.is_finite() && area.z.is_finite() && area.radius.is_finite();
+                if !whole || area.radius <= 0.0 {
+                    return Err("the profile: hunt.area needs a radius above 0".to_owned());
+                }
+            }
+            for skill in &hunt.skills {
+                id("hunt.skills", skill.id)?;
+                if skill
+                    .reuse_seconds
+                    .is_some_and(|s| !s.is_finite() || s <= 0.0 || s > 86_400.0)
+                {
+                    return Err(format!(
+                        "the profile: skill {} has a reuse time that is none",
+                        skill.id
+                    ));
+                }
+            }
+        }
+        for skill in &self.buffs.skills {
+            id("buffs.skills", *skill)?;
+        }
+        if let Some(loot) = &self.loot {
+            for item in &loot.skip {
+                id("loot.skip", *item)?;
+            }
+        }
+        if let Some(potions) = self.potions {
+            for (what, percent) in [
+                ("potions.health_below", potions.health_below),
+                ("potions.mana_below", potions.mana_below),
+            ] {
+                if percent.is_some_and(|p| !(1..=100).contains(&p)) {
+                    return Err(format!("the profile: {what} is a percentage from 1 to 100"));
+                }
+            }
+            if self.game.media.is_none() {
+                return Err(
+                    "the profile: [potions] needs game.media, which says which items are potions"
+                        .to_owned(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: &str = r#"
+        [server]
+        addr = "10.0.0.5:15779"
+        user = "ann"
+        character = "Bo"
+
+        [game]
+        media = "/games/Media.pk2"
+
+        [hunt]
+        monsters = "Wolf"
+        area = { x = -200.0, z = -880.0, radius = 250.0 }
+        skills = [{ id = 3 }, { id = 41, reuse_seconds = 4.5 }]
+
+        [buffs]
+        skills = [113]
+
+        [loot]
+        skip = [4]
+
+        [potions]
+        health_below = 70
+    "#;
+
+    #[test]
+    fn reads_a_whole_profile() {
+        let profile = Profile::parse(FULL).unwrap();
+        assert_eq!(profile.server.addr, "10.0.0.5:15779");
+        assert_eq!(profile.game.media.as_deref(), Some("/games/Media.pk2"));
+        let hunt = profile.hunt.unwrap();
+        assert_eq!(hunt.monsters, "Wolf");
+        assert_eq!(
+            hunt.area,
+            Some(Area {
+                x: -200.0,
+                z: -880.0,
+                radius: 250.0
+            })
+        );
+        assert_eq!(
+            hunt.skills,
+            [
+                SkillUse {
+                    id: 3,
+                    reuse_seconds: None
+                },
+                SkillUse {
+                    id: 41,
+                    reuse_seconds: Some(4.5)
+                },
+            ]
+        );
+        assert_eq!(profile.buffs.skills, [113]);
+        let loot = profile.loot.unwrap();
+        assert_eq!((loot.gold_only, loot.skip), (false, vec![4]));
+        assert_eq!(
+            profile.potions,
+            Some(PotionsProfile {
+                health_below: Some(70),
+                mana_below: None
+            })
+        );
+    }
+
+    #[test]
+    fn the_least_profile_is_a_server() {
+        let profile = Profile::parse("[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n").unwrap();
+        assert_eq!(profile.server.addr, DEFAULT_ADDR);
+        assert_eq!(profile.game, Game::default());
+        assert!(profile.hunt.is_none() && profile.loot.is_none() && profile.potions.is_none());
+        assert!(profile.buffs.skills.is_empty());
+        // A hunt with nothing said hunts anything.
+        let hunting =
+            Profile::parse("[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n[hunt]\n").unwrap();
+        assert_eq!(hunting.hunt.unwrap().monsters, "any");
+    }
+
+    #[test]
+    fn refuses_what_it_does_not_know_without_repeating_the_file() {
+        let text = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\npassword = \"hunter2secret\"\n";
+        let error = Profile::parse(text).unwrap_err();
+        assert!(error.contains("password"), "{error}");
+        assert!(!error.contains("hunter2secret"), "{error}");
+    }
+
+    #[test]
+    fn refuses_values_that_make_no_sense() {
+        let base = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n";
+        for more in [
+            "[hunt]\nskills = [{ id = 0 }]\n",
+            "[hunt]\nskills = [{ id = 3, reuse_seconds = 0.0 }]\n",
+            "[hunt]\narea = { x = 1.0, z = 2.0, radius = 0.0 }\n",
+            "[hunt]\nmonsters = \" \"\n",
+            "[buffs]\nskills = [-1]\n",
+            "[loot]\nskip = [0]\n",
+            "[game]\nmedia = \"m.pk2\"\n[potions]\nhealth_below = 0\n",
+            "[game]\nmedia = \"m.pk2\"\n[potions]\nmana_below = 101\n",
+            // Potions without the game files.
+            "[potions]\nhealth_below = 50\n",
+        ] {
+            assert!(Profile::parse(&format!("{base}{more}")).is_err(), "{more}");
+        }
+        assert!(Profile::parse("[server]\nuser = \"\"\ncharacter = \"Bo\"\n").is_err());
+        assert!(Profile::parse("not toml at all [").is_err());
+    }
+}

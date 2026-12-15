@@ -22,6 +22,8 @@ all = { level = "warn", priority = -1 }
 obot-wire = { path = "crates/obot-wire" }
 obot-core = { path = "crates/obot-core" }
 obot-data = { path = "crates/obot-data" }
+obot-app = { path = "crates/obot-app" }
+obot-api = { path = "crates/obot-api" }
 obot-link-clientless = { path = "crates/obot-link-clientless" }
 
 [profile.release]

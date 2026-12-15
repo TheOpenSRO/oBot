@@ -1,0 +1,25 @@
+[package]
+name = "obot-api"
+description = "oBot's API: the obot.v1 schema, its gRPC server and client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+obot-core = { workspace = true }
+prost = "0.13"
+tonic = "0.12"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time"] }
+tokio-stream = { version = "0.1", features = ["sync", "net"] }
+
+[build-dependencies]
+# The schema is compiled by protox, in Rust: no protoc program is needed to
+# build oBot.
+protox = "0.7"
+tonic-build = "0.12"
+
+[lints]
+workspace = true

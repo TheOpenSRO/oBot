@@ -86,7 +86,15 @@ embedded.
   or published, would make the dependency lighter and is OpenSRO's change
   to make.
 
-## The API (DECIDED: gRPC)
+## The API (gRPC; BUILT in part)
+
+BUILT: the schema `obot.v1`, a server for one bot with its status, start and
+stop, the bag, the bodies in view, actions and a numbered stream of events,
+a token on every call, and a client ([API.md](API.md)). The bot keeps its
+own thread and the engine stays free of I/O: a hub between the two holds
+what the bot last knew and carries requests to it. The rest of this section
+is DECIDED and not built: the local socket, TLS, gRPC-Web, the check for
+breaking changes, and settings over the API.
 
 - One schema, written as Protocol Buffers and served over gRPC, as OpenSRO's
   own protocol decision already plans for its bot API. Versioned by package
@@ -155,10 +163,11 @@ that.
 |---|---|---|
 | `obot-core` | engine | BUILT |
 | `obot-wire` | frame codec | BUILT |
-| `obot-cli` | `obot` | BUILT (`login`, `version`) |
+| `obot-cli` | `obot` | BUILT (`login`, `run`, `serve`, `ctl`, `data`, `version`) |
+| `obot-app` | what the programs share: profiles, game tables, setting a bot up | BUILT |
 | `obot-link-clientless` | login, lobby, world over the wire | BUILT as far as walking, seeing players, NPCs, monsters and ground items, fighting a monster with and without skills, picking items up and using an item |
-| `obot-api` | schema, server, client | DECIDED |
-| `obot-data` | item, skill, monster tables from the player's archives | BUILT: the object and item tables (ids, code names, type ids). The rest DECIDED |
+| `obot-api` | schema, server, client | BUILT: see The API |
+| `obot-data` | item, skill, monster tables from the player's archives | BUILT: the object, item and skill tables. The rest DECIDED |
 | `obot-nav` | navmesh path finding | DECIDED |
 | `obot-gui` | desktop app | DECIDED |
 | `obot-plugin` | plugin host | DECIDED |

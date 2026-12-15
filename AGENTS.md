@@ -45,6 +45,10 @@ of them.
 | `crates/obot-wire` | OpenSRO's frame codec, sans-I/O. |
 | `crates/obot-link-clientless` | The clientless link: login, world entry, movement over the wire. |
 | `crates/obot-data` | The game's tables, read at run time from the player's own archive. |
+| `crates/obot-link-clientless` | The link that speaks OpenSRO's wire itself. |
+| `crates/obot-data` | Reads the game's tables from the player's own files. |
+| `crates/obot-app` | Profiles, and setting a bot up from one. |
+| `crates/obot-api` | The API `obot.v1`: schema, server, client. |
 | `crates/obot-cli` | The `obot` program. |
 | `docs/` | Architecture and the feature checklist. |
 
