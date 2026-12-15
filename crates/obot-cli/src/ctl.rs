@@ -37,6 +37,18 @@ fn id(what: &str, text: &str) -> Result<i64, String> {
         .ok_or_else(|| format!("{what} takes an id, not '{text}'"))
 }
 
+fn count(what: &str, text: &str) -> Result<u32, String> {
+    text.parse()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| format!("{what} takes a quantity, not '{text}'"))
+}
+
+fn bag_slot(what: &str, text: &str) -> Result<u32, String> {
+    text.parse()
+        .map_err(|_| format!("{what} takes a slot, not '{text}'"))
+}
+
 fn monster(raw: i64) -> pb::EntityId {
     pb::EntityId {
         space: pb::IdSpace::Monster.into(),
@@ -78,6 +90,29 @@ impl Ask {
             }))),
             ["learn", skill] => Ok(act(A::LearnSkill(pb::LearnSkill {
                 skill: id("learn", skill)?,
+            }))),
+            ["buy", item, quantity] => Ok(act(A::Buy(pb::Buy {
+                item_id: id("buy", item)?,
+                quantity: count("buy", quantity)?,
+            }))),
+            ["sell", slot, quantity] => Ok(act(A::Sell(pb::Sell {
+                slot: bag_slot("sell", slot)?,
+                quantity: count("sell", quantity)?,
+            }))),
+            ["repair"] => Ok(act(A::RepairAll(pb::RepairAll {}))),
+            ["deposit", slot, quantity] => Ok(act(A::Deposit(pb::Deposit {
+                slot: bag_slot("deposit", slot)?,
+                quantity: count("deposit", quantity)?,
+            }))),
+            ["withdraw", slot, quantity] => Ok(act(A::Withdraw(pb::Withdraw {
+                slot: bag_slot("withdraw", slot)?,
+                quantity: count("withdraw", quantity)?,
+            }))),
+            ["revive"] => Ok(act(A::Revive(pb::Revive {
+                at_present_point: false,
+            }))),
+            ["revive", "here"] => Ok(act(A::Revive(pb::Revive {
+                at_present_point: true,
             }))),
             [] => Err("ctl needs a command".to_owned()),
             [other, ..] => Err(format!(
@@ -207,6 +242,17 @@ fn action_words(request: &Option<pb::ActRequest>) -> String {
         }
         Some(A::CastSkill(cast)) => format!("use skill {} on the character", cast.skill),
         Some(A::LearnSkill(learn)) => format!("learn skill {}", learn.skill),
+        Some(A::Buy(buy)) => format!("buy {} of item {}", buy.quantity, buy.item_id),
+        Some(A::Sell(sell)) => format!("sell {} from slot {}", sell.quantity, sell.slot),
+        Some(A::RepairAll(_)) => "repair everything".to_owned(),
+        Some(A::Deposit(moved)) => {
+            format!("store {} from bag slot {}", moved.quantity, moved.slot)
+        }
+        Some(A::Withdraw(moved)) => {
+            format!("take {} from storage slot {}", moved.quantity, moved.slot)
+        }
+        Some(A::Revive(revive)) if revive.at_present_point => "revive here".to_owned(),
+        Some(A::Revive(_)) => "revive at the return point".to_owned(),
         None => "an action this build has no word for".to_owned(),
     }
 }
@@ -245,6 +291,20 @@ fn event_words(event: &pb::Event) -> String {
             id_words(&ended.owner),
             ended.tokens.len()
         ),
+        Some(E::Bought(got)) => format!("bought {} of item {}", got.quantity, got.item_id),
+        Some(E::BuyRefused(no)) => format!("the buy was refused: {}", no.reason),
+        Some(E::Sold(sold)) => match sold.gold {
+            Some(gold) => format!("sold, for {gold} gold"),
+            None => "sold".to_owned(),
+        },
+        Some(E::SellRefused(no)) => format!("the sale was refused: {}", no.reason),
+        Some(E::Repaired(done)) => format!("repaired, for {} gold", done.gold_spent),
+        Some(E::RepairRefused(no)) => format!("the repair was refused: {}", no.reason),
+        Some(E::Stored(moved)) if moved.withdrawn => "took an item out of the storage".to_owned(),
+        Some(E::Stored(_)) => "put an item into the storage".to_owned(),
+        Some(E::StoreRefused(no)) => format!("the storage refused: {}", no.reason),
+        Some(E::Revived(_)) => "the character came back from death".to_owned(),
+        Some(E::ReviveRefused(no)) => format!("the revive was refused: {}", no.reason),
         Some(E::ActionSent(sent)) => {
             format!("{}: {}", sent.behaviour, action_words(&sent.action))
         }

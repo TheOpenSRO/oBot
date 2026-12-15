@@ -34,7 +34,7 @@ pub use behaviour::{Behaviour, Lane};
 pub use buffs::Buffs;
 pub use engine::{Bot, RunState, StepReport};
 pub use hunt::Hunt;
-pub use link::{Action, GameEvent, GameLink, LinkError, LinkKind, PickUpRefusal};
+pub use link::{Action, GameEvent, GameLink, LinkError, LinkKind, PickUpRefusal, RepairRefusal};
 pub use loot::Loot;
 pub use protect::Protect;
 pub use world::Buff;

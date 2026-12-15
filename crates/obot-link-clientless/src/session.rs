@@ -315,6 +315,10 @@ impl Session {
             pending_uses: VecDeque::new(),
             pending_learns: VecDeque::new(),
             pending_casts: VecDeque::new(),
+            pending_buys: VecDeque::new(),
+            pending_sells: VecDeque::new(),
+            pending_deposits: VecDeque::new(),
+            pending_withdrawals: VecDeque::new(),
             ground: BTreeMap::new(),
             monsters: BTreeMap::new(),
             list_pages: Vec::new(),
@@ -362,6 +366,14 @@ pub struct ClientlessLink {
     /// The skills asked to be used on the character itself and not
     /// answered yet, oldest first.
     pending_casts: VecDeque<i64>,
+    /// The buys asked and not answered yet: the item and the quantity.
+    pending_buys: VecDeque<(i64, u32)>,
+    /// The bag slots of the sales asked and not answered yet.
+    pending_sells: VecDeque<u8>,
+    /// The bag slots of the deposits asked and not answered yet.
+    pending_deposits: VecDeque<u8>,
+    /// The storage slots of the withdrawals asked and not answered yet.
+    pending_withdrawals: VecDeque<u8>,
     /// The items on the ground the link has reported.
     ground: BTreeMap<i64, GroundItem>,
     /// The character's name, which an attack request carries.
@@ -658,6 +670,105 @@ impl ClientlessLink {
                     (Err(reason), skill) => self
                         .events
                         .push_back(GameEvent::SkillLearnRefused { skill, reason }),
+                }
+            }
+            crate::town::op::BUY_RESULT => {
+                let result =
+                    crate::town::decode_ok(&frame.data).map_err(decode_failed(frame.opcode))?;
+                // Answers come in the order of the requests.
+                let asked = self.pending_buys.pop_front();
+                match (result, asked) {
+                    (Ok(()), Some((item, quantity))) => {
+                        self.events.push_back(GameEvent::Bought { item, quantity });
+                        // The bag and the gold are told only when asked for.
+                        // A send that fails here is not this message's
+                        // failure: the next read reports a lost connection.
+                        let _ = self.ask_own_state();
+                    }
+                    // A yes to nothing this link asked.
+                    (Ok(()), None) => self.count_unhandled(frame.opcode),
+                    (Err(reason), asked) => self.events.push_back(GameEvent::BuyRefused {
+                        item: asked.map(|(item, _)| item),
+                        reason,
+                    }),
+                }
+            }
+            crate::town::op::SELL_RESULT => {
+                let result =
+                    crate::town::decode_sell(&frame.data).map_err(decode_failed(frame.opcode))?;
+                let slot = self.pending_sells.pop_front();
+                match result {
+                    Ok(gold) => {
+                        self.events.push_back(GameEvent::Sold {
+                            slot,
+                            gold: gold.and_then(|gold| u64::try_from(gold).ok()),
+                        });
+                        let _ = self.ask_own_state();
+                    }
+                    Err(reason) => self
+                        .events
+                        .push_back(GameEvent::SellRefused { slot, reason }),
+                }
+            }
+            crate::town::op::DEPOSIT_RESULT => {
+                let result =
+                    crate::town::decode_ok(&frame.data).map_err(decode_failed(frame.opcode))?;
+                let slot = self.pending_deposits.pop_front();
+                match result {
+                    Ok(()) => {
+                        self.events.push_back(GameEvent::Deposited { slot });
+                        let _ = self.ask_own_state();
+                    }
+                    Err(reason) => self
+                        .events
+                        .push_back(GameEvent::DepositRefused { slot, reason }),
+                }
+            }
+            crate::town::op::WITHDRAW_RESULT => {
+                let result =
+                    crate::town::decode_ok(&frame.data).map_err(decode_failed(frame.opcode))?;
+                let slot = self.pending_withdrawals.pop_front();
+                match result {
+                    Ok(()) => {
+                        self.events.push_back(GameEvent::Withdrawn { slot });
+                        let _ = self.ask_own_state();
+                    }
+                    Err(reason) => self
+                        .events
+                        .push_back(GameEvent::WithdrawRefused { slot, reason }),
+                }
+            }
+            crate::town::op::REPAIR_RESULT => {
+                use crate::town::repair_code;
+                use obot_core::RepairRefusal;
+                let result =
+                    crate::town::decode_repair(&frame.data).map_err(decode_failed(frame.opcode))?;
+                if result.code == 0 {
+                    self.events.push_back(GameEvent::Repaired {
+                        gold_spent: u64::try_from(result.gold_spent).unwrap_or(0),
+                    });
+                    let _ = self.ask_own_state();
+                } else {
+                    let reason = match result.code {
+                        repair_code::NOT_ENOUGH_GOLD => RepairRefusal::NotEnoughGold,
+                        repair_code::NOTHING_TO_REPAIR => RepairRefusal::NothingToRepair,
+                        repair_code::CANNOT_BE_REPAIRED => RepairRefusal::CannotBeRepaired,
+                        repair_code::BUSY => RepairRefusal::Busy,
+                        other => RepairRefusal::Other(other),
+                    };
+                    self.events.push_back(GameEvent::RepairRefused { reason });
+                }
+            }
+            crate::town::op::REVIVE_RESULT => {
+                match crate::town::decode_revive(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?
+                {
+                    Ok(_) => {
+                        self.events.push_back(GameEvent::Revived);
+                        // The stats say what the character came back with.
+                        let _ = self.ask_own_state();
+                    }
+                    Err(reason) => self.events.push_back(GameEvent::ReviveRefused { reason }),
                 }
             }
             own::op::USE_ITEM_RESULT => {
@@ -1417,6 +1528,43 @@ impl GameLink for ClientlessLink {
                 self.pending_learns.push_back(skill);
                 Ok(())
             }
+            Action::Buy { item, quantity } => {
+                let payload = crate::town::buy_request(&self.character, item, quantity)
+                    .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.send(crate::town::op::BUY, payload)?;
+                self.pending_buys.push_back((item, quantity));
+                Ok(())
+            }
+            Action::Sell { slot, quantity } => {
+                let payload = crate::town::slot_request(&self.character, slot, quantity)
+                    .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.send(crate::town::op::SELL, payload)?;
+                self.pending_sells.push_back(slot);
+                Ok(())
+            }
+            Action::Deposit { slot, quantity } => {
+                let payload = crate::town::slot_request(&self.character, slot, quantity)
+                    .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.send(crate::town::op::DEPOSIT, payload)?;
+                self.pending_deposits.push_back(slot);
+                Ok(())
+            }
+            Action::Withdraw { slot, quantity } => {
+                let payload = crate::town::slot_request(&self.character, slot, quantity)
+                    .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.send(crate::town::op::WITHDRAW, payload)?;
+                self.pending_withdrawals.push_back(slot);
+                Ok(())
+            }
+            Action::RepairAll => {
+                let payload = crate::town::repair_all_request(&self.character)
+                    .map_err(|e| LinkError::Failed(e.to_string()))?;
+                self.send(crate::town::op::REPAIR, payload)
+            }
+            Action::Revive { at_present_point } => self.send(
+                crate::town::op::REVIVE,
+                crate::town::revive_request(at_present_point),
+            ),
             Action::UseItem { slot } => {
                 let payload = own::use_item_request(&self.character, slot)
                     .map_err(|e| LinkError::Failed(e.to_string()))?;
@@ -1455,6 +1603,156 @@ mod tests {
     use std::thread;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn trades_repairs_and_revives() {
+        use crate::town::tests::{ok_bytes, repair_bytes, revive_bytes, sell_bytes};
+        use crate::town::{self, repair_code};
+        use obot_core::RepairRefusal;
+        let server = serve(vec![
+            (
+                op::START,
+                vec![
+                    Frame::new(op::START_RESULT, vec![1]),
+                    Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+                ],
+            ),
+            (
+                town::op::BUY,
+                vec![Frame::new(town::op::BUY_RESULT, ok_bytes(&Ok(())))],
+            ),
+            // After a trade the link asks what the character has now.
+            (own::op::STATS, vec![]),
+            (own::op::BAG_LIST, vec![]),
+            (
+                town::op::SELL,
+                vec![Frame::new(town::op::SELL_RESULT, sell_bytes(&Ok(35)))],
+            ),
+            (own::op::STATS, vec![]),
+            (own::op::BAG_LIST, vec![]),
+            (
+                town::op::REPAIR,
+                vec![Frame::new(
+                    town::op::REPAIR_RESULT,
+                    repair_bytes(repair_code::NOTHING_TO_REPAIR, 0),
+                )],
+            ),
+            (
+                town::op::BUY,
+                vec![Frame::new(
+                    town::op::BUY_RESULT,
+                    ok_bytes(&Err("insufficient gold".to_owned())),
+                )],
+            ),
+            (
+                town::op::DEPOSIT,
+                vec![Frame::new(
+                    town::op::DEPOSIT_RESULT,
+                    ok_bytes(&Err("storage full".to_owned())),
+                )],
+            ),
+            (
+                town::op::REVIVE,
+                vec![Frame::new(
+                    town::op::REVIVE_RESULT,
+                    revive_bytes(&Err("not dead".to_owned())),
+                )],
+            ),
+        ]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        // Polls until an event of the wanted kind has come, and returns it.
+        let wait_for = |link: &mut ClientlessLink, want: fn(&GameEvent) -> bool| {
+            let deadline = std::time::Instant::now() + TIMEOUT;
+            loop {
+                assert!(std::time::Instant::now() < deadline, "the event never came");
+                match link.poll().unwrap() {
+                    Some(event) if want(&event) => return event,
+                    Some(_) => {}
+                    None => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        };
+
+        link.act(Action::Buy {
+            item: 4,
+            quantity: 20,
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::Bought { .. })),
+            GameEvent::Bought {
+                item: 4,
+                quantity: 20
+            }
+        );
+        link.act(Action::Sell {
+            slot: 3,
+            quantity: 1,
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::Sold { .. })),
+            GameEvent::Sold {
+                slot: Some(3),
+                gold: Some(35)
+            }
+        );
+        link.act(Action::RepairAll).unwrap();
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::RepairRefused { .. })),
+            GameEvent::RepairRefused {
+                reason: RepairRefusal::NothingToRepair
+            }
+        );
+        link.act(Action::Buy {
+            item: 5,
+            quantity: 1,
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::BuyRefused { .. })),
+            GameEvent::BuyRefused {
+                item: Some(5),
+                reason: "insufficient gold".to_owned()
+            }
+        );
+        link.act(Action::Deposit {
+            slot: 2,
+            quantity: 7,
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::DepositRefused { .. })),
+            GameEvent::DepositRefused {
+                slot: Some(2),
+                reason: "storage full".to_owned()
+            }
+        );
+        link.act(Action::Revive {
+            at_present_point: false,
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for(&mut link, |e| matches!(e, GameEvent::ReviveRefused { .. })),
+            GameEvent::ReviveRefused {
+                reason: "not dead".to_owned()
+            }
+        );
+        let received = server.handle.join().unwrap();
+        let sent = |opcode: u16| -> Vec<&Frame> {
+            received.iter().filter(|f| f.opcode == opcode).collect()
+        };
+        assert_eq!(
+            sent(town::op::BUY)[0].data,
+            town::buy_request("Bo", 4, 20).unwrap()
+        );
+        assert_eq!(
+            sent(town::op::SELL)[0].data,
+            town::slot_request("Bo", 3, 1).unwrap()
+        );
+        assert_eq!(sent(town::op::REVIVE)[0].data, [1]);
+    }
 
     /// A server that reads one frame and answers it with the frames the
     /// script gives for that opcode, in the script's order. After an answer

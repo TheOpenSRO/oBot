@@ -253,6 +253,76 @@ pub enum GameEvent {
         /// Its id.
         id: EntityId,
     },
+    /// A buy was accepted. The bag and the gold are told after it.
+    Bought {
+        /// The item's id.
+        item: i64,
+        /// How many were asked.
+        quantity: u32,
+    },
+    /// A buy was refused.
+    BuyRefused {
+        /// The item asked, when the link knows which request was answered.
+        item: Option<i64>,
+        /// Why, in the game's words.
+        reason: String,
+    },
+    /// A sale was accepted.
+    Sold {
+        /// The bag slot, when the link knows which request was answered.
+        slot: Option<u8>,
+        /// The gold it brought, from a game that tells it.
+        gold: Option<u64>,
+    },
+    /// A sale was refused.
+    SellRefused {
+        /// The bag slot, when the link knows which request was answered.
+        slot: Option<u8>,
+        /// Why, in the game's words.
+        reason: String,
+    },
+    /// A repair was done.
+    Repaired {
+        /// The gold it cost.
+        gold_spent: u64,
+    },
+    /// A repair was refused.
+    RepairRefused {
+        /// Why.
+        reason: RepairRefusal,
+    },
+    /// A move into the storage was accepted.
+    Deposited {
+        /// The bag slot, when the link knows which request was answered.
+        slot: Option<u8>,
+    },
+    /// A move into the storage was refused.
+    DepositRefused {
+        /// The bag slot, when the link knows which request was answered.
+        slot: Option<u8>,
+        /// Why, in the game's words.
+        reason: String,
+    },
+    /// A move out of the storage was accepted.
+    Withdrawn {
+        /// The storage's slot, when the link knows which request was answered.
+        slot: Option<u8>,
+    },
+    /// A move out of the storage was refused.
+    WithdrawRefused {
+        /// The storage's slot, when the link knows which request was answered.
+        slot: Option<u8>,
+        /// Why, in the game's words.
+        reason: String,
+    },
+    /// The character came back from death. Its health and mana are told
+    /// after it.
+    Revived,
+    /// A revive was refused.
+    ReviveRefused {
+        /// Why, in the game's words.
+        reason: String,
+    },
 }
 
 /// Why the game refused a pick-up.
@@ -306,6 +376,41 @@ pub enum Action {
         /// The skill's id in the game's skill table.
         skill: i64,
     },
+    /// Buy an item at a shop, by its id in the game's item table.
+    Buy {
+        /// The item's id.
+        item: i64,
+        /// How many.
+        quantity: u32,
+    },
+    /// Sell from a bag slot at a shop.
+    Sell {
+        /// The bag slot.
+        slot: u8,
+        /// How many of the stack.
+        quantity: u32,
+    },
+    /// Have everything worn and carried repaired.
+    RepairAll,
+    /// Move from a bag slot into the storage.
+    Deposit {
+        /// The bag slot.
+        slot: u8,
+        /// How many of the stack.
+        quantity: u32,
+    },
+    /// Move from a storage slot into the bag.
+    Withdraw {
+        /// The storage's slot.
+        slot: u8,
+        /// How many of the stack.
+        quantity: u32,
+    },
+    /// Come back from death.
+    Revive {
+        /// Where the character lies, and not at its return point.
+        at_present_point: bool,
+    },
 }
 
 /// Why a link could not deliver an event or perform an action.
@@ -317,6 +422,21 @@ pub enum LinkError {
     Unsupported,
     /// The link failed; the text says how.
     Failed(String),
+}
+
+/// Why a repair was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepairRefusal {
+    /// Not enough gold.
+    NotEnoughGold,
+    /// Nothing needs repair.
+    NothingToRepair,
+    /// It cannot be repaired.
+    CannotBeRepaired,
+    /// The character is busy with something else.
+    Busy,
+    /// Another code of the game's.
+    Other(i32),
 }
 
 impl fmt::Display for LinkError {

@@ -166,6 +166,12 @@ message ActRequest {
     UseSkill use_skill = 6;
     CastSkill cast_skill = 7;
     LearnSkill learn_skill = 8;
+    Buy buy = 9;
+    Sell sell = 10;
+    RepairAll repair_all = 11;
+    Deposit deposit = 12;
+    Withdraw withdraw = 13;
+    Revive revive = 14;
   }
 }
 
@@ -188,6 +194,38 @@ message CastSkill {
 
 message LearnSkill {
   int64 skill = 1;
+}
+
+// Buy an item at a shop, by its id in the game's item table.
+message Buy {
+  int64 item_id = 1;
+  uint32 quantity = 2;
+}
+
+// Sell from a bag slot at a shop.
+message Sell {
+  uint32 slot = 1;
+  uint32 quantity = 2;
+}
+
+// Have everything worn and carried repaired.
+message RepairAll {}
+
+// Move from a bag slot into the storage.
+message Deposit {
+  uint32 slot = 1;
+  uint32 quantity = 2;
+}
+
+// Move from a storage slot into the bag.
+message Withdraw {
+  uint32 slot = 1;
+  uint32 quantity = 2;
+}
+
+// Come back from death: at the return point, or where the character lies.
+message Revive {
+  bool at_present_point = 1;
 }
 
 message Event {
@@ -219,6 +257,17 @@ message Event {
     BuffEnded buff_ended = 25;
     // The bot sent an action by itself.
     ActionSent action_sent = 26;
+    Bought bought = 27;
+    BuyRefused buy_refused = 28;
+    Sold sold = 29;
+    SellRefused sell_refused = 30;
+    Repaired repaired = 31;
+    RepairRefused repair_refused = 32;
+    // An item went into the storage, or came out of it.
+    Stored stored = 33;
+    StoreRefused store_refused = 34;
+    Revived revived = 35;
+    ReviveRefused revive_refused = 36;
   }
 }
 
@@ -288,4 +337,52 @@ message ActionSent {
   // The behaviour that chose it.
   string behaviour = 1;
   ActRequest action = 2;
+}
+
+message Bought {
+  int64 item_id = 1;
+  uint32 quantity = 2;
+}
+
+message BuyRefused {
+  optional int64 item_id = 1;
+  string reason = 2;
+}
+
+message Sold {
+  optional uint32 slot = 1;
+  // The gold the sale brought.
+  optional uint64 gold = 2;
+}
+
+message SellRefused {
+  optional uint32 slot = 1;
+  string reason = 2;
+}
+
+message Repaired {
+  uint64 gold_spent = 1;
+}
+
+message RepairRefused {
+  // Why, in oBot's words for the game's refusal code.
+  string reason = 1;
+}
+
+message Stored {
+  // The bag slot of a deposit, the storage slot of a withdrawal.
+  optional uint32 slot = 1;
+  bool withdrawn = 2;
+}
+
+message StoreRefused {
+  optional uint32 slot = 1;
+  bool withdrawn = 2;
+  string reason = 3;
+}
+
+message Revived {}
+
+message ReviveRefused {
+  string reason = 1;
 }

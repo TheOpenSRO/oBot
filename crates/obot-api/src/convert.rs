@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use obot_core::{
     Action, Buff, Entity, EntityId, EntityKind, Gauge, GroundItem, IdSpace, PickUpRefusal,
-    Position, RunState, World,
+    Position, RepairRefusal, RunState, World,
 };
 
 use crate::pb;
@@ -167,6 +167,24 @@ pub fn action(action: &Action) -> Option<pb::ActRequest> {
         }),
         Action::CastSkill { skill } => A::CastSkill(pb::CastSkill { skill }),
         Action::LearnSkill { skill } => A::LearnSkill(pb::LearnSkill { skill }),
+        Action::Buy { item, quantity } => A::Buy(pb::Buy {
+            item_id: item,
+            quantity,
+        }),
+        Action::Sell { slot, quantity } => A::Sell(pb::Sell {
+            slot: u32::from(slot),
+            quantity,
+        }),
+        Action::RepairAll => A::RepairAll(pb::RepairAll {}),
+        Action::Deposit { slot, quantity } => A::Deposit(pb::Deposit {
+            slot: u32::from(slot),
+            quantity,
+        }),
+        Action::Withdraw { slot, quantity } => A::Withdraw(pb::Withdraw {
+            slot: u32::from(slot),
+            quantity,
+        }),
+        Action::Revive { at_present_point } => A::Revive(pb::Revive { at_present_point }),
         _ => return None,
     };
     Some(pb::ActRequest {
@@ -182,6 +200,14 @@ pub fn action_from(request: &pb::ActRequest) -> Result<Action, String> {
             Ok(skill)
         } else {
             Err("a skill needs its id".to_owned())
+        }
+    };
+    let slot = |slot: u32| u8::try_from(slot).map_err(|_| "there is no such slot".to_owned());
+    let some = |quantity: u32| {
+        if quantity > 0 {
+            Ok(quantity)
+        } else {
+            Err("a quantity of none".to_owned())
         }
     };
     match request.action.as_ref().ok_or("no action was given")? {
@@ -202,6 +228,38 @@ pub fn action_from(request: &pb::ActRequest) -> Result<Action, String> {
         A::LearnSkill(learn) => Ok(Action::LearnSkill {
             skill: skill_id(learn.skill)?,
         }),
+        A::Buy(buy) if buy.item_id > 0 => Ok(Action::Buy {
+            item: buy.item_id,
+            quantity: some(buy.quantity)?,
+        }),
+        A::Buy(_) => Err("a buy needs the item's id".to_owned()),
+        A::Sell(sell) => Ok(Action::Sell {
+            slot: slot(sell.slot)?,
+            quantity: some(sell.quantity)?,
+        }),
+        A::RepairAll(_) => Ok(Action::RepairAll),
+        A::Deposit(moved) => Ok(Action::Deposit {
+            slot: slot(moved.slot)?,
+            quantity: some(moved.quantity)?,
+        }),
+        A::Withdraw(moved) => Ok(Action::Withdraw {
+            slot: slot(moved.slot)?,
+            quantity: some(moved.quantity)?,
+        }),
+        A::Revive(revive) => Ok(Action::Revive {
+            at_present_point: revive.at_present_point,
+        }),
+    }
+}
+
+/// oBot's words for why a repair was refused.
+pub fn repair_refusal(reason: RepairRefusal) -> String {
+    match reason {
+        RepairRefusal::NotEnoughGold => "not enough gold".to_owned(),
+        RepairRefusal::NothingToRepair => "nothing to repair".to_owned(),
+        RepairRefusal::CannotBeRepaired => "cannot be repaired".to_owned(),
+        RepairRefusal::Busy => "busy".to_owned(),
+        RepairRefusal::Other(code) => format!("code {code}"),
     }
 }
 
@@ -240,6 +298,26 @@ mod tests {
             },
             Action::CastSkill { skill: 6 },
             Action::LearnSkill { skill: 7 },
+            Action::Buy {
+                item: 4,
+                quantity: 20,
+            },
+            Action::Sell {
+                slot: 3,
+                quantity: 1,
+            },
+            Action::RepairAll,
+            Action::Deposit {
+                slot: 2,
+                quantity: 5,
+            },
+            Action::Withdraw {
+                slot: 200,
+                quantity: 5,
+            },
+            Action::Revive {
+                at_present_point: true,
+            },
         ] {
             let request = action(&action_in).unwrap();
             assert_eq!(action_from(&request), Ok(action_in));
@@ -264,6 +342,18 @@ mod tests {
             request(A::Attack(pb::EntityId { space: 99, raw: 7 })),
             request(A::UseItem(pb::UseItem { slot: 256 })),
             request(A::CastSkill(pb::CastSkill { skill: 0 })),
+            request(A::Buy(pb::Buy {
+                item_id: 0,
+                quantity: 1,
+            })),
+            request(A::Buy(pb::Buy {
+                item_id: 4,
+                quantity: 0,
+            })),
+            request(A::Sell(pb::Sell {
+                slot: 300,
+                quantity: 1,
+            })),
             request(A::LearnSkill(pb::LearnSkill { skill: -1 })),
             request(A::UseSkill(pb::UseSkill {
                 skill: 5,

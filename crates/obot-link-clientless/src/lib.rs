@@ -51,5 +51,6 @@ pub mod own;
 mod session;
 pub mod skill;
 pub mod spawn;
+pub mod town;
 
 pub use session::{ClientError, ClientlessLink, Session, SPAWN_PROBLEM_LIMIT};

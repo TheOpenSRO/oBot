@@ -14,7 +14,7 @@ One served bot is one character in one world.
 | `Start`, `Stop` | Lets the bot act by itself, or stops it. A stopped bot still follows the game. Both answer with the status after. |
 | `GetInventory` | The character's bag. |
 | `ListEntities` | The bodies in view: players, monsters, NPCs, items on the ground. |
-| `Act` | One action with the character: walk, stop walking, attack, pick up, use an item, use a skill on a body or on the character, learn a skill. It works whether or not the bot acts by itself. |
+| `Act` | One action with the character: walk, stop walking, attack, pick up, use an item, use a skill on a body or on the character, learn a skill, buy, sell, repair, put into and take out of the storage, revive. It works whether or not the bot acts by itself. |
 | `WatchEvents` | A stream of everything that happens from the call on. Events are numbered; a gap means the watcher was too slow and lost some. |
 
 `Act` answers once the request was sent to the game, not once the game

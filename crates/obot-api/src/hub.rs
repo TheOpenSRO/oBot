@@ -228,12 +228,13 @@ impl Pump {
     /// before it.
     pub fn after_step<L: GameLink>(&mut self, bot: &Bot<L>, report: &StepReport, now: Duration) {
         let world = bot.world();
-        let me = world.me();
         let mut out: Vec<E> = Vec::new();
         // Where in `out` a body's change stands, so that a body is told
         // once however much was said of it.
         let mut changed: BTreeMap<EntityId, usize> = BTreeMap::new();
-        let mut own = !self.answers.is_empty();
+        // Whether the character was put somewhere: the status is then told
+        // even if nothing else about it changed.
+        let mut placed = false;
         let mut bag = false;
         let mut bodies = false;
 
@@ -246,7 +247,6 @@ impl Pump {
                     token,
                     remaining,
                 } => {
-                    own |= Some(owner) == me;
                     out.push(E::BuffStarted(pb::BuffStarted {
                         owner: Some(convert::entity_id(owner)),
                         buff: Some(pb::Buff {
@@ -257,7 +257,6 @@ impl Pump {
                     }));
                 }
                 GameEvent::BuffEnded { owner, tokens } => {
-                    own |= Some(owner) == me;
                     out.push(E::BuffEnded(pb::BuffEnded {
                         owner: Some(convert::entity_id(owner)),
                         tokens,
@@ -317,9 +316,62 @@ impl Pump {
                         reason,
                     }));
                 }
+                GameEvent::Bought { item, quantity } => out.push(E::Bought(pb::Bought {
+                    item_id: item,
+                    quantity,
+                })),
+                GameEvent::BuyRefused { item, reason } => {
+                    out.push(E::BuyRefused(pb::BuyRefused {
+                        item_id: item,
+                        reason,
+                    }));
+                }
+                GameEvent::Sold { slot, gold } => out.push(E::Sold(pb::Sold {
+                    slot: slot.map(u32::from),
+                    gold,
+                })),
+                GameEvent::SellRefused { slot, reason } => {
+                    out.push(E::SellRefused(pb::SellRefused {
+                        slot: slot.map(u32::from),
+                        reason,
+                    }));
+                }
+                GameEvent::Repaired { gold_spent } => {
+                    out.push(E::Repaired(pb::Repaired { gold_spent }));
+                }
+                GameEvent::RepairRefused { reason } => {
+                    out.push(E::RepairRefused(pb::RepairRefused {
+                        reason: convert::repair_refusal(reason),
+                    }));
+                }
+                GameEvent::Deposited { slot } => out.push(E::Stored(pb::Stored {
+                    slot: slot.map(u32::from),
+                    withdrawn: false,
+                })),
+                GameEvent::Withdrawn { slot } => out.push(E::Stored(pb::Stored {
+                    slot: slot.map(u32::from),
+                    withdrawn: true,
+                })),
+                GameEvent::DepositRefused { slot, reason } => {
+                    out.push(E::StoreRefused(pb::StoreRefused {
+                        slot: slot.map(u32::from),
+                        withdrawn: false,
+                        reason,
+                    }));
+                }
+                GameEvent::WithdrawRefused { slot, reason } => {
+                    out.push(E::StoreRefused(pb::StoreRefused {
+                        slot: slot.map(u32::from),
+                        withdrawn: true,
+                        reason,
+                    }));
+                }
+                GameEvent::Revived => out.push(E::Revived(pb::Revived {})),
+                GameEvent::ReviveRefused { reason } => {
+                    out.push(E::ReviveRefused(pb::ReviveRefused { reason }));
+                }
                 GameEvent::EntityGone { id } => {
                     bodies = true;
-                    own |= Some(id) == me;
                     changed.remove(&id);
                     out.push(E::EntityGone(convert::entity_id(id)));
                 }
@@ -332,16 +384,18 @@ impl Pump {
                 | GameEvent::EntityMoving { id, .. }
                 | GameEvent::EntityDied { id } => {
                     bodies = true;
-                    // The character's own speed is told this way.
-                    own |= Some(id) == me;
                     if let (Some(entity), false) = (world.entity(id), changed.contains_key(&id)) {
                         changed.insert(id, out.len());
                         out.push(E::EntityChanged(convert::entity(entity)));
                     }
                 }
+                GameEvent::EnteredWorld { .. }
+                | GameEvent::SelfMoved { .. }
+                | GameEvent::SelfMoving { .. } => placed = true,
                 // What is left is about the character itself, or new to
-                // this build: the status shows what came of it.
-                _ => own = true,
+                // this build: the status shows what came of it, and is told
+                // when it differs from the one told last.
+                _ => {}
             }
         }
         // A body that came and left within the same step is told only as
@@ -362,7 +416,7 @@ impl Pump {
             .collect();
         let status = convert::status(world, bot.state(), &names, now);
         let quiet = still(status.clone());
-        if own || self.told.as_ref() != Some(&quiet) {
+        if placed || self.told.as_ref() != Some(&quiet) {
             self.told = Some(quiet);
             out.push(E::StatusChanged(status.clone()));
         }

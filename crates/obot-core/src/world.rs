@@ -378,6 +378,20 @@ impl World {
     /// Updates the world with one event.
     pub fn apply(&mut self, event: &GameEvent) {
         match event {
+            // What came of a trade or a revive is told by the stats and the
+            // bag that follow.
+            GameEvent::Bought { .. }
+            | GameEvent::BuyRefused { .. }
+            | GameEvent::Sold { .. }
+            | GameEvent::SellRefused { .. }
+            | GameEvent::Repaired { .. }
+            | GameEvent::RepairRefused { .. }
+            | GameEvent::Deposited { .. }
+            | GameEvent::DepositRefused { .. }
+            | GameEvent::Withdrawn { .. }
+            | GameEvent::WithdrawRefused { .. }
+            | GameEvent::Revived
+            | GameEvent::ReviveRefused { .. } => {}
             GameEvent::Connected => self.connected = true,
             GameEvent::Disconnected => *self = World::default(),
             GameEvent::EnteredWorld {

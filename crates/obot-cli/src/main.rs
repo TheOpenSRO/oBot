@@ -163,7 +163,9 @@ fn usage() -> String {
          obot ctl [--api ADDR:PORT] COMMAND\n\n  \
          status | start | stop | inventory | entities | watch [SECONDS]\n  \
          walk X,Z | halt | attack MONSTER | skill ID MONSTER | cast ID\n  \
-         learn ID | use SLOT | pickup ITEM\n\n\
+         learn ID | use SLOT | pickup ITEM\n  \
+         buy ITEM QUANTITY | sell SLOT QUANTITY | repair\n  \
+         deposit SLOT QUANTITY | withdraw SLOT QUANTITY | revive [here]\n\n\
          obot data --media PATH\n\n  \
          --media      the Media.pk2 of your own game files. oBot ships no game\n               \
          data: it reads yours, and prints how many object rows it found.\n\n\
