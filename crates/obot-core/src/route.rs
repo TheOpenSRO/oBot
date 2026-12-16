@@ -42,6 +42,25 @@ pub const FOUND_REACHED: f32 = 1.0;
 /// edge on either axis. The margin under 1920 is oBot's own.
 pub const LONGEST_WALK: f32 = 1500.0;
 
+/// How far above or below the height the server last had from the client a
+/// walk may be asked, plus the ground distance from where it had it: OpenSRO's
+/// server refuses any other walk (`server/internal/session/destmove.go`,
+/// `claimHeight`; `server/internal/world/claim.go`, `HeightAllows`). It keeps
+/// that height at the point a walk it took was asked to, even when the walk
+/// is cut short of it (`server/internal/world/mover.go`).
+pub const HEIGHT_BOUND: f32 = 100.0;
+
+/// A margin under [`HEIGHT_BOUND`] for the whole units the wire carries.
+/// oBot's own.
+const HEIGHT_MARGIN: f32 = 2.0;
+
+/// Whether the server takes a walk asked to `to`, at its height, when it
+/// last had the height of `from` from the client, at that point. See
+/// [`HEIGHT_BOUND`].
+pub fn height_allows(from: Position, to: Position) -> bool {
+    (to.y - from.y).abs() <= HEIGHT_BOUND - HEIGHT_MARGIN + (to.x - from.x).hypot(to.z - from.z)
+}
+
 /// How near the end of a part of a long walk the next part is asked, so
 /// that the character does not stop between them. oBot's own.
 const NEXT_PART_WITHIN: f32 = 150.0;
@@ -474,6 +493,20 @@ impl Behaviour for Route {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bounds_a_walks_height_as_the_server_does() {
+        let at = |x, y, z| Position { x, y, z };
+        assert!(height_allows(at(0.0, 0.0, 0.0), at(0.0, 90.0, 0.0)));
+        assert!(!height_allows(at(0.0, 0.0, 0.0), at(0.0, 110.0, 0.0)));
+        // Farther away, more: 100 and the distance.
+        assert!(height_allows(at(0.0, 0.0, 0.0), at(300.0, -390.0, 0.0)));
+        // A slope a character was caught on: 414 down over 298.
+        assert!(!height_allows(
+            at(-13185.0, 1597.0, 1480.0),
+            at(-12900.0, 1183.0, 1566.0)
+        ));
+    }
+
     use super::*;
     use crate::world::Gauge;
 

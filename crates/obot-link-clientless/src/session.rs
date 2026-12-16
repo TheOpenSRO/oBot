@@ -1,6 +1,7 @@
 //! The connection: log in, pick a character, enter the world, and from
 //! there serve the engine as a [`GameLink`].
 
+use obot_core::route::height_allows;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -601,6 +602,12 @@ impl ClientlessLink {
             spawn_problems: Vec::new(),
             me: None,
             heading: entered.heading,
+            own_at: Some(Position {
+                x: entered.x,
+                y: entered.y,
+                z: entered.z,
+            }),
+            height_from: None,
             entered,
             bridge,
         }
@@ -685,6 +692,15 @@ pub struct ClientlessLink {
     /// the entry, from the direction of the last walk the server took, or
     /// from the last stop.
     heading: Option<u16>,
+    /// Where the character stands, as the server last said: its entry, the
+    /// start of its last walk, or its last stop.
+    own_at: Option<Position>,
+    /// Where the character's last walk the server took was asked to, at the
+    /// height asked, as its echo names it: the server bounds the next walk's
+    /// height from it ([`obot_core::route::HEIGHT_BOUND`]). None after the
+    /// server put the character somewhere, as the server then forgets it
+    /// (OpenSRO's `server/internal/world/mover.go`).
+    height_from: Option<Position>,
     entered: messages::Entered,
 }
 
@@ -876,6 +892,12 @@ impl ClientlessLink {
     fn on_arrival(&mut self, arrival: crate::bridge::Arrival) -> Result<(), LinkError> {
         self.me = Some(i64::from(arrival.id));
         self.world_frame = WorldFrame::parse(&arrival.frame_region);
+        self.own_at = Some(Position {
+            x: arrival.x,
+            y: arrival.y,
+            z: arrival.z,
+        });
+        self.height_from = None;
         if let Some(bridge) = self.bridge.as_mut() {
             bridge.server_knows = arrival.server_knows;
         }
@@ -1860,6 +1882,12 @@ impl ClientlessLink {
         self.attack_target = None;
         // The way the character faces there is not in the message.
         self.heading = None;
+        self.own_at = Some(Position {
+            x: moved.x,
+            y: moved.y,
+            z: moved.z,
+        });
+        self.height_from = None;
         self.events.push_back(GameEvent::EnteredWorld {
             zone: moved.zone,
             frame: moved.frame_region,
@@ -2374,6 +2402,8 @@ impl ClientlessLink {
             if facing.is_some() {
                 self.heading = facing;
             }
+            self.own_at = Some(from);
+            self.height_from = Some(to);
             self.events.push_back(GameEvent::SelfMoving { from, to });
         } else {
             self.events.push_back(GameEvent::EntityMoving {
@@ -2383,6 +2413,15 @@ impl ClientlessLink {
             });
         }
         true
+    }
+
+    /// Asks a walk to `to`.
+    fn send_destination(&mut self, frame: WorldFrame, to: Position) -> Result<(), LinkError> {
+        let (region, x, z) = frame.to_region_local(f64::from(to.x), f64::from(to.z));
+        // The wire carries whole units, truncated, as the game's own client
+        // sends them (OpenSRO's destmove.go).
+        let payload = movement::destination_request(region, x as i16, to.y as i16, z as i16);
+        self.send(movement::op::REQUEST, payload)
     }
 
     /// A body standing at a point. False when this link cannot place it: no
@@ -2403,6 +2442,7 @@ impl ClientlessLink {
         );
         if self.is_me(stop.uid) {
             self.heading = Some(stop.angle);
+            self.own_at = Some(position);
             self.events.push_back(GameEvent::SelfMoved { position });
         } else {
             self.events.push_back(GameEvent::EntityMoved {
@@ -2605,12 +2645,20 @@ impl GameLink for ClientlessLink {
                             .to_owned(),
                     )
                 })?;
-                let (region, x, z) = frame.to_region_local(f64::from(to.x), f64::from(to.z));
-                // The wire carries whole units, truncated, as the game's own
-                // client sends them (OpenSRO's destmove.go).
-                let payload =
-                    movement::destination_request(region, x as i16, to.y as i16, z as i16);
-                self.send(movement::op::REQUEST, payload)
+                // The server refuses a walk asked too far above or below the
+                // height it last had from the client, which it keeps where a
+                // walk was asked to even when the walk was cut short: a walk
+                // to where the character stands, at its height, gives it that
+                // height first. Through the game's client, the client gives
+                // its own heights.
+                if self.bridge.is_none() {
+                    if let (Some(from), Some(here)) = (self.height_from, self.own_at) {
+                        if !height_allows(from, to) && height_allows(from, here) {
+                            self.send_destination(frame, here)?;
+                        }
+                    }
+                }
+                self.send_destination(frame, to)
             }
             Action::Teleport { gate, to } => self.send(
                 crate::teleport::op::USE,
@@ -3898,6 +3946,79 @@ mod tests {
         assert!(
             matches!(err, ClientError::Timeout { awaiting } if awaiting == op::LOGIN_RESULT),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn gives_its_own_height_first_after_a_walk_asked_far_above() {
+        use crate::movement::tests::field_echo;
+        let region = 0x0102;
+        let server = serve(vec![
+            (
+                op::START,
+                vec![
+                    Frame::new(op::START_RESULT, vec![1]),
+                    Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+                    Frame::new(op::SELF_ID, 42i64.to_le_bytes().to_vec()),
+                ],
+            ),
+            // A walk up a slope, taken (and cut short at a wall, say).
+            (
+                movement::op::REQUEST,
+                vec![Frame::new(
+                    movement::op::ECHO,
+                    field_echo(42, (region, 1012, 150, 1040), (region, 9705, 0.0, 9800)),
+                )],
+            ),
+            // The walk to where the character stands, taken.
+            (
+                movement::op::REQUEST,
+                vec![Frame::new(
+                    movement::op::ECHO,
+                    field_echo(42, (region, 970, 0, 980), (region, 9705, 0.0, 9800)),
+                )],
+            ),
+            (movement::op::REQUEST, vec![]),
+            (movement::op::REQUEST, vec![]),
+        ]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        let at = |x, y, z| Position { x, y, z };
+
+        let echoed = |link: &mut ClientlessLink| {
+            let start = Instant::now();
+            loop {
+                assert!(start.elapsed() < TIMEOUT, "the echo did not arrive");
+                match link.poll().unwrap() {
+                    Some(GameEvent::SelfMoving { .. }) => break,
+                    Some(_) => {}
+                    None => thread::sleep(Duration::from_millis(2)),
+                }
+            }
+        };
+
+        link.act(Action::MoveTo(at(52.0, 150.0, -80.0))).unwrap();
+        echoed(&mut link);
+        // 150 under a point 8 away: the server would refuse it, so a walk to
+        // where the character stands, at its height, goes first.
+        link.act(Action::MoveTo(at(60.0, 0.0, -80.0))).unwrap();
+        echoed(&mut link);
+        // That height given, a walk the rule lets through goes alone.
+        link.act(Action::MoveTo(at(70.0, 20.0, -80.0))).unwrap();
+        drain(&mut link);
+
+        let received = server.handle.join().unwrap();
+        assert_eq!(
+            received[2].data,
+            movement::destination_request(region, 970, 0, 980)
+        );
+        assert_eq!(
+            received[3].data,
+            movement::destination_request(region, 1020, 0, 1040)
+        );
+        assert_eq!(
+            received[4].data,
+            movement::destination_request(region, 1030, 20, 1040)
         );
     }
 

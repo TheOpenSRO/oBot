@@ -10,6 +10,7 @@
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 
+use obot_core::route::height_allows;
 use obot_core::{Found, Position, WayFinder, Waypoint};
 use obot_data::GameFiles;
 use obot_nav::{find_path, mesh_path, walk, Cache, Frame, ObjectIndex, Source};
@@ -127,41 +128,100 @@ impl Pathfinder {
     /// parts, each with the height the walk from the one before reaches it
     /// at.
     fn on_the_ground(&mut self, frame: &str, from: Position, way: &[(f32, f32)]) -> Vec<Waypoint> {
-        let mut points = Vec::with_capacity(way.len());
-        let mut at = (from.x, from.z);
-        let mut height = Some(from.y);
-        for &(x, z) in way {
-            let length = (x - at.0).hypot(z - at.1);
-            let parts = (length / PART).ceil().max(1.0);
-            // At most a few hundred parts: a leg is never longer than the map.
-            let parts = parts.min(1000.0) as u32;
-            let start = at;
-            for k in 1..=parts {
-                let f = k as f32 / parts as f32;
-                let to = (start.0 + (x - start.0) * f, start.1 + (z - start.1) * f);
-                let end = self.walk(frame, at, height, to);
-                height = end.map(|e| e.y as f32).filter(|y| y.is_finite());
-                // Asked in whole units, as the wire carries it.
-                let asked = height.zip(Frame::parse(frame)).map(|(y, f)| {
-                    obot_nav::asked_height(
-                        &mut self.cache,
-                        f,
-                        f64::from(to.0),
-                        f64::from(to.1),
-                        f64::from(y),
-                    ) as f32
-                });
-                points.push(Waypoint {
-                    x: to.0,
-                    z: to.1,
-                    y: asked,
-                });
-                at = to;
-            }
-        }
-        points
+        parts_on_the_ground(from, way, |at, height, to| {
+            let end = self.walk(frame, at, height, to);
+            let y = end.map(|e| e.y as f32).filter(|y| y.is_finite());
+            // Asked in whole units, as the wire carries it.
+            let asked = y.zip(Frame::parse(frame)).map(|(y, f)| {
+                obot_nav::asked_height(
+                    &mut self.cache,
+                    f,
+                    f64::from(to.0),
+                    f64::from(to.1),
+                    f64::from(y),
+                ) as f32
+            });
+            (y, asked)
+        })
     }
 }
+
+/// The points a found way is asked by, each with the height to ask it at:
+/// each leg in parts no longer than [`PART`], and a part halved while the
+/// server would refuse its height after the part before it
+/// ([`height_allows`]: on a slope steeper than the server's rule), down to
+/// [`SHORTEST_PART`]. `ground` tells, for a walk from a point at a height
+/// toward another, the height it ends at and the height to ask it with.
+fn parts_on_the_ground(
+    from: Position,
+    way: &[(f32, f32)],
+    mut ground: impl FnMut(Xz, Option<f32>, Xz) -> Heights,
+) -> Vec<Waypoint> {
+    let mut points = Vec::with_capacity(way.len());
+    let mut at = (from.x, from.z);
+    let mut height = Some(from.y);
+    // Where the server has the last height from: where the character stands
+    // (the link gives it that height when it has another).
+    let mut last = Some(from);
+    for &(x, z) in way {
+        let length = (x - at.0).hypot(z - at.1);
+        let parts = (length / PART).ceil().max(1.0);
+        // At most a few hundred parts: a leg is never longer than the map.
+        let parts = parts.min(1000.0) as u32;
+        let start = at;
+        // The ends still to walk to, the next on top.
+        let mut ends: Vec<(f32, f32)> = (1..=parts)
+            .rev()
+            .map(|k| {
+                let f = k as f32 / parts as f32;
+                (start.0 + (x - start.0) * f, start.1 + (z - start.1) * f)
+            })
+            .collect();
+        while let Some(to) = ends.pop() {
+            let (end_y, asked) = ground(at, height, to);
+            if let (Some(last), Some(y)) = (last, asked) {
+                let long = (to.0 - at.0).hypot(to.1 - at.1) > SHORTEST_PART;
+                if long
+                    && !height_allows(
+                        last,
+                        Position {
+                            x: to.0,
+                            y,
+                            z: to.1,
+                        },
+                    )
+                {
+                    ends.push(to);
+                    ends.push(((at.0 + to.0) / 2.0, (at.1 + to.1) / 2.0));
+                    continue;
+                }
+            }
+            points.push(Waypoint {
+                x: to.0,
+                z: to.1,
+                y: asked,
+            });
+            last = asked.map(|y| Position {
+                x: to.0,
+                y,
+                z: to.1,
+            });
+            height = end_y;
+            at = to;
+        }
+    }
+    points
+}
+
+/// A point on the ground: its x and z.
+type Xz = (f32, f32);
+
+/// The height a walk ends at, and the height to ask it with.
+type Heights = (Option<f32>, Option<f32>);
+
+/// The shortest a part is halved to for the server's height rule. oBot's
+/// own.
+const SHORTEST_PART: f32 = 10.0;
 
 /// The longest leg of a found way: under the longest walk a trip asks at
 /// once ([`obot_core::route::LONGEST_WALK`]), so each part is asked whole,
@@ -322,6 +382,42 @@ mod tests {
 
     fn here(x: f32, z: f32) -> Position {
         Position { x, y: 0.0, z }
+    }
+
+    /// Ground falling `slope` for each unit east, asked at its own height.
+    fn falling(slope: f32) -> impl FnMut(Xz, Option<f32>, Xz) -> Heights {
+        move |_, _, to| {
+            let y = -slope * to.0;
+            (Some(y), Some(y.round()))
+        }
+    }
+
+    #[test]
+    fn halves_a_part_whose_height_the_server_would_refuse() {
+        // Flat: one part.
+        let flat = parts_on_the_ground(here(0.0, 0.0), &[(1000.0, 0.0)], falling(0.0));
+        assert_eq!(flat.len(), 1);
+        // Falling 1.5 a unit: parts the rule lets through, one after the other.
+        let steep = parts_on_the_ground(here(0.0, 0.0), &[(1000.0, 0.0)], falling(1.5));
+        assert!(steep.len() > 1, "{steep:?}");
+        let mut last = here(0.0, 0.0);
+        for w in &steep {
+            let next = Position {
+                x: w.x,
+                y: w.y.unwrap(),
+                z: w.z,
+            };
+            assert!(height_allows(last, next), "{last:?} to {next:?}");
+            last = next;
+        }
+        assert_eq!((last.x, last.z), (1000.0, 0.0));
+        // A cliff no part gets down: halved only so far, and still asked.
+        let cliff = parts_on_the_ground(here(0.0, 0.0), &[(1000.0, 0.0)], |_, _, to| {
+            let y = if to.0 > 500.0 { -5000.0 } else { 0.0 };
+            (Some(y), Some(y))
+        });
+        assert_eq!(cliff.last().map(|w| (w.x, w.z)), Some((1000.0, 0.0)));
+        assert!(cliff.len() < 20, "{}", cliff.len());
     }
 
     /// Looks only when let through; finds a way from where it was asked

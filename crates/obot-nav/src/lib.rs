@@ -478,18 +478,53 @@ fn leave_room<R: Regions>(
 /// wall the walk from the point itself passed by.
 const SLACK: f64 = 0.75;
 
+/// How far short of a point of a way, on the leg it comes to the point by,
+/// a walker may turn onto the next leg: a trip asks the next leg when the
+/// character is within 1 unit of the point (`obot_core::route::
+/// FOUND_REACHED`), and against OpenSRO's server a character was seen to
+/// ask it 1.1 units short, from where the server cut the leg at the end
+/// of a wall the leg from the point itself passed by. The margin over the
+/// 1.1 is oBot's own.
+const TURNS_SHORT: [f64; 3] = [0.5, 1.0, 2.0];
+
 /// Whether a straight walk from `from` reaches `to`, at the height the way
-/// has there, from the point itself and from [`SLACK`] off it each way.
-fn walks_from_near<R: Regions>(regions: &mut R, frame: Frame, from: Place, to: Place) -> bool {
-    [
-        (0.0, 0.0),
-        (SLACK, 0.0),
-        (-SLACK, 0.0),
-        (0.0, SLACK),
-        (0.0, -SLACK),
-    ]
-    .iter()
-    .all(|(dx, dz)| {
+/// has there, from the point itself, from [`SLACK`] off it each way, and,
+/// when the walker comes to it from `came`, from [`TURNS_SHORT`] short of
+/// it on that leg.
+fn walks_from_near<R: Regions>(
+    regions: &mut R,
+    frame: Frame,
+    came: Option<Place>,
+    from: Place,
+    to: Place,
+) -> bool {
+    walks_from_around(regions, frame, came, from, to, true)
+}
+
+/// [`walks_from_near`], and with `sideways` false, without the points
+/// [`SLACK`] off the point: for a walker brought to it along a line.
+fn walks_from_around<R: Regions>(
+    regions: &mut R,
+    frame: Frame,
+    came: Option<Place>,
+    from: Place,
+    to: Place,
+    sideways: bool,
+) -> bool {
+    let mut starts = vec![(0.0, 0.0)];
+    if sideways {
+        starts.extend([(SLACK, 0.0), (-SLACK, 0.0), (0.0, SLACK), (0.0, -SLACK)]);
+    }
+    if let Some(came) = came {
+        let (dx, dz) = (came.0 - from.0, came.2 - from.2);
+        let length = dx.hypot(dz);
+        if length > 0.0 {
+            for back in TURNS_SHORT.iter().filter(|back| **back < length) {
+                starts.push((dx / length * back, dz / length * back));
+            }
+        }
+    }
+    starts.iter().all(|(dx, dz)| {
         let end = walk(
             regions,
             frame,
@@ -498,6 +533,48 @@ fn walks_from_near<R: Regions>(regions: &mut R, frame: Frame, from: Place, to: P
         );
         end.free() && (end.y - to.1).abs() <= LEVEL
     })
+}
+
+/// How far short of a point a walker is brought onto the line of the leg
+/// on from it, when that leg is walked only from the point itself and no
+/// other is found ([`lined_up`]). More than 5: OpenSRO's server refuses a
+/// walk to within 5 of the point a walker is still walking to
+/// (`server/internal/world/mover.go`, `NearDestination`), and a trip asks
+/// the next point before the walker stands at the one before. The margin
+/// over 5 is oBot's own.
+const LINE_UP: f64 = 8.0;
+
+/// A point [`LINE_UP`] short of `corner` on the line of the leg on to
+/// `next`, for a walker coming from `came`: walked to before the corner, it
+/// brings the walker to the corner along that line, so that where it turns
+/// onto the leg is on the leg. `None` when a walk from `came` to it, or from
+/// it to the corner, is not free, or the leg on is not free from the corner
+/// and from short of it on that line.
+fn lined_up<R: Regions>(
+    regions: &mut R,
+    frame: Frame,
+    came: Place,
+    corner: Place,
+    next: Place,
+) -> Option<Place> {
+    let (dx, dz) = (next.0 - corner.0, next.2 - corner.2);
+    let length = dx.hypot(dz);
+    if length <= LINE_UP {
+        return None;
+    }
+    let short = (
+        corner.0 - dx / length * LINE_UP,
+        corner.1,
+        corner.2 - dz / length * LINE_UP,
+    );
+    let free = |regions: &mut R, from: Place, to: Place| {
+        let end = walk(regions, frame, from, (to.0, to.2));
+        end.free() && (end.y - to.1).abs() <= LEVEL
+    };
+    (free(regions, came, short)
+        && free(regions, short, corner)
+        && walks_from_around(regions, frame, Some(short), corner, next, false))
+    .then_some(short)
 }
 
 /// Whether walking the points one after the other, from `start`, is free
@@ -846,6 +923,8 @@ pub fn find_path<R: Regions>(
     // when the point counts as reached ([`walks_from_near`]).
     let mut kept: Vec<(f32, f32)> = Vec::new();
     let mut i = 0;
+    // Where the walker comes to the point walked from.
+    let mut came: Option<Place> = None;
     while i + 1 < way.len() {
         let mut next = i + 1;
         let mut tried = usize::MAX;
@@ -855,12 +934,25 @@ pub fn find_path<R: Regions>(
                 continue;
             }
             tried = j;
-            if walks_from_near(regions, frame, way[i], way[j]) {
+            if walks_from_near(regions, frame, came, way[i], way[j]) {
                 next = j;
                 break;
             }
         }
+        // The next point, taken because none farther is: when the leg to it
+        // is walked only from the point itself, the walker is brought onto
+        // its line first.
+        let mut turn_from = way[i];
+        if next == i + 1 && !walks_from_near(regions, frame, came, way[i], way[next]) {
+            if let Some(short) = came.and_then(|c| lined_up(regions, frame, c, way[i], way[next])) {
+                let corner = kept.pop();
+                kept.push((short.0 as f32, short.2 as f32));
+                kept.extend(corner);
+                turn_from = short;
+            }
+        }
         kept.push(point(next));
+        came = Some(turn_from);
         i = next;
     }
     // The way is given only when walking it, point after point, is free.
@@ -1141,13 +1233,55 @@ mod tests {
         // meets the wall.
         let (from, to) = ((-670.0, 0.0, 359.5), (-500.0, 0.0, 359.5));
         assert!(walk(&mut walled, FRAME, from, (to.0, to.2)).free());
-        assert!(!walks_from_near(&mut walled, FRAME, from, to));
+        assert!(!walks_from_near(&mut walled, FRAME, None, from, to));
         // Ten units past it, from anywhere near.
         assert!(walks_from_near(
             &mut walled,
             FRAME,
+            None,
             (-670.0, 0.0, 350.0),
             (-500.0, 0.0, 350.0)
+        ));
+    }
+
+    #[test]
+    fn keeps_no_leg_that_meets_a_wall_from_where_the_walker_turns() {
+        // The wall at the zone's x -660, from z 360 to 960.
+        let mut walled = cache(&TestRegion {
+            edges: vec![([300.0, 0.0, 300.0, 600.0], 1)],
+            ..TestRegion::default()
+        });
+        // A leg that passes the wall's end a unit south of it: free from the
+        // point and from near it.
+        let (corner, to) = ((-670.0, 0.0, 359.0), (-500.0, 0.0, 359.9));
+        assert!(walks_from_near(&mut walled, FRAME, None, corner, to));
+        // Come to from the north, the walker turns onto it a little short
+        // of the point, and from there it meets the wall.
+        let north = (-690.0, 0.0, 400.0);
+        assert!(!walks_from_near(
+            &mut walled,
+            FRAME,
+            Some(north),
+            corner,
+            to
+        ));
+        // Come to from the west, along it, it does not.
+        let west = (-700.0, 0.0, 358.0);
+        assert!(walks_from_near(&mut walled, FRAME, Some(west), corner, to));
+        // From the north, the walker is brought onto the leg's line first,
+        // eight units short of the point, and from there it turns on the leg.
+        let short = lined_up(&mut walled, FRAME, north, corner, to).unwrap();
+        assert!(
+            (short.0 + 678.0).abs() < 0.01 && (short.2 - 358.96).abs() < 0.01,
+            "{short:?}"
+        );
+        assert!(walks_from_around(
+            &mut walled,
+            FRAME,
+            Some(short),
+            corner,
+            to,
+            false
         ));
     }
 
