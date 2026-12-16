@@ -68,6 +68,9 @@ pub enum Journey {
     Going,
     /// There: at the place, or near a monster of the kind.
     Arrived,
+    /// As near the place as the ground lets: the place itself cannot be
+    /// stood on, and the way the finder found ends short of it.
+    Near,
     /// No way leads there.
     NoWay,
     /// The character was stopped on every way.
@@ -86,6 +89,7 @@ impl Journey {
             Journey::Idle => "no order",
             Journey::Going => "on the way",
             Journey::Arrived => "there",
+            Journey::Near => "as near as the ground lets",
             Journey::NoWay => "no way leads there",
             Journey::Stuck => "stopped on every way there",
             Journey::NoneFound => "none of that kind at any of its places",
@@ -360,7 +364,14 @@ impl Behaviour for Travel {
             Leg::Walk(action) => Some(action),
             Leg::Wait => None,
             Leg::Done => {
+                // A way that ends short of the place it was found to: the
+                // place cannot be stood on (`obot_nav::find_path`), and
+                // the character is as near as the ground lets.
+                let short = self.trip_to.is_some_and(|to| flat(me, to.x, to.z) > THERE);
                 self.forget_way();
+                if short {
+                    self.leave(Journey::Near);
+                }
                 None
             }
             Leg::Stuck => {
@@ -410,6 +421,36 @@ mod tests {
 
     fn secs(s: f32) -> Duration {
         Duration::from_secs_f32(s)
+    }
+
+    /// A finder whose way ends short of every place: as near as the ground
+    /// lets.
+    struct Short;
+
+    impl crate::route::WayFinder for Short {
+        fn way(&mut self, _frame: &str, from: Position, to: Waypoint) -> Found {
+            let (dx, dz) = (to.x - from.x, to.z - from.z);
+            let k = (1.0 - 40.0 / dx.hypot(dz)).max(0.0);
+            Found::Way(vec![Waypoint {
+                x: from.x + dx * k,
+                z: from.z + dz * k,
+            }])
+        }
+    }
+
+    #[test]
+    fn a_way_that_ends_short_of_a_place_is_as_near_as_the_ground_lets() {
+        let orders = Orders::new();
+        let mut travel = Travel::new(orders.clone()).finding(Finder::new(Short));
+        let mut world = world_at(0.0, 0.0);
+        let (x, y) = game(300.0, 0.0);
+        orders.go(Goal::Place { x, y });
+        assert_eq!(travel.decide(&world, secs(0.0)), walk(260.0, 0.0));
+        moved(&mut world, 260.0, 0.0);
+        assert_eq!(travel.decide(&world, secs(1.0)), None);
+        assert_eq!(orders.journey(), Journey::Near);
+        assert_eq!(orders.journey().words(), "as near as the ground lets");
+        assert!(!travel.holds_lane());
     }
 
     /// A finder whose way anywhere goes by one point first; none to the

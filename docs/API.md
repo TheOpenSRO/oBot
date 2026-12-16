@@ -47,9 +47,11 @@ Sent to a monster, the bot looks its name up in your game files: a part of
 its code name, in any case, a space read as an underscore (`wolf`,
 `ch wolf`). The character goes to the nearest place the game puts that kind
 at, then the next nearest, until one is in view, and then to it. `travel`
-in the status then reads `there`, `no way leads there`, `stopped on every
-way there`, `none of that kind at any of its places` or `stopped`. The
-order ends when the character dies.
+in the status then reads `there`, `as near as the ground lets` (the place
+itself cannot be stood on, in a rock, a tree or a wall, and the character
+stopped as near it as a way goes, within 80 units), `no way leads there`,
+`stopped on every way there`, `none of that kind at any of its places` or
+`stopped`. The order ends when the character dies.
 
 ## Pets
 

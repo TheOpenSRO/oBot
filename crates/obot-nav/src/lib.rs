@@ -58,6 +58,10 @@ const ALONG: f64 = 8.0;
 const ELSEWHERE_SEARCHES: usize = 3;
 /// Two heights at one place nearer than this are one place to the search.
 const LEVEL: f64 = 3.0;
+/// How near the goal a place the search reached may be, to be the end of
+/// the way when no way reaches the goal itself: a point inside a tree, a
+/// rock or a wall is gone to as near as the ground lets. oBot's choice.
+pub const NEAR_GOAL: f64 = 80.0;
 
 /// Why a file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -393,13 +397,16 @@ fn walks<R: Regions>(
 /// ends and [`MARGIN`] tiles beyond, each step judged by [`walk`], looking
 /// at no more than `limit` places: the places walked through, from
 /// `start` to where the walk to `goal` ends.
+/// The way the search over the tiles found to the goal; or, when it found
+/// none, the way to the place it reached nearest the goal within
+/// [`NEAR_GOAL`] of it, if any.
 fn search<R: Regions>(
     regions: &mut R,
     frame: Frame,
     start: Place,
     goal: (f64, f64),
     limit: usize,
-) -> Option<Vec<Place>> {
+) -> Result<Vec<Place>, Option<Vec<Place>>> {
     let (first, last) = (
         (tile_of(start.0), tile_of(start.2)),
         (tile_of(goal.0), tile_of(goal.1)),
@@ -425,12 +432,17 @@ fn search<R: Regions>(
     });
     let mut looked = 0usize;
     let mut arrived: Option<(usize, WalkEnd)> = None;
+    let mut nearest: Option<(f64, usize)> = None;
     while let Some(Open { f, node: here }) = open.pop() {
         if nodes[here].done || f > nodes[here].cost + to_goal(nodes[here].pos) + 1e-6 {
             continue;
         }
         nodes[here].done = true;
         let (pos, so_far) = (nodes[here].pos, nodes[here].cost);
+        let off = to_goal(pos);
+        if off <= NEAR_GOAL && nearest.is_none_or(|(best, _)| off < best) {
+            nearest = Some((off, here));
+        }
         if to_goal(pos) <= END_NEAR {
             let end = walk(regions, frame, pos, goal);
             if end.free() {
@@ -495,15 +507,19 @@ fn search<R: Regions>(
             }
         }
     }
-    let (last_node, end) = arrived?;
-    let mut way = vec![(end.x, end.y, end.z)];
-    let mut at = Some(last_node);
-    while let Some(node) = at {
-        way.push(nodes[node].pos);
-        at = nodes[node].before;
+    let back = |last: usize, mut way: Vec<Place>| {
+        let mut at = Some(last);
+        while let Some(node) = at {
+            way.push(nodes[node].pos);
+            at = nodes[node].before;
+        }
+        way.reverse();
+        way
+    };
+    match arrived {
+        Some((last, end)) => Ok(back(last, vec![(end.x, end.y, end.z)])),
+        None => Err(nearest.map(|(_, last)| back(last, Vec::new()))),
     }
-    way.reverse();
-    Some(way)
 }
 
 /// The way along a corridor from `start` to `goal`: from each place, to
@@ -550,6 +566,7 @@ fn route<R: Regions>(
             }
             if reached.is_none() {
                 reached = search(regions, frame, at, target(next), LEG_LIMIT)
+                    .ok()
                     .map(|leg| (next, leg[1..].to_vec()));
             }
             if reached.is_none() && next < n {
@@ -567,7 +584,11 @@ fn route<R: Regions>(
                 None => {
                     let again = held_at.is_some_and(|h| (h.0 - at.0).hypot(h.2 - at.2) < 1.0);
                     held_at = Some(at);
-                    if n > 0 && !again {
+                    // Held where it was held before, the walk goes back to
+                    // before the last crossing crossed; with none crossed
+                    // yet, the crossing ahead is left out again, and the
+                    // way out of the start is looked for another side.
+                    if n > 0 && (!again || crossed.is_empty()) {
                         left_out.insert(crossings[next.min(n - 1)].edge);
                     } else {
                         let (edge, before) = crossed.pop()?;
@@ -614,7 +635,9 @@ fn elsewhere<R: Regions>(
         }
     }
     points.iter().take(ELSEWHERE_SEARCHES).find_map(|point| {
-        search(regions, frame, at, *point, LEG_LIMIT / 2).map(|leg| leg[1..].to_vec())
+        search(regions, frame, at, *point, LEG_LIMIT / 2)
+            .ok()
+            .map(|leg| leg[1..].to_vec())
     })
 }
 
@@ -623,7 +646,9 @@ fn elsewhere<R: Regions>(
 /// stands at, when it is known; without it the walker is taken to stand
 /// on the highest surface there. The way is the points to walk to in
 /// order, the last of them `to`; [`walk`] calls the walk from each to the
-/// next free.
+/// next free. When no way reaches `to` but the search over the tiles
+/// reached a place within [`NEAR_GOAL`] of it, the way ends at the nearest
+/// such place instead, short of `to`.
 pub fn find_path<R: Regions>(
     regions: &mut R,
     frame: Frame,
@@ -655,18 +680,37 @@ pub fn find_path<R: Regions>(
     // Near, the search over the tiles finds the way; far, or when that
     // search finds none in its box, the way follows a corridor.
     let near = (start.0 - goal.0).hypot(start.2 - goal.1) <= FAR;
+    let mut nearest = None;
     let way = if near {
-        search(regions, frame, start, goal, SEARCH_LIMIT)
-            .or_else(|| route(regions, frame, start, goal))
+        match search(regions, frame, start, goal, SEARCH_LIMIT) {
+            Ok(way) => Some(way),
+            Err(short) => {
+                nearest = short;
+                route(regions, frame, start, goal)
+            }
+        }
     } else {
-        route(regions, frame, start, goal)
-            .or_else(|| search(regions, frame, start, goal, SEARCH_LIMIT))
+        route(regions, frame, start, goal).or_else(|| {
+            match search(regions, frame, start, goal, SEARCH_LIMIT) {
+                Ok(way) => Some(way),
+                Err(short) => {
+                    nearest = short;
+                    None
+                }
+            }
+        })
     };
-    let Some(way) = way else {
-        return Err(NoPath::NotFound);
+    let (way, exact) = match (way, nearest) {
+        (Some(way), _) => (way, true),
+        (None, Some(short)) => (short, false),
+        (None, None) => return Err(NoPath::NotFound),
     };
+    if way.len() < 2 {
+        // The walker already stands as near as the ground lets.
+        return Ok(vec![(start.0 as f32, start.2 as f32)]);
+    }
     let point = |i: usize| {
-        if i == way.len() - 1 {
+        if i == way.len() - 1 && exact {
             to
         } else {
             (way[i].0 as f32, way[i].2 as f32)
@@ -912,9 +956,57 @@ mod tests {
     }
 
     #[test]
-    fn says_so_when_there_is_no_way() {
-        // A box of walls around the end.
+    fn looks_for_the_way_out_of_the_start_on_another_side() {
+        // Three gaps in the wall: the two nearest are shut on the start's
+        // side, the third, at the region's own z 100 to 140, is open.
+        let pocket = |a: f32, b: f32| {
+            vec![
+                ([960.0, a - 20.0, 920.0, a - 20.0], 1),
+                ([920.0, a - 20.0, 920.0, b + 20.0], 1),
+                ([920.0, b + 20.0, 960.0, b + 20.0], 1),
+            ]
+        };
+        let mut shut = pocket(1700.0, 1740.0);
+        shut.extend(pocket(1800.0, 1840.0));
+        let mut cache = cache(&walled(
+            &[(100.0, 140.0), (1700.0, 1740.0), (1800.0, 1840.0)],
+            shut,
+        ));
+        // From the region's own (400, 1760) to its (1500, 1760).
+        let way = find_path(&mut cache, FRAME, (-560.0, -800.0), None, (540.0, -800.0)).unwrap();
+        assert_eq!(way.last(), Some(&(540.0, -800.0)));
+        assert!(
+            way.iter()
+                .any(|p| p.0.abs() < 1.0 && (820.0..=860.0).contains(&p.1)),
+            "{way:?}"
+        );
+    }
+
+    #[test]
+    fn goes_as_near_as_the_ground_lets_to_a_point_inside_walls() {
+        // A box of walls 100 on a side around the end: the end is 50 from
+        // the nearest place outside it.
         let (l, h) = (1000.0, 1100.0);
+        let walls = [[l, l, h, l], [h, l, h, h], [h, h, l, h], [l, h, l, l]];
+        let mut cache = cache(&TestRegion {
+            edges: walls.iter().map(|w| (*w, 3)).collect(),
+            ..TestRegion::default()
+        });
+        let way = find_path(&mut cache, FRAME, (-300.0, 0.0), None, (90.0, -90.0)).unwrap();
+        let end = *way.last().unwrap();
+        let off = (end.0 - 90.0).hypot(end.1 + 90.0);
+        assert!(off > 49.0 && off <= NEAR_GOAL as f32, "{way:?}");
+        assert!(walks(&mut cache, FRAME, (-300.0, 0.0, 0.0), &way));
+        // Asked again from there, the way is to where the walker stands.
+        let again = find_path(&mut cache, FRAME, end, None, (90.0, -90.0)).unwrap();
+        assert_eq!(again, vec![end]);
+    }
+
+    #[test]
+    fn says_so_when_there_is_no_way() {
+        // A box of walls around the end, too wide for any place outside it
+        // to be near the end.
+        let (l, h) = (900.0, 1300.0);
         let walls = [[l, l, h, l], [h, l, h, h], [h, h, l, h], [l, h, l, l]];
         let mut cache = cache(&TestRegion {
             edges: walls.iter().map(|w| (*w, 3)).collect(),

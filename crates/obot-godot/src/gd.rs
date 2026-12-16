@@ -228,9 +228,9 @@ impl OBotEmbedded {
     }
 
     /// How the last order to go somewhere went: "no order", "on the way",
-    /// "there", "no way leads there", "stopped on every way there", "none
-    /// of that kind at any of its places" or "stopped". Empty while the
-    /// game files are read.
+    /// "there", "as near as the ground lets", "no way leads there",
+    /// "stopped on every way there", "none of that kind at any of its
+    /// places" or "stopped". Empty while the game files are read.
     #[func]
     fn journey(&self) -> GString {
         let words = self.host.as_ref().map(Embedded::journey);
