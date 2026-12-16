@@ -49,12 +49,37 @@ pub const GATE_NEAR: f32 = 30.0;
 /// arrived before the link is left out.
 pub const TELEPORT_WAIT: Duration = Duration::from_secs(30);
 
+/// How many times a teleport may be refused before its link is left out:
+/// a refusal can be for the moment only, as a client's while it shows a
+/// loading screen (OpenSRO's `docs/protocol/bot_bridge.md`). oBot's own
+/// choice.
+pub const TELEPORT_REFUSALS: u32 = 3;
+
+/// How long after a refusal the teleport is asked again. oBot's own
+/// choice.
+pub const TELEPORT_RETRY: Duration = Duration::from_secs(3);
+
 /// A teleport the order goes by.
 #[derive(Debug, Clone, Copy)]
 struct Via {
     hop: Hop,
     /// When it was asked.
     asked: Option<Duration>,
+    /// How many times it was refused.
+    refused: u32,
+    /// Not asked again before this: it was refused.
+    again: Option<Duration>,
+}
+
+impl Via {
+    fn by(hop: Hop) -> Self {
+        Via {
+            hop,
+            asked: None,
+            refused: 0,
+            again: None,
+        }
+    }
 }
 
 /// What going by a teleport wants now.
@@ -247,6 +272,8 @@ pub struct Travel {
     /// The place walked to, the nearest the character came to it, and
     /// since when.
     progress: Option<(Waypoint, f32, Duration)>,
+    /// The teleport asked was refused, and that is not dealt with yet.
+    refused: bool,
 }
 
 impl Travel {
@@ -269,6 +296,7 @@ impl Travel {
             walk_failed: false,
             walks_failed: 0,
             progress: None,
+            refused: false,
         }
     }
 
@@ -363,7 +391,7 @@ impl Travel {
                 match self.hop(world, me, target, true) {
                     Some(hop) => {
                         self.forget_way();
-                        self.via = Some(Via { hop, asked: None });
+                        self.via = Some(Via::by(hop));
                         true
                     }
                     None => false,
@@ -408,9 +436,22 @@ impl Travel {
         now: Duration,
     ) -> GateStep {
         if self.via.is_none() && self.trip.is_none() && !self.looking {
-            self.via = self
-                .plan_hop(world, me, target)
-                .map(|hop| Via { hop, asked: None });
+            self.via = self.plan_hop(world, me, target).map(Via::by);
+        }
+        if std::mem::take(&mut self.refused) {
+            // Refused: asked again in a while, and left out only when it
+            // is refused time after time.
+            match self.via.as_mut() {
+                Some(via) if via.asked.is_some() => {
+                    via.refused += 1;
+                    via.asked = None;
+                    via.again = Some(now + TELEPORT_RETRY);
+                    if via.refused >= TELEPORT_REFUSALS {
+                        self.give_up_gate();
+                    }
+                }
+                _ => {}
+            }
         }
         let Some(via) = self.via else {
             return GateStep::Walk(target);
@@ -426,6 +467,9 @@ impl Travel {
             return GateStep::Wait;
         }
         if flat(me, sx, sz) <= GATE_NEAR {
+            if via.again.is_some_and(|again| now < again) {
+                return GateStep::Wait;
+            }
             self.forget_way();
             self.via = Some(Via {
                 asked: Some(now),
@@ -465,6 +509,7 @@ impl Travel {
         self.walk_failed = false;
         self.walks_failed = 0;
         self.progress = None;
+        self.refused = false;
         self.visited.clear();
         self.heading = None;
     }
@@ -611,9 +656,13 @@ impl Behaviour for Travel {
                 self.via = None;
                 self.walk_failed = false;
                 self.progress = None;
+                self.refused = false;
+                // A new place: the ways the character was stopped on
+                // elsewhere do not count against it.
+                self.more = 0;
                 self.forget_way();
             }
-            GameEvent::TeleportRefused { .. } => self.give_up_gate(),
+            GameEvent::TeleportRefused { .. } => self.refused = true,
             _ => {}
         }
     }
@@ -663,7 +712,7 @@ impl Behaviour for Travel {
                     // weighed against its length.
                     if self.via.is_none() {
                         if let Some(hop) = self.hop_against(world, me, target, &points) {
-                            self.via = Some(Via { hop, asked: None });
+                            self.via = Some(Via::by(hop));
                             return None;
                         }
                     }
@@ -1104,14 +1153,24 @@ mod tests {
             travel.decide(&world, secs(0.0)),
             Some(Action::Teleport { gate: 1, to: 2 })
         );
-        travel.on_event(
-            &world,
-            &GameEvent::TeleportRefused {
-                reason: "no".to_owned(),
-            },
-        );
+        // Refused, as by a client that is loading: asked again in a while,
+        // and the link is left out only when it is refused every time.
+        let refused = GameEvent::TeleportRefused {
+            reason: "no".to_owned(),
+        };
+        let mut at = secs(0.0);
+        for _ in 1..TELEPORT_REFUSALS {
+            travel.on_event(&world, &refused);
+            assert_eq!(travel.decide(&world, at + secs(1.0)), None);
+            at += secs(1.0) + TELEPORT_RETRY;
+            assert_eq!(
+                travel.decide(&world, at),
+                Some(Action::Teleport { gate: 1, to: 2 })
+            );
+        }
+        travel.on_event(&world, &refused);
         assert_eq!(
-            travel.decide(&world, secs(1.0)),
+            travel.decide(&world, at + secs(1.0)),
             walk(95.0 + crate::route::LONGEST_WALK, 0.0)
         );
         // The walk is a long one, asked in parts. Asked and never arrived: left out after the wait, too.

@@ -13,6 +13,12 @@
 //! [`TELEPORT_SECONDS`]. A teleport is taken only when it saves
 //! [`MIN_SAVING`] or more. These are oBot's own estimates, not the game's.
 //!
+//! A plan never comes back to a point it left: such a round trip goes
+//! nowhere. And where no walk leads to the goal, a plan is only one whose
+//! last teleport arrives no more than [`ACROSS_FARTHER`] times as far from
+//! the goal as the character stands, or within [`ACROSS_NEAR`] of it: a
+//! character a short walk from its goal is not sent across the world.
+//!
 //! Which links a character may use follows OpenSRO's server
 //! (`server/internal/teleport/rules.go`): a level range is checked; below
 //! level [`FEE_FROM_LEVEL`] nothing is charged, from it the fee must be in
@@ -36,6 +42,20 @@ pub const TELEPORT_SECONDS: f32 = 20.0;
 /// How much quicker a plan with a teleport must be than walking. oBot's
 /// own choice.
 pub const MIN_SAVING: f32 = 30.0;
+
+/// How many times as far from the goal as the character stands the last
+/// teleport of a plan may arrive, where no walk leads to the goal. oBot's
+/// own choice.
+pub const ACROSS_FARTHER: f32 = 3.0;
+
+/// How far from the goal the last teleport of such a plan may arrive
+/// whatever the character's distance, in the minimap's units. oBot's own
+/// choice.
+pub const ACROSS_NEAR: f32 = 500.0;
+
+/// How many plans that come back to a point they left are thrown away for
+/// the next best before none is planned. oBot's own choice.
+const ROUND_TRIPS: usize = 16;
 
 /// The level from which a link's fee is charged: below it, none
 /// (OpenSRO's `teleport.FeeWaiverLevel`).
@@ -108,6 +128,14 @@ enum There {
     Takes(f32),
     /// Not at all: no walk leads there.
     NoWalk,
+}
+
+/// A plan: its first teleport, the links it takes in order, and where
+/// the last arrives.
+struct Planned {
+    hop: Hop,
+    chain: Vec<(u16, u16)>,
+    lands: (f32, f32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -227,6 +255,43 @@ impl Gates {
         left_out: &[(u16, u16)],
         there: There,
     ) -> Option<Hop> {
+        // A walk whose time is no number is weighed by the distance.
+        let there = match there {
+            There::Takes(seconds) if !seconds.is_finite() => There::Guessed,
+            there => there,
+        };
+        let mut out = left_out.to_vec();
+        for _ in 0..ROUND_TRIPS {
+            let plan = self.plan_once(from, to, who, &out, there)?;
+            // A link back to a point the plan left: the next best without.
+            let back = plan
+                .chain
+                .iter()
+                .enumerate()
+                .find(|(i, link)| plan.chain[..*i].iter().any(|left| left.0 == link.1));
+            if let Some((_, link)) = back {
+                out.push(*link);
+                continue;
+            }
+            if there == There::NoWalk {
+                let far = (distance(from, to) * ACROSS_FARTHER).max(ACROSS_NEAR);
+                if distance(plan.lands, to) > far {
+                    return None;
+                }
+            }
+            return Some(plan.hop);
+        }
+        None
+    }
+
+    fn plan_once(
+        &self,
+        from: (f32, f32),
+        to: (f32, f32),
+        who: &Traveller,
+        left_out: &[(u16, u16)],
+        there: There,
+    ) -> Option<Planned> {
         let walk_there = there != There::NoWalk;
         if who.speed <= 0.0 || self.is_empty() {
             return None;
@@ -322,25 +387,33 @@ impl Gates {
             _ => walk(from, to),
         };
         let saves = direct - cost[goal];
-        if !cost[goal].is_finite() || (walk_there && saves < MIN_SAVING) {
+        // A saving that is no number is none.
+        if !cost[goal].is_finite() || (walk_there && (saves.is_nan() || saves < MIN_SAVING)) {
             return None;
         }
-        // The first teleport on the way back from the goal.
-        let mut first = None;
+        // The teleports on the way, back from the goal, and where the walk
+        // to the goal starts: where the last of them arrives.
+        let lands = places[before[goal]?.0 % n];
+        let mut chain = Vec::new();
         let mut at = goal;
         while let Some((prev, link)) = before[at] {
             if let Some(k) = link {
-                first = Some(k);
+                chain.push((links[k].from, links[k].to));
             }
             at = prev;
         }
-        let link = links[first?];
-        let gate = self.point(link.from)?;
-        Some(Hop {
-            gate: link.from,
-            to: link.to,
-            stand: gate.stand,
-            saves,
+        chain.reverse();
+        let (first, to_point) = *chain.first()?;
+        let gate = self.point(first)?;
+        Some(Planned {
+            hop: Hop {
+                gate: first,
+                to: to_point,
+                stand: gate.stand,
+                saves,
+            },
+            chain,
+            lands,
         })
     }
 }
@@ -450,15 +523,15 @@ mod tests {
 
     #[test]
     fn weighs_a_walk_found_long_against_the_teleports() {
-        let gates = towns(0, None);
-        let near = ((1900.0, 0.0), (2100.0, 0.0));
+        let gates = ferry();
+        let near = ((900.0, 0.0), (1100.0, 0.0));
         // Guessed by the distance, walking is quicker; the way found goes
-        // around for twenty minutes, and the gate is.
+        // around for twenty minutes, and the ferry is.
         assert_eq!(gates.plan(near.0, near.1, &who(30, 0), &[]), None);
         let hop = gates
             .plan_against(near.0, near.1, &who(30, 0), &[], 1200.0)
             .unwrap();
-        assert_eq!((hop.gate, hop.to), (2, 1));
+        assert_eq!((hop.gate, hop.to), (1, 2));
         // A way found as short as guessed: walking.
         assert_eq!(
             gates.plan_against(near.0, near.1, &who(30, 0), &[], 60.0),
@@ -466,19 +539,73 @@ mod tests {
         );
     }
 
+    /// A river from north to south at x 1000, a ferry over it: its west
+    /// stand 300 south of the road, its east one as far north of it.
+    fn ferry() -> Gates {
+        let l = |from, to| GateLink {
+            from,
+            to,
+            fee: 0,
+            levels: None,
+        };
+        Gates::new(
+            vec![
+                GatePoint {
+                    id: 1,
+                    stand: (950.0, -300.0),
+                    arrive: (950.0, -300.0),
+                },
+                GatePoint {
+                    id: 2,
+                    stand: (1050.0, 300.0),
+                    arrive: (1050.0, 300.0),
+                },
+            ],
+            vec![l(1, 2), l(2, 1)],
+        )
+    }
+
     #[test]
     fn takes_a_teleport_where_no_walk_leads() {
-        let gates = towns(0, None);
-        // Near the goal walking is quicker; with no walk there, the gate.
-        let near = ((1900.0, 0.0), (2100.0, 0.0));
-        assert_eq!(gates.plan(near.0, near.1, &who(30, 0), &[]), None);
-        let hop = gates.plan_across(near.0, near.1, &who(30, 0), &[]).unwrap();
-        assert_eq!((hop.gate, hop.to), (2, 1));
+        let gates = ferry();
+        // By the distance walking over is quicker; with no walk there, the
+        // ferry.
+        let over = ((900.0, 0.0), (1100.0, 0.0));
+        assert_eq!(gates.plan(over.0, over.1, &who(30, 0), &[]), None);
+        let hop = gates.plan_across(over.0, over.1, &who(30, 0), &[]).unwrap();
+        assert_eq!((hop.gate, hop.to), (1, 2));
         // None to take: none.
         assert_eq!(
-            gates.plan_across(near.0, near.1, &who(30, 0), &[(2, 1), (1, 2)]),
+            gates.plan_across(over.0, over.1, &who(30, 0), &[(1, 2), (2, 1)]),
             None
         );
+    }
+
+    #[test]
+    fn never_plans_a_round_trip_back_to_where_it_stands() {
+        // Beside the far town's gate, a short walk from the goal, and no
+        // walk there: the gate to the other town and back is no plan, and
+        // neither is the other town, fifteen times as far from the goal.
+        let gates = towns(0, None);
+        let near = ((2010.0, 0.0), (2140.0, 0.0));
+        assert_eq!(gates.plan_across(near.0, near.1, &who(30, 0), &[]), None);
+    }
+
+    #[test]
+    fn a_walk_whose_time_is_no_number_is_weighed_by_the_distance() {
+        let gates = towns(0, None);
+        let near = ((1900.0, 0.0), (2100.0, 0.0));
+        for seconds in [f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                gates.plan_against(near.0, near.1, &who(30, 0), &[], seconds),
+                None
+            );
+        }
+        let far = ((50.0, 0.0), (2100.0, 0.0));
+        let hop = gates
+            .plan_against(far.0, far.1, &who(30, 0), &[], f32::NAN)
+            .unwrap();
+        assert_eq!((hop.gate, hop.to), (1, 2));
     }
 
     #[test]
