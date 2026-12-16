@@ -841,6 +841,27 @@ fn elsewhere<R: Regions>(
     })
 }
 
+/// How near a later point of a way must come to an earlier one for the
+/// part between to be a loop ([`cut_loops`]): a tile. oBot's own.
+const LOOP: f64 = 20.0;
+
+/// Takes out of `way` each part that leads back to where it began: from a
+/// point, to the last point within [`LOOP`] of it that `free` says a walk
+/// from it reaches. The legs of a corridor are found one after another,
+/// and one that went into a dead end comes back out the way it went in.
+fn cut_loops(way: &mut Vec<Place>, mut free: impl FnMut(Place, Place) -> bool) {
+    let mut i = 0;
+    while i + 2 < way.len() {
+        let back = (i + 2..way.len()).rev().find(|&j| {
+            (way[j].0 - way[i].0).hypot(way[j].2 - way[i].2) <= LOOP && free(way[i], way[j])
+        });
+        if let Some(j) = back {
+            way.drain(i + 1..j);
+        }
+        i += 1;
+    }
+}
+
 /// Finds a way from `from` to `to`, both an x and a z in the coordinates
 /// of the zone whose frame is `frame`. `height` is the height the walker
 /// stands at, when it is known; without it the walker is taken to stand
@@ -905,6 +926,11 @@ pub fn find_path<R: Regions>(
         (None, Some(short)) => (short, false),
         (None, None) => return Err(NoPath::NotFound),
     };
+    let mut way = way;
+    cut_loops(&mut way, |a, b| {
+        let end = walk(regions, frame, a, (b.0, b.2));
+        end.free() && (end.y - b.1).abs() <= LOOP
+    });
     if way.len() < 2 {
         // The walker already stands as near as the ground lets.
         return Ok(vec![(start.0 as f32, start.2 as f32)]);
@@ -970,6 +996,43 @@ pub fn find_path<R: Regions>(
 mod tests {
     use super::*;
     use region::{platform_bytes, region_bytes, TestRegion};
+
+    #[test]
+    fn cuts_a_way_out_into_a_dead_end_and_back() {
+        let p = |x: f64, z: f64| (x, 0.0, z);
+        let mut way = vec![
+            p(0.0, 0.0),
+            p(100.0, 0.0),
+            p(200.0, 0.0),
+            p(200.0, 300.0),
+            p(205.0, 5.0),
+            p(100.0, 10.0),
+            p(100.0, 200.0),
+            p(0.0, 400.0),
+        ];
+        cut_loops(&mut way, |_, _| true);
+        assert_eq!(
+            way,
+            vec![
+                p(0.0, 0.0),
+                p(100.0, 0.0),
+                p(100.0, 10.0),
+                p(100.0, 200.0),
+                p(0.0, 400.0)
+            ]
+        );
+        // A way back that no walk takes is kept.
+        let mut kept = vec![
+            p(0.0, 0.0),
+            p(100.0, 0.0),
+            p(100.0, 50.0),
+            p(0.0, 10.0),
+            p(0.0, 90.0),
+        ];
+        let whole = kept.clone();
+        cut_loops(&mut kept, |_, _| false);
+        assert_eq!(kept, whole);
+    }
 
     const FRAME: Frame = Frame { x: 97, y: 168 };
     const HOME: u16 = (97 << 8) | 168;

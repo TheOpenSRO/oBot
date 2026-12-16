@@ -204,6 +204,17 @@ impl Orders {
     }
 }
 
+/// How long the way a character walks may get no shorter before it is
+/// given up for a teleport, or a teleport for it ([`Travel`]). oBot's own.
+pub const PROGRESS_PATIENCE: Duration = Duration::from_secs(120);
+
+/// How much shorter counts as shorter. oBot's own.
+const PROGRESS: f32 = 100.0;
+
+/// How many times in an order a teleport is planned because no walk led
+/// where it goes. oBot's own.
+const WALKS_FAILED: u32 = 3;
+
 /// Goes where it is ordered to. See the module.
 #[derive(Debug)]
 pub struct Travel {
@@ -228,6 +239,14 @@ pub struct Travel {
     used: Vec<(u16, u16)>,
     /// Where the character stood at the last decision, the game's X and Y.
     here: Option<(f32, f32)>,
+    /// No walk led where the order goes, from where the character stood:
+    /// a teleport is planned without the walk there.
+    walk_failed: bool,
+    /// How many times in this order no walk led there.
+    walks_failed: u32,
+    /// The place walked to, the nearest the character came to it, and
+    /// since when.
+    progress: Option<(Waypoint, f32, Duration)>,
 }
 
 impl Travel {
@@ -247,6 +266,9 @@ impl Travel {
             via: None,
             used: Vec::new(),
             here: None,
+            walk_failed: false,
+            walks_failed: 0,
+            progress: None,
         }
     }
 
@@ -259,6 +281,12 @@ impl Travel {
     /// The teleport, if any, that the quickest way from `me` to `target`
     /// takes first.
     fn plan_hop(&self, world: &World, me: Position, target: Waypoint) -> Option<Hop> {
+        self.hop(world, me, target, self.walk_failed)
+    }
+
+    /// The teleport, if any, the plan from `me` to `target` takes first;
+    /// `across`, without the walk there.
+    fn hop(&self, world: &World, me: Position, target: Waypoint, across: bool) -> Option<Hop> {
         let gates = self.gates.as_ref()?;
         let frame = world.frame();
         let from = to_game(frame, me.x, me.z)?;
@@ -268,7 +296,99 @@ impl Travel {
             level: world.level(),
             gold: world.gold(),
         };
-        gates.plan(from, to, &who, &self.used)
+        if across {
+            gates.plan_across(from, to, &who, &self.used)
+        } else {
+            gates.plan(from, to, &who, &self.used)
+        }
+    }
+
+    /// The teleport, if any, that is quicker than walking `way` from `me`
+    /// to `target`.
+    fn hop_against(
+        &self,
+        world: &World,
+        me: Position,
+        target: Waypoint,
+        way: &[Waypoint],
+    ) -> Option<Hop> {
+        let gates = self.gates.as_ref()?;
+        let speed = world.speed().filter(|s| *s > 0.0)?;
+        let mut at = (me.x, me.z);
+        let mut length = 0.0;
+        for p in way {
+            length += (p.x - at.0).hypot(p.z - at.1);
+            at = (p.x, p.z);
+        }
+        let frame = world.frame();
+        let from = to_game(frame, me.x, me.z)?;
+        let to = to_game(frame, target.x, target.z)?;
+        let who = Traveller {
+            speed,
+            level: world.level(),
+            gold: world.gold(),
+        };
+        gates.plan_against(from, to, &who, &self.used, length / speed)
+    }
+
+    /// Whether the way being walked to `target`, the place or a teleport's
+    /// stand, got no shorter in [`PROGRESS_PATIENCE`], as when the ways
+    /// found lead round and back to where a walk stops: to a stand, that
+    /// teleport is given up; to the place, a teleport is planned instead.
+    /// Without one it walks on.
+    fn got_nowhere(
+        &mut self,
+        world: &World,
+        me: Position,
+        target: Waypoint,
+        now: Duration,
+    ) -> bool {
+        let Some(left) = self.trip.as_ref().map(|trip| trip.left(me)) else {
+            return false;
+        };
+        match self.progress {
+            Some((to, best, since)) if (to.x - target.x).hypot(to.z - target.z) <= REPLAN => {
+                if left < best - PROGRESS {
+                    self.progress = Some((to, left, now));
+                    return false;
+                }
+                if now.saturating_sub(since) < PROGRESS_PATIENCE {
+                    return false;
+                }
+                self.progress = None;
+                if self.via.is_some() {
+                    self.give_up_gate();
+                    return true;
+                }
+                match self.hop(world, me, target, true) {
+                    Some(hop) => {
+                        self.forget_way();
+                        self.via = Some(Via { hop, asked: None });
+                        true
+                    }
+                    None => false,
+                }
+            }
+            _ => {
+                self.progress = Some((target, left, now));
+                false
+            }
+        }
+    }
+
+    /// No walk leads where the order goes from here: with teleports, the
+    /// next plan takes one, [`WALKS_FAILED`] times in an order at most;
+    /// otherwise, or then, the place is given up as `journey`.
+    fn no_walk(&mut self, journey: Journey) {
+        self.forget_way();
+        self.more = 0;
+        if self.gates.is_some() && !self.walk_failed && self.walks_failed < WALKS_FAILED {
+            self.walk_failed = true;
+            self.walks_failed += 1;
+        } else {
+            self.walk_failed = false;
+            self.leave(journey);
+        }
     }
 
     /// The teleport under way is left out of this order.
@@ -342,6 +462,9 @@ impl Travel {
         self.used.clear();
         self.forget_way();
         self.more = 0;
+        self.walk_failed = false;
+        self.walks_failed = 0;
+        self.progress = None;
         self.visited.clear();
         self.heading = None;
     }
@@ -486,6 +609,8 @@ impl Behaviour for Travel {
                     self.give_up_gate();
                 }
                 self.via = None;
+                self.walk_failed = false;
+                self.progress = None;
                 self.forget_way();
             }
             GameEvent::TeleportRefused { .. } => self.give_up_gate(),
@@ -523,6 +648,9 @@ impl Behaviour for Travel {
         {
             self.forget_way();
         }
+        if self.got_nowhere(world, me, target, now) {
+            return None;
+        }
         if self.trip.is_none() {
             let found = match &self.finder {
                 Some(finder) => finder.way(world.frame(), me, target),
@@ -531,6 +659,14 @@ impl Behaviour for Travel {
             match found {
                 Found::Way(points) if !points.is_empty() => {
                     self.looking = false;
+                    // The way found may go a long way round: a teleport is
+                    // weighed against its length.
+                    if self.via.is_none() {
+                        if let Some(hop) = self.hop_against(world, me, target, &points) {
+                            self.via = Some(Via { hop, asked: None });
+                            return None;
+                        }
+                    }
                     self.trip = Some(Trip::found(points));
                     self.trip_to = Some(target);
                 }
@@ -539,7 +675,7 @@ impl Behaviour for Travel {
                         // No way to the teleport: go another way.
                         self.give_up_gate();
                     } else {
-                        self.leave(Journey::NoWay);
+                        self.no_walk(Journey::NoWay);
                     }
                     return None;
                 }
@@ -581,7 +717,7 @@ impl Behaviour for Travel {
                         self.give_up_gate();
                         self.more = 0;
                     } else {
-                        self.leave(Journey::Stuck);
+                        self.no_walk(Journey::Stuck);
                     }
                 }
                 None
@@ -730,6 +866,226 @@ mod tests {
         world.apply(&GameEvent::Speed(50.0));
         assert_eq!(travel.decide(&world, secs(30.0)), walk(31_100.0, 0.0));
         assert_eq!(travel.used, vec![(1, 2)]);
+    }
+
+    /// A river at the frame's x 300: no way leads over it.
+    struct River;
+
+    impl crate::route::WayFinder for River {
+        fn way(&mut self, _frame: &str, from: Position, to: Waypoint) -> Found {
+            if (from.x < 300.0) != (to.x < 300.0) {
+                Found::NoWay
+            } else {
+                Found::Way(vec![to])
+            }
+        }
+    }
+
+    #[test]
+    fn takes_a_ferry_over_a_river_no_way_leads_over() {
+        use crate::gates::{GateLink, GatePoint};
+        let orders = Orders::new();
+        // A ferry from the frame's (100, 0) over the river to (600, 0).
+        let (ax, ay) = game(100.0, 0.0);
+        let (bx, by) = game(600.0, 0.0);
+        let ferry = crate::gates::Gates::new(
+            vec![
+                GatePoint {
+                    id: 1,
+                    stand: (ax, ay),
+                    arrive: (ax, ay),
+                },
+                GatePoint {
+                    id: 2,
+                    stand: (bx, by),
+                    arrive: (bx, by),
+                },
+            ],
+            vec![GateLink {
+                from: 1,
+                to: 2,
+                fee: 0,
+                levels: None,
+            }],
+        );
+        let mut travel = Travel::new(orders.clone())
+            .finding(Finder::new(River))
+            .with_gates(ferry);
+        let mut world = world_at(0.0, 0.0);
+        world.apply(&GameEvent::Speed(50.0));
+        world.apply(&GameEvent::Level(30));
+        // Just over the river: walking weighs less than the ferry.
+        let (gx, gy) = game(700.0, 0.0);
+        orders.go(Goal::Place { x: gx, y: gy });
+        assert_eq!(travel.decide(&world, secs(0.0)), None);
+        assert_eq!(orders.journey(), Journey::Going);
+        // No walk leads there: to the ferry.
+        assert_eq!(travel.decide(&world, secs(0.1)), walk(100.0, 0.0));
+        moved(&mut world, 100.0, 0.0);
+        assert_eq!(
+            travel.decide(&world, secs(5.0)),
+            Some(Action::Teleport { gate: 1, to: 2 })
+        );
+        let over = GameEvent::EnteredWorld {
+            zone: "field".to_owned(),
+            frame: FRAME.to_owned(),
+            position: Position {
+                x: 600.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        };
+        world.apply(&over);
+        travel.on_event(&world, &over);
+        world.apply(&GameEvent::Speed(50.0));
+        // Over it, on to the place on foot.
+        assert_eq!(travel.decide(&world, secs(10.0)), walk(700.0, 0.0));
+    }
+
+    /// A river at the frame's x 300, with a bridge 30,000 to the north.
+    struct FarBridge;
+
+    impl crate::route::WayFinder for FarBridge {
+        fn way(&mut self, _frame: &str, from: Position, to: Waypoint) -> Found {
+            if (from.x < 300.0) != (to.x < 300.0) {
+                let bridge = |x| Waypoint {
+                    x,
+                    z: 30_000.0,
+                    y: None,
+                };
+                Found::Way(vec![bridge(from.x), bridge(to.x), to])
+            } else {
+                Found::Way(vec![to])
+            }
+        }
+    }
+
+    #[test]
+    fn takes_a_ferry_rather_than_a_long_way_round() {
+        use crate::gates::{GateLink, GatePoint};
+        let orders = Orders::new();
+        let (ax, ay) = game(100.0, 0.0);
+        let (bx, by) = game(600.0, 0.0);
+        let ferry = crate::gates::Gates::new(
+            vec![
+                GatePoint {
+                    id: 1,
+                    stand: (ax, ay),
+                    arrive: (ax, ay),
+                },
+                GatePoint {
+                    id: 2,
+                    stand: (bx, by),
+                    arrive: (bx, by),
+                },
+            ],
+            vec![GateLink {
+                from: 1,
+                to: 2,
+                fee: 0,
+                levels: None,
+            }],
+        );
+        let mut travel = Travel::new(orders.clone())
+            .finding(Finder::new(FarBridge))
+            .with_gates(ferry);
+        let mut world = world_at(0.0, 0.0);
+        world.apply(&GameEvent::Speed(50.0));
+        world.apply(&GameEvent::Level(30));
+        let (gx, gy) = game(700.0, 0.0);
+        orders.go(Goal::Place { x: gx, y: gy });
+        // The way found is 60,000 long: to the ferry instead.
+        assert_eq!(travel.decide(&world, secs(0.0)), None);
+        assert_eq!(travel.decide(&world, secs(0.1)), walk(100.0, 0.0));
+    }
+
+    /// A way east that goes back and forth where it starts, forty times,
+    /// and on; others straight.
+    struct Wiggle;
+
+    impl crate::route::WayFinder for Wiggle {
+        fn way(&mut self, _frame: &str, from: Position, to: Waypoint) -> Found {
+            if to.x < from.x {
+                return Found::Way(vec![to]);
+            }
+            let mut way: Vec<Waypoint> = (0..40)
+                .map(|k| Waypoint {
+                    x: from.x,
+                    z: if k % 2 == 0 { 10.0 } else { -10.0 },
+                    y: None,
+                })
+                .collect();
+            way.push(to);
+            Found::Way(way)
+        }
+    }
+
+    #[test]
+    fn takes_a_ferry_when_the_ways_walked_get_no_shorter() {
+        use crate::gates::{GateLink, GatePoint};
+        let orders = Orders::new();
+        let (ax, ay) = game(-1000.0, 0.0);
+        let (bx, by) = game(600.0, 0.0);
+        let ferry = crate::gates::Gates::new(
+            vec![
+                GatePoint {
+                    id: 1,
+                    stand: (ax, ay),
+                    arrive: (ax, ay),
+                },
+                GatePoint {
+                    id: 2,
+                    stand: (bx, by),
+                    arrive: (bx, by),
+                },
+            ],
+            vec![GateLink {
+                from: 1,
+                to: 2,
+                fee: 0,
+                levels: None,
+            }],
+        );
+        let mut travel = Travel::new(orders.clone())
+            .finding(Finder::new(Wiggle))
+            .with_gates(ferry);
+        let mut world = world_at(0.0, 0.0);
+        world.apply(&GameEvent::Speed(50.0));
+        world.apply(&GameEvent::Level(30));
+        let (gx, gy) = game(700.0, 0.0);
+        orders.go(Goal::Place { x: gx, y: gy });
+        // The ground ends 300 east: each way found from there goes back and
+        // forth and ends where the last did. The way walked gets no shorter
+        // than at the first stop: after the patience, to the ferry.
+        let mut to_ferry = None;
+        for k in 0..120 {
+            let at = secs(k as f32 * 5.0);
+            if let Some(Action::MoveTo(p)) = travel.decide(&world, at) {
+                if p.x < -900.0 {
+                    to_ferry = Some(at);
+                    break;
+                }
+                moved(&mut world, p.x.min(300.0), p.z);
+            }
+        }
+        let at = to_ferry.expect("the ferry was not gone to");
+        // The first stop, after forty points walked one in five seconds.
+        let stop = secs(200.0);
+        assert!(
+            at >= stop + PROGRESS_PATIENCE && at <= stop + PROGRESS_PATIENCE + secs(20.0),
+            "{at:?}"
+        );
+    }
+
+    #[test]
+    fn says_no_way_leads_there_when_no_teleport_does_either() {
+        let orders = Orders::new();
+        let mut travel = Travel::new(orders.clone()).finding(Finder::new(River));
+        let world = world_at(0.0, 0.0);
+        let (gx, gy) = game(700.0, 0.0);
+        orders.go(Goal::Place { x: gx, y: gy });
+        assert_eq!(travel.decide(&world, secs(0.0)), None);
+        assert_eq!(orders.journey(), Journey::NoWay);
     }
 
     #[test]

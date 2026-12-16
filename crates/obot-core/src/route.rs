@@ -34,6 +34,13 @@ pub const REACHED: f32 = 8.0;
 /// walk is free from the point itself, not from somewhere short of it.
 pub const FOUND_REACHED: f32 = 1.0;
 
+/// How near a point a character that stopped short of it, and comes no
+/// nearer in five seconds, counts as there: OpenSRO's server takes no new
+/// destination this near the one being walked to
+/// (`server/internal/world/mover.go`, `NearDestination`), and a character
+/// it stopped this near is as near as asking again brings it.
+pub const STOPPED_SHORT: f32 = 5.0;
+
 /// The longest walk asked at once; a longer one is asked in parts. The
 /// server takes a walk only to a point in the character's own region or
 /// one of the eight around it (OpenSRO's `server/internal/session/destmove.go`,
@@ -224,6 +231,18 @@ impl Trip {
         Trip::new(points, 0, FOUND_REACHED, FOUND_STUCK_AFTER)
     }
 
+    /// How long the rest of the way is from `me`.
+    pub(crate) fn left(&self, me: Position) -> f32 {
+        let Some(next) = self.points.get(self.next) else {
+            return 0.0;
+        };
+        flat_distance(me, *next)
+            + self.points[self.next..]
+                .windows(2)
+                .map(|w| (w[1].x - w[0].x).hypot(w[1].z - w[0].z))
+                .sum::<f32>()
+    }
+
     pub(crate) fn step(&mut self, world: &World, me: Position, now: Duration) -> Leg {
         loop {
             let Some(point) = self.points.get(self.next).copied() else {
@@ -239,7 +258,15 @@ impl Trip {
             }
             match self.best {
                 Some((least, at)) if distance >= least - 1.0 => {
-                    if now.saturating_sub(at) >= self.patience {
+                    let still = now.saturating_sub(at);
+                    if distance <= STOPPED_SHORT && still >= WALK_RETRY {
+                        self.next += 1;
+                        self.asked_at = None;
+                        self.best = None;
+                        self.part = None;
+                        continue;
+                    }
+                    if still >= self.patience {
                         return Leg::Stuck;
                     }
                 }
@@ -712,6 +739,49 @@ mod tests {
             position: at(4000.0, 0.0),
         });
         assert_eq!(step(&world, 4.0), Leg::Done);
+    }
+
+    #[test]
+    fn goes_on_from_a_point_it_was_stopped_just_short_of() {
+        let mut world = World::new();
+        world.apply(&GameEvent::Connected);
+        world.apply(&entered(0.0, 0.0));
+        let mut trip = Trip::found(vec![
+            Waypoint {
+                x: 100.0,
+                z: 0.0,
+                y: None,
+            },
+            Waypoint {
+                x: 200.0,
+                z: 0.0,
+                y: None,
+            },
+        ]);
+        assert_eq!(trip.left(at(0.0, 0.0)), 200.0);
+        assert_eq!(
+            trip.step(&world, world.position().unwrap(), secs(0.0)),
+            Leg::Walk(Action::MoveTo(at(100.0, 0.0)))
+        );
+        // Stopped a little over a unit short, and no nearer: asked again,
+        // then, after the retry, the next point.
+        let short = at(98.9, 0.6);
+        world.apply(&GameEvent::SelfMoved { position: short });
+        assert_eq!(trip.step(&world, short, secs(1.0)), Leg::Wait);
+        assert_eq!(
+            trip.step(&world, short, secs(1.0) + WALK_RETRY),
+            Leg::Walk(Action::MoveTo(at(200.0, 0.0)))
+        );
+        // Farther short than the server's near rule: asked again, not
+        // passed.
+        let mut far = Trip::found(vec![Waypoint {
+            x: 100.0,
+            z: 0.0,
+            y: None,
+        }]);
+        let farther = at(90.0, 0.0);
+        let first = far.step(&world, farther, secs(0.0));
+        assert_eq!(far.step(&world, farther, secs(0.0) + WALK_RETRY), first);
     }
 
     #[test]

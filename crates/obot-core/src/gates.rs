@@ -99,6 +99,17 @@ pub struct Traveller {
     pub gold: Option<u64>,
 }
 
+/// How a plan weighs the walk from its start to its goal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum There {
+    /// By the distance.
+    Guessed,
+    /// As known to take these seconds.
+    Takes(f32),
+    /// Not at all: no walk leads there.
+    NoWalk,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Open {
     cost: f32,
@@ -149,16 +160,19 @@ impl Gates {
         self.0.points.iter().find(|p| p.id == id)
     }
 
+    /// Whether the character may take `link`. A level or gold not known
+    /// does not keep it out: the server says, and a link it refuses is left
+    /// out of the order (`crate::Travel`).
     fn usable(link: &GateLink, who: &Traveller) -> bool {
-        if let Some((low, high)) = link.levels {
-            match who.level {
-                Some(level) if (low..=high).contains(&level) => {}
-                _ => return false,
+        if let (Some((low, high)), Some(level)) = (link.levels, who.level) {
+            if !(low..=high).contains(&level) {
+                return false;
             }
         }
-        match who.level {
-            Some(level) if level < FEE_FROM_LEVEL => true,
-            _ => link.fee == 0 || who.gold.is_some_and(|gold| gold >= link.fee),
+        match (who.level, who.gold) {
+            (Some(level), _) if level < FEE_FROM_LEVEL => true,
+            (_, Some(gold)) => link.fee == 0 || gold >= link.fee,
+            (_, None) => true,
         }
     }
 
@@ -172,6 +186,48 @@ impl Gates {
         who: &Traveller,
         left_out: &[(u16, u16)],
     ) -> Option<Hop> {
+        self.plan_by(from, to, who, left_out, There::Guessed)
+    }
+
+    /// [`Gates::plan`], with the walk from `from` to `to` known to take
+    /// `seconds`: a way found, at the character's speed. Walking is
+    /// otherwise weighed by the distance, and a way around mountains or a
+    /// river takes much longer than that.
+    pub fn plan_against(
+        &self,
+        from: (f32, f32),
+        to: (f32, f32),
+        who: &Traveller,
+        left_out: &[(u16, u16)],
+        seconds: f32,
+    ) -> Option<Hop> {
+        self.plan_by(from, to, who, left_out, There::Takes(seconds))
+    }
+
+    /// The first teleport of the quickest plan from `from` to `to` that
+    /// does not walk from one to the other: for when no walk leads there,
+    /// such as over a river a ferry crosses. Walking is weighed by the
+    /// distance, so a walk that cannot be made weighs as little as one
+    /// that can.
+    pub fn plan_across(
+        &self,
+        from: (f32, f32),
+        to: (f32, f32),
+        who: &Traveller,
+        left_out: &[(u16, u16)],
+    ) -> Option<Hop> {
+        self.plan_by(from, to, who, left_out, There::NoWalk)
+    }
+
+    fn plan_by(
+        &self,
+        from: (f32, f32),
+        to: (f32, f32),
+        who: &Traveller,
+        left_out: &[(u16, u16)],
+        there: There,
+    ) -> Option<Hop> {
+        let walk_there = there != There::NoWalk;
         if who.speed <= 0.0 || self.is_empty() {
             return None;
         }
@@ -208,9 +264,13 @@ impl Gates {
             jumps.push((s, d, k));
         }
         let n = places.len();
-        let mut cost = vec![f32::INFINITY; n];
-        let mut before: Vec<Option<(usize, Option<usize>)>> = vec![None; n];
-        let mut done = vec![false; n];
+        // Unless the walk there is guessed, every place twice: before a
+        // teleport and after one. Before one, the goal is reached only by
+        // the walk there as known; after one, by walking as guessed.
+        let layers = if there == There::Guessed { 1 } else { 2 };
+        let mut cost = vec![f32::INFINITY; layers * n];
+        let mut before: Vec<Option<(usize, Option<usize>)>> = vec![None; layers * n];
+        let mut done = vec![false; layers * n];
         let mut open = BinaryHeap::from([Open { cost: 0.0, node: 0 }]);
         cost[0] = 0.0;
         while let Some(Open { cost: c, node }) = open.pop() {
@@ -218,8 +278,9 @@ impl Gates {
                 continue;
             }
             done[node] = true;
-            if node == 1 {
-                break;
+            let (layer, place) = (node / n, node % n);
+            if place == 1 {
+                continue;
             }
             let mut relax =
                 |next: usize, extra: f32, link: Option<usize>, open: &mut BinaryHeap<Open>| {
@@ -234,23 +295,39 @@ impl Gates {
                     }
                 };
             for next in 1..n {
-                if next != node && !done[next] {
-                    relax(next, walk(places[node], places[next]), None, &mut open);
+                let id = layer * n + next;
+                if next == place || done[id] {
+                    continue;
                 }
+                let seconds = match (there, layer, next) {
+                    (There::Guessed, _, _) | (_, 1, _) => walk(places[place], places[next]),
+                    (There::Takes(seconds), 0, 1) if place == 0 => seconds,
+                    (_, 0, 1) => continue,
+                    _ => walk(places[place], places[next]),
+                };
+                relax(id, seconds, None, &mut open);
             }
+            let after = (layer + 1).min(layers - 1) * n;
             for (s, d, k) in &jumps {
-                if *s == node && !done[*d] {
-                    relax(*d, TELEPORT_SECONDS, Some(*k), &mut open);
+                if *s == place && !done[after + d] {
+                    relax(after + d, TELEPORT_SECONDS, Some(*k), &mut open);
                 }
             }
         }
-        let saves = walk(from, to) - cost[1];
-        if !cost[1].is_finite() || saves < MIN_SAVING {
+        let goal = (0..layers)
+            .map(|layer| layer * n + 1)
+            .min_by(|a, b| cost[*a].total_cmp(&cost[*b]))?;
+        let direct = match there {
+            There::Takes(seconds) => seconds,
+            _ => walk(from, to),
+        };
+        let saves = direct - cost[goal];
+        if !cost[goal].is_finite() || (walk_there && saves < MIN_SAVING) {
             return None;
         }
         // The first teleport on the way back from the goal.
         let mut first = None;
-        let mut at = 1;
+        let mut at = goal;
         while let Some((prev, link)) = before[at] {
             if let Some(k) = link {
                 first = Some(k);
@@ -352,16 +429,54 @@ mod tests {
         assert!(ranged
             .plan((50.0, 0.0), (2100.0, 0.0), &who(95, 0), &[])
             .is_some());
-        // An unknown level takes no ranged link.
+        // A level or gold not known keeps no link out: the server says.
         let unknown = Traveller {
             speed: 50.0,
             level: None,
             gold: None,
         };
-        assert_eq!(ranged.plan((50.0, 0.0), (2100.0, 0.0), &unknown, &[]), None);
+        assert!(ranged
+            .plan((50.0, 0.0), (2100.0, 0.0), &unknown, &[])
+            .is_some());
+        assert!(gates
+            .plan((50.0, 0.0), (2100.0, 0.0), &unknown, &[])
+            .is_some());
         // A link left out is not planned.
         assert_eq!(
             gates.plan((50.0, 0.0), (2100.0, 0.0), &who(30, 10_000), &[(1, 2)]),
+            None
+        );
+    }
+
+    #[test]
+    fn weighs_a_walk_found_long_against_the_teleports() {
+        let gates = towns(0, None);
+        let near = ((1900.0, 0.0), (2100.0, 0.0));
+        // Guessed by the distance, walking is quicker; the way found goes
+        // around for twenty minutes, and the gate is.
+        assert_eq!(gates.plan(near.0, near.1, &who(30, 0), &[]), None);
+        let hop = gates
+            .plan_against(near.0, near.1, &who(30, 0), &[], 1200.0)
+            .unwrap();
+        assert_eq!((hop.gate, hop.to), (2, 1));
+        // A way found as short as guessed: walking.
+        assert_eq!(
+            gates.plan_against(near.0, near.1, &who(30, 0), &[], 60.0),
+            None
+        );
+    }
+
+    #[test]
+    fn takes_a_teleport_where_no_walk_leads() {
+        let gates = towns(0, None);
+        // Near the goal walking is quicker; with no walk there, the gate.
+        let near = ((1900.0, 0.0), (2100.0, 0.0));
+        assert_eq!(gates.plan(near.0, near.1, &who(30, 0), &[]), None);
+        let hop = gates.plan_across(near.0, near.1, &who(30, 0), &[]).unwrap();
+        assert_eq!((hop.gate, hop.to), (2, 1));
+        // None to take: none.
+        assert_eq!(
+            gates.plan_across(near.0, near.1, &who(30, 0), &[(2, 1), (1, 2)]),
             None
         );
     }
