@@ -197,6 +197,46 @@ impl OBotEmbedded {
         packed(lines.unwrap_or_default())
     }
 
+    /// Sends the character to the game's X and Y, those its minimap
+    /// shows, across the whole map. It goes while the behaviours act, and
+    /// the behaviours below it wait until it is there. Answers what the
+    /// order was taken as, or, starting with "error: ", why it was not.
+    #[func]
+    fn go_to(&mut self, x: f32, y: f32) -> GString {
+        answer(self.host.as_ref().map(|host| host.go_to(x, y)))
+    }
+
+    /// Sends the character where a kind of monster lives, by the name the
+    /// game shows or a part of it, in any case: to the nearest place the
+    /// game puts that kind at, then the next, until one is in view. Answers
+    /// as `go_to`.
+    #[func]
+    fn go_to_monster(&mut self, name: GString) -> GString {
+        answer(
+            self.host
+                .as_ref()
+                .map(|host| host.go_to_monster(&name.to_string())),
+        )
+    }
+
+    /// Stops going somewhere.
+    #[func]
+    fn stop_going(&mut self) {
+        if let Some(host) = &self.host {
+            host.stop_going();
+        }
+    }
+
+    /// How the last order to go somewhere went: "no order", "on the way",
+    /// "there", "no way leads there", "stopped on every way there", "none
+    /// of that kind at any of its places" or "stopped". Empty while the
+    /// game files are read.
+    #[func]
+    fn journey(&self) -> GString {
+        let words = self.host.as_ref().map(Embedded::journey);
+        GString::from(words.unwrap_or_default().as_str())
+    }
+
     /// The lines said since the last call, for the game's window.
     #[func]
     fn take_lines(&mut self) -> PackedStringArray {
@@ -209,6 +249,16 @@ impl OBotEmbedded {
     fn stop(&mut self) {
         self.host = None;
     }
+}
+
+/// An order's answer for the game: its words, or "error: " and why.
+fn answer(result: Option<Result<String, String>>) -> GString {
+    let text = match result {
+        Some(Ok(said)) => said,
+        Some(Err(why)) => format!("error: {}", one_line(&why)),
+        None => "error: there is no bot".to_owned(),
+    };
+    GString::from(text.as_str())
 }
 
 /// An error for a status line: a parser's words can run over lines.

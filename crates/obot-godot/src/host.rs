@@ -96,6 +96,8 @@ pub struct Embedded {
     skill_list: BTreeMap<i64, (String, u32)>,
     /// The known skills last told in the lines.
     skills_told: Vec<i64>,
+    /// Where orders to go somewhere are given, once the bot is made.
+    desk: Option<obot_app::Desk>,
 }
 
 impl Embedded {
@@ -148,6 +150,7 @@ impl Embedded {
             stats: Stats::default(),
             skill_list: BTreeMap::new(),
             skills_told: Vec::new(),
+            desk: None,
         })
     }
 
@@ -177,6 +180,7 @@ impl Embedded {
             return Err("the bot was made twice".to_owned());
         };
         self.skill_list = prepared.skill_list();
+        self.desk = Some(prepared.desk());
         let mut bot = prepared.bot(*link);
         bot.add_behaviour(self.stats.behaviour());
         let narrated = self.lines.clone();
@@ -274,6 +278,55 @@ impl Embedded {
                 (id, name, level)
             })
             .collect()
+    }
+
+    /// Sends the character to the game's X and Y, across the whole map,
+    /// in place of any order under way. It goes while the behaviours act.
+    /// Answers what the order was taken as.
+    pub fn go_to(&self, x: f32, y: f32) -> Result<String, String> {
+        if !(x.is_finite() && y.is_finite()) {
+            return Err("a place needs a finite X and Y".to_owned());
+        }
+        let said = self.desk()?.go_to(x, y);
+        Ok(self.when_started(said))
+    }
+
+    /// Sends the character where a kind of monster lives: by the name the
+    /// game shows, or a part of it. See `obot_app::Atlas::goal`.
+    pub fn go_to_monster(&self, name: &str) -> Result<String, String> {
+        let said = self.desk()?.go_to_monster(name)?;
+        Ok(self.when_started(said))
+    }
+
+    /// An order's words, and that it waits when the behaviours do not act.
+    fn when_started(&self, said: String) -> String {
+        if self.running() {
+            said
+        } else {
+            format!("{said}, once the bot is started")
+        }
+    }
+
+    /// Stops going somewhere.
+    pub fn stop_going(&self) {
+        if let Some(desk) = &self.desk {
+            desk.stop();
+        }
+    }
+
+    /// How the last order to go somewhere went, in words; empty while the
+    /// game files are read.
+    pub fn journey(&self) -> String {
+        self.desk
+            .as_ref()
+            .map(|desk| desk.orders.journey().words().to_owned())
+            .unwrap_or_default()
+    }
+
+    fn desk(&self) -> Result<&obot_app::Desk, String> {
+        self.desk
+            .as_ref()
+            .ok_or_else(|| "the game files are still being read".to_owned())
     }
 
     /// The lines said since the last call.
@@ -419,6 +472,12 @@ mod tests {
         let mut bot = Embedded::start("[hunt]\n\n[loot]\n", &arrival("Bo"), None, None)
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(!bot.running());
+        // No orders to go somewhere before the bot is made.
+        assert_eq!(
+            bot.go_to(1.0, 2.0),
+            Err("the game files are still being read".to_owned())
+        );
+        assert_eq!(bot.journey(), "");
         // The lists a client asks for at an arrival, and nothing that
         // attaches or declares: the client does both itself. They go out
         // at the first step, read or not.
@@ -458,6 +517,20 @@ mod tests {
         assert!(bot.running());
         bot.set_running(false);
         assert!(!bot.running());
+
+        // Orders to go somewhere, once it is made.
+        assert_eq!(bot.journey(), "no order");
+        assert_eq!(
+            bot.go_to(6437.0, 1029.0).unwrap(),
+            "going to X 6437, Y 1029, once the bot is started"
+        );
+        assert_eq!(bot.journey(), "on the way");
+        assert!(bot.go_to(f32::NAN, 1.0).is_err());
+        // Without the game files nothing says where monsters live.
+        assert!(bot.go_to_monster("wolf").is_err());
+        bot.stop_going();
+        bot.step(Duration::from_millis(200)).unwrap();
+        assert_eq!(bot.journey(), "stopped");
     }
 
     #[test]

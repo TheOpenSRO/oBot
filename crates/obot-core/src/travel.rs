@@ -121,9 +121,13 @@ impl Orders {
         desk.journey = Journey::Going;
     }
 
-    /// Stop going.
+    /// Stop going. It is told at once, whether or not the behaviours act.
     pub fn stop(&self) {
-        self.0.borrow_mut().asked = Some(None);
+        let mut desk = self.0.borrow_mut();
+        desk.asked = Some(None);
+        if desk.goal.take().is_some() {
+            desk.journey = Journey::Stopped;
+        }
     }
 
     /// How the last order went.
@@ -183,12 +187,17 @@ impl Travel {
         self.looking = false;
     }
 
-    fn end(&mut self, journey: Journey) {
+    /// Forgets the order under way, and leaves the desk as it is.
+    fn drop_order(&mut self) {
         self.goal = None;
         self.forget_way();
         self.more = 0;
         self.visited.clear();
         self.heading = None;
+    }
+
+    fn end(&mut self, journey: Journey) {
+        self.drop_order();
         let mut desk = self.orders.0.borrow_mut();
         desk.goal = None;
         desk.journey = journey;
@@ -308,19 +317,10 @@ impl Behaviour for Travel {
 
     fn decide(&mut self, world: &World, now: Duration) -> Option<Action> {
         let asked = self.orders.0.borrow_mut().asked.take();
+        // The desk already tells the order taken: `Orders` wrote it.
         if let Some(asked) = asked {
-            let had = self.goal.is_some();
-            self.end(Journey::Idle);
-            match asked {
-                Some(goal) => {
-                    let mut desk = self.orders.0.borrow_mut();
-                    desk.goal = Some(goal.clone());
-                    desk.journey = Journey::Going;
-                    self.goal = Some(goal);
-                }
-                None if had => self.orders.0.borrow_mut().journey = Journey::Stopped,
-                None => {}
-            }
+            self.drop_order();
+            self.goal = asked;
         }
         let goal = self.goal.clone()?;
         if world.health().is_some_and(|h| h.current == 0) {
@@ -528,6 +528,31 @@ mod tests {
         travel.decide(&world, secs(1.0));
         assert_eq!(orders.journey(), Journey::NoneFound);
         assert!(!travel.holds_lane());
+    }
+
+    #[test]
+    fn a_stop_is_told_at_once_and_a_new_order_replaces_the_last() {
+        let world = world_at(0.0, 0.0);
+        let orders = Orders::new();
+        let mut travel = Travel::new(orders.clone());
+        let (x, y) = game(500.0, 0.0);
+        orders.go(Goal::Place { x, y });
+        orders.stop();
+        // Before the behaviour is asked: the bot may not be acting.
+        assert_eq!(orders.journey(), Journey::Stopped);
+        assert_eq!(orders.goal(), None);
+        assert_eq!(travel.decide(&world, secs(0.0)), None);
+        assert_eq!(orders.journey(), Journey::Stopped);
+        // Stopping with no order under way leaves the last word.
+        orders.stop();
+        assert_eq!(orders.journey(), Journey::Stopped);
+
+        orders.go(Goal::Place { x, y });
+        assert_eq!(travel.decide(&world, secs(1.0)), walk(500.0, 0.0));
+        let (x, y) = game(0.0, -300.0);
+        orders.go(Goal::Place { x, y });
+        assert_eq!(travel.decide(&world, secs(2.0)), walk(0.0, -300.0));
+        assert_eq!(orders.journey(), Journey::Going);
     }
 
     #[test]
