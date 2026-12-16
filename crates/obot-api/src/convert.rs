@@ -253,6 +253,18 @@ pub enum Destination {
     },
     /// Where a kind of monster lives, by its name.
     Monster(String),
+    /// The game's X and Y, to hunt there within the radius, in the
+    /// minimap's units.
+    Hunt {
+        /// The X.
+        x: f32,
+        /// The Y.
+        y: f32,
+        /// The radius.
+        radius: f32,
+    },
+    /// One of the profile's hunting areas, by its name.
+    Area(String),
     /// Nowhere: stop going.
     Stop,
 }
@@ -262,8 +274,24 @@ pub fn destination_from(request: &pb::TravelRequest) -> Result<Destination, Stri
     use pb::travel_request::To;
     match &request.to {
         Some(To::Place(p)) if p.x.is_finite() && p.y.is_finite() => {
-            Ok(Destination::Place { x: p.x, y: p.y })
+            let radius = request.hunt_radius;
+            if !radius.is_finite() || radius < 0.0 {
+                return Err("a hunting radius is a finite number, 0 or more".to_owned());
+            }
+            Ok(if radius > 0.0 {
+                Destination::Hunt {
+                    x: p.x,
+                    y: p.y,
+                    radius,
+                }
+            } else {
+                Destination::Place { x: p.x, y: p.y }
+            })
         }
+        Some(To::Area(name)) if !name.trim().is_empty() => {
+            Ok(Destination::Area(name.trim().to_owned()))
+        }
+        Some(To::Area(_)) => Err("an area needs its name".to_owned()),
         Some(To::Place(_)) => Err("a place needs a finite X and Y".to_owned()),
         Some(To::Monster(name)) if !name.trim().is_empty() => {
             Ok(Destination::Monster(name.trim().to_owned()))
@@ -794,5 +822,37 @@ mod tests {
             ..lasting
         };
         assert_eq!(buff(endless, Duration::ZERO).remaining_seconds, None);
+    }
+
+    #[test]
+    fn reads_an_order_to_hunt_somewhere() {
+        use pb::travel_request::To;
+        let place = |hunt_radius| pb::TravelRequest {
+            to: Some(To::Place(pb::MapPoint { x: 1.0, y: 2.0 })),
+            hunt_radius,
+        };
+        assert_eq!(
+            destination_from(&place(0.0)),
+            Ok(Destination::Place { x: 1.0, y: 2.0 })
+        );
+        assert_eq!(
+            destination_from(&place(30.0)),
+            Ok(Destination::Hunt {
+                x: 1.0,
+                y: 2.0,
+                radius: 30.0
+            })
+        );
+        assert!(destination_from(&place(-1.0)).is_err());
+        assert!(destination_from(&place(f32::NAN)).is_err());
+        let area = |name: &str| pb::TravelRequest {
+            to: Some(To::Area(name.to_owned())),
+            hunt_radius: 0.0,
+        };
+        assert_eq!(
+            destination_from(&area(" Wolves ")),
+            Ok(Destination::Area("Wolves".to_owned()))
+        );
+        assert!(destination_from(&area(" ")).is_err());
     }
 }

@@ -13,6 +13,12 @@
 //!   stack are left, but not which slot: results come in the order of the
 //!   requests.
 //! - A use that is refused keeps the item and says why in words.
+//! - The worn items' list (`equipment.go`, `OpEquipmentList` 0x0040 and
+//!   `OpEquipmentResult` 0x0041) ends with a durability block after the
+//!   items (`durability.go`, `encodeDurabilityBlock`): a u16 count, then
+//!   each a u32 slot, an i32 durability and an i32 most. An item wearing
+//!   in a fight is told by 0x3052 (`combat_durability.go`): a u8 slot, the
+//!   worn slot as it is and a bag slot plus 13, and an i32 durability.
 
 use crate::codec::{put_string, CodecError, Reader};
 
@@ -22,6 +28,12 @@ pub mod op {
     pub const BAG_LIST: u16 = 0x0030;
     /// Server to client: the bag.
     pub const BAG_LIST_RESULT: u16 = 0x0031;
+    /// Client to server: the worn items, by the character's name.
+    pub const WORN_LIST: u16 = 0x0040;
+    /// Server to client: the worn items, or an equip's result.
+    pub const WORN_LIST_RESULT: u16 = 0x0041;
+    /// Server to client: one item's durability changed.
+    pub const DURABILITY_CHANGED: u16 = 0x3052;
     /// Client to server: use the item in a slot.
     pub const USE_ITEM: u16 = 0x008a;
     /// Server to client: what the item did, or a refusal.
@@ -141,6 +153,55 @@ pub fn decode_bag(data: &[u8]) -> Result<Result<Vec<BagSlot>, String>, CodecErro
     } else {
         Ok(Err(error))
     }
+}
+
+/// The slots from which [`op::DURABILITY_CHANGED`] names a bag slot, not a
+/// worn one.
+pub const BAG_SLOTS_FROM: u8 = 13;
+
+/// One item's durability in a list's block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotDurability {
+    /// The slot.
+    pub slot: u32,
+    /// Its durability now.
+    pub current: i32,
+    /// Its durability when whole.
+    pub max: i32,
+}
+
+/// Decodes an [`op::WORN_LIST_RESULT`] as far as this link reads it: the
+/// server's refusal, or the worn items' durability. An answer with no block
+/// (a server before durability) has none.
+pub fn decode_worn(data: &[u8]) -> Result<Result<Vec<SlotDurability>, String>, CodecError> {
+    let mut r = Reader::new(data);
+    let error = r.string("the worn list's error")?;
+    let count = r.u16("the worn count")?;
+    for _ in 0..count {
+        r.u32("a worn slot")?;
+        r.i64("a worn item")?;
+    }
+    if !error.is_empty() {
+        return Ok(Err(error));
+    }
+    let mut out = Vec::new();
+    if r.rest().len() >= 2 {
+        let entries = r.u16("the durability count")?;
+        for _ in 0..entries {
+            out.push(SlotDurability {
+                slot: r.u32("a durability's slot")?,
+                current: r.i32("a durability")?,
+                max: r.i32("a durability's most")?,
+            });
+        }
+    }
+    Ok(Ok(out))
+}
+
+/// Decodes an [`op::DURABILITY_CHANGED`]: the slot and the durability now.
+pub fn decode_durability_changed(data: &[u8]) -> Result<(u8, i32), CodecError> {
+    let mut r = Reader::new(data);
+    Ok((r.u8("the slot")?, r.i32("the durability")?))
 }
 
 /// What an accepted use reports.
@@ -344,5 +405,34 @@ pub(crate) mod tests {
             refused.map(Some)
         );
         assert!(decode_use_result(&[9]).is_err());
+    }
+
+    #[test]
+    fn reads_the_worn_items_durability() {
+        let mut data = vec![0, 0, 2, 0];
+        for (slot, item) in [(1u32, 5000i64), (6, 6000)] {
+            data.extend_from_slice(&slot.to_le_bytes());
+            data.extend_from_slice(&item.to_le_bytes());
+        }
+        // Without the block: none.
+        assert_eq!(decode_worn(&data).unwrap(), Ok(vec![]));
+        data.extend_from_slice(&1u16.to_le_bytes());
+        data.extend_from_slice(&6u32.to_le_bytes());
+        data.extend_from_slice(&12i32.to_le_bytes());
+        data.extend_from_slice(&40i32.to_le_bytes());
+        assert_eq!(
+            decode_worn(&data).unwrap(),
+            Ok(vec![SlotDurability {
+                slot: 6,
+                current: 12,
+                max: 40
+            }])
+        );
+        assert!(decode_worn(&data[..data.len() - 1]).is_err());
+        assert_eq!(
+            decode_durability_changed(&[6, 11, 0, 0, 0]).unwrap(),
+            (6, 11)
+        );
+        assert!(decode_durability_changed(&[6, 11]).is_err());
     }
 }

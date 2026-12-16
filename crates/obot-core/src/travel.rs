@@ -135,6 +135,12 @@ struct Desk {
     asked: Option<Option<Goal>>,
     goal: Option<Goal>,
     journey: Journey,
+    /// The order under way hunts where it arrives, within this radius in
+    /// the minimap's units.
+    hunt_radius: Option<f32>,
+    /// The area to hunt in, the game's X and Y and a radius in the
+    /// minimap's units, when one was set here.
+    area: Option<(f32, f32, f32)>,
 }
 
 /// The handle through which orders are given to a [`Travel`], and how the
@@ -154,6 +160,28 @@ impl Orders {
         desk.asked = Some(Some(goal.clone()));
         desk.goal = Some(goal);
         desk.journey = Journey::Going;
+        desk.hunt_radius = None;
+    }
+
+    /// Go there and hunt there: arrived, or as near as the ground lets, the
+    /// hunting area becomes a circle of `radius`, in the minimap's units,
+    /// around the place, or around where the character stands for a
+    /// monster's.
+    pub fn go_and_hunt(&self, goal: Goal, radius: f32) {
+        self.go(goal);
+        self.0.borrow_mut().hunt_radius = Some(radius);
+    }
+
+    /// The hunting area set here: the game's X and Y of its centre, and its
+    /// radius in the minimap's units. A hunt that follows the desk
+    /// ([`crate::Hunt::following`]) keeps to it in place of its own.
+    pub fn hunt_area(&self) -> Option<(f32, f32, f32)> {
+        self.0.borrow().area
+    }
+
+    /// Sets the hunting area at once, without going there.
+    pub fn set_hunt_area(&self, x: f32, y: f32, radius: f32) {
+        self.0.borrow_mut().area = Some((x, y, radius));
     }
 
     /// Stop going. It is told at once, whether or not the behaviours act.
@@ -198,6 +226,8 @@ pub struct Travel {
     /// The links taken, refused or not reached in this order: not planned
     /// again.
     used: Vec<(u16, u16)>,
+    /// Where the character stood at the last decision, the game's X and Y.
+    here: Option<(f32, f32)>,
 }
 
 impl Travel {
@@ -216,6 +246,7 @@ impl Travel {
             gates: None,
             via: None,
             used: Vec::new(),
+            here: None,
         }
     }
 
@@ -316,8 +347,21 @@ impl Travel {
     }
 
     fn end(&mut self, journey: Journey) {
+        let goal = self.goal.clone();
         self.drop_order();
         let mut desk = self.orders.0.borrow_mut();
+        if matches!(journey, Journey::Arrived | Journey::Near) {
+            if let Some(radius) = desk.hunt_radius {
+                let centre = match goal {
+                    Some(Goal::Place { x, y }) => Some((x, y)),
+                    _ => self.here,
+                };
+                if let Some((x, y)) = centre {
+                    desk.area = Some((x, y, radius));
+                }
+            }
+        }
+        desk.hunt_radius = None;
         desk.goal = None;
         desk.journey = journey;
     }
@@ -466,6 +510,7 @@ impl Behaviour for Travel {
             return None;
         }
         let me = world.position()?;
+        self.here = to_game(world.frame(), me.x, me.z);
         let target = self.target(world, me, &goal)?;
         let target = match self.gate_step(world, me, target, now) {
             GateStep::Walk(to) => to,
@@ -609,6 +654,33 @@ mod tests {
                 },
             ],
         )
+    }
+
+    #[test]
+    fn an_order_to_hunt_there_leaves_its_area_when_it_arrives() {
+        let orders = Orders::new();
+        let mut travel = Travel::new(orders.clone());
+        let mut world = world_at(0.0, 0.0);
+        let (x, y) = game(100.0, 0.0);
+        orders.go_and_hunt(Goal::Place { x, y }, 40.0);
+        assert_eq!(travel.decide(&world, secs(0.0)), walk(100.0, 0.0));
+        // Not there yet: no area.
+        assert_eq!(orders.hunt_area(), None);
+        moved(&mut world, 95.0, 0.0);
+        assert_eq!(travel.decide(&world, secs(5.0)), None);
+        assert_eq!(orders.journey(), Journey::Arrived);
+        assert_eq!(orders.hunt_area(), Some((x, y, 40.0)));
+        // A plain order leaves the area as it is.
+        orders.go(Goal::Place { x: x + 5.0, y });
+        moved(&mut world, 150.0, 0.0);
+        travel.decide(&world, secs(6.0));
+        assert_eq!(orders.hunt_area(), Some((x, y, 40.0)));
+        // Stopped on the way, an order to hunt sets none.
+        orders.go_and_hunt(Goal::Place { x: x + 500.0, y }, 10.0);
+        travel.decide(&world, secs(7.0));
+        orders.stop();
+        travel.decide(&world, secs(8.0));
+        assert_eq!(orders.hunt_area(), Some((x, y, 40.0)));
     }
 
     #[test]

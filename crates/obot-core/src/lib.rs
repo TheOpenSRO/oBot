@@ -21,6 +21,8 @@
 //! The engine is deterministic: time is passed in, never read from a clock,
 //! so a recorded session replays to the same actions.
 
+pub mod alerts;
+pub mod areas;
 pub mod behaviour;
 pub mod berserk;
 pub mod buffs;
@@ -40,12 +42,15 @@ pub mod town;
 pub mod travel;
 pub mod world;
 
+pub use alerts::{Alert, AlertKind, Alerter};
+pub use areas::{Areas, NamedArea};
 pub use behaviour::{Behaviour, Lane};
 pub use berserk::Berserk;
 pub use buffs::Buffs;
 pub use engine::{Bot, RunState, StepReport};
 pub use gates::{GateLink, GatePoint, Gates, Hop, Traveller};
 pub use hunt::Hunt;
+pub use link::Durability;
 pub use link::{
     Action, ChatChannel, GameEvent, GameLink, LinkError, LinkKind, PartyLeave, PetItemState,
     PickUpRefusal, RepairRefusal,

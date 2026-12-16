@@ -33,6 +33,7 @@
 //! stock = [{ item = 4, at_least = 5, up_to = 50 }]
 //! sell = [900, 901]
 //! max_stacks = 40            # also go when the bag holds this many stacks
+//! worn_below = 20            # also go when a worn item has under 20 % left
 //!
 //! [revive]
 //! at_present_point = false   # the default: at the return point
@@ -150,6 +151,8 @@ pub struct Profile {
     /// Going where the bot is told to.
     #[serde(default)]
     pub travel: TravelProfile,
+    /// What is told at once; absent for every kind.
+    pub alerts: Option<AlertsProfile>,
     /// Plugins, in the order they are added to the bot.
     #[serde(default, rename = "plugin")]
     pub plugins: Vec<PluginProfile>,
@@ -235,6 +238,27 @@ pub struct HuntProfile {
     pub leave_taken: bool,
     /// After this many minutes, read a return scroll and hunt no more.
     pub return_after_minutes: Option<u32>,
+    /// Hunting areas by name, each for a range of levels or for its name
+    /// only.
+    #[serde(default)]
+    pub areas: Vec<NamedAreaProfile>,
+}
+
+/// A hunting area by name: a circle as the game's minimap shows it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedAreaProfile {
+    /// Its name.
+    pub name: String,
+    /// Its centre's X, as the minimap shows it.
+    pub x: f32,
+    /// Its centre's Y, as the minimap shows it.
+    pub y: f32,
+    /// Its radius, in the minimap's units.
+    pub radius: f32,
+    /// The levels it is for, lowest and highest.
+    #[serde(default)]
+    pub levels: Option<[u32; 2]>,
 }
 
 /// An area on the ground: a circle, given either in the map's own units
@@ -382,6 +406,9 @@ pub struct TownProfile {
     pub sell: Vec<i64>,
     /// Also go when the bag holds this many stacks or more.
     pub max_stacks: Option<u32>,
+    /// Also go when a worn item has less than this share of its durability
+    /// left, in percent.
+    pub worn_below: Option<u32>,
 }
 
 /// One item to keep in stock.
@@ -409,6 +436,33 @@ pub struct ReviveProfile {
     /// Lie this many seconds before anything, for another player to
     /// revive the character.
     pub wait_seconds: Option<u32>,
+}
+
+/// What is told at once: the character died (`died`), a whisper
+/// (`whisper`), a game master spoke (`game_master`), a unique came into view
+/// (`unique`), the game was lost (`disconnected`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlertsProfile {
+    /// The kinds not told; every other kind is.
+    #[serde(default)]
+    pub off: Vec<String>,
+}
+
+impl Profile {
+    /// What tells the profile's alerts.
+    pub fn alerter(&self) -> obot_core::Alerter {
+        let off = self
+            .alerts
+            .as_ref()
+            .map(|a| a.off.as_slice())
+            .unwrap_or(&[]);
+        obot_core::Alerter::only(
+            obot_core::AlertKind::ALL
+                .into_iter()
+                .filter(|kind| !off.iter().any(|name| name == kind.name())),
+        )
+    }
 }
 
 /// Going where the bot is told to.
@@ -595,6 +649,19 @@ impl Profile {
 
     /// `entry`: whether the profile must say how to reach the world.
     fn check(&self, entry: bool) -> Result<(), String> {
+        if let Some(alerts) = &self.alerts {
+            if let Some(wrong) = alerts
+                .off
+                .iter()
+                .find(|name| obot_core::AlertKind::named(name).is_none())
+            {
+                let kinds: Vec<&str> = obot_core::AlertKind::ALL.iter().map(|k| k.name()).collect();
+                return Err(format!(
+                    "the profile: alerts.off names no kind of alert: \"{wrong}\" (the kinds: {})",
+                    kinds.join(", ")
+                ));
+            }
+        }
         let named = |what: &str, text: &str| {
             if text.trim().is_empty() {
                 Err(format!("the profile: {what} is empty"))
@@ -651,6 +718,31 @@ impl Profile {
                 let whole = area.x.is_finite() && second.is_finite() && area.radius.is_finite();
                 if !whole || area.radius <= 0.0 {
                     return Err("the profile: hunt.area needs a radius above 0".to_owned());
+                }
+            }
+            for (i, area) in hunt.areas.iter().enumerate() {
+                let name = area.name.trim();
+                if name.is_empty() {
+                    return Err("the profile: an area in hunt.areas needs a name".to_owned());
+                }
+                if hunt.areas[..i]
+                    .iter()
+                    .any(|a| a.name.trim().eq_ignore_ascii_case(name))
+                {
+                    return Err(format!(
+                        "the profile: two areas in hunt.areas are named '{name}'"
+                    ));
+                }
+                let whole = area.x.is_finite() && area.y.is_finite() && area.radius.is_finite();
+                if !whole || area.radius <= 0.0 {
+                    return Err(format!(
+                        "the profile: the area '{name}' needs an X, a Y and a radius above 0"
+                    ));
+                }
+                if area.levels.is_some_and(|[low, high]| low > high) {
+                    return Err(format!(
+                        "the profile: the area '{name}' has its levels the wrong way round"
+                    ));
                 }
             }
             for skill in &hunt.skills {
@@ -824,6 +916,9 @@ impl Profile {
             }
             if town.max_stacks == Some(0) {
                 return Err("the profile: town.max_stacks is 1 or more".to_owned());
+            }
+            if town.worn_below.is_some_and(|p| p == 0 || p > 100) {
+                return Err("the profile: town.worn_below is a percentage, 1 to 100".to_owned());
             }
             if self.game.media.is_none() {
                 return Err(
@@ -1041,9 +1136,26 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_alerts_not_wanted() {
+        use obot_core::AlertKind;
+        let base = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n";
+        let every = Profile::parse(base).unwrap().alerter();
+        assert!(AlertKind::ALL.iter().all(|k| every.tells(*k)));
+        let some = Profile::parse(&format!(
+            "{base}[alerts]\noff = [\"unique\", \"whisper\"]\n"
+        ))
+        .unwrap()
+        .alerter();
+        assert!(!some.tells(AlertKind::Unique) && !some.tells(AlertKind::Whisper));
+        assert!(some.tells(AlertKind::Died));
+        let wrong = Profile::parse(&format!("{base}[alerts]\noff = [\"uniqe\"]\n")).unwrap_err();
+        assert!(wrong.contains("alerts.off"), "{wrong}");
+    }
+
+    #[test]
     fn reads_the_town_and_the_revive() {
         let text = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n[game]\nmedia = \"m.pk2\"\n\
-                    [town]\nnpc = \"Herbalist\"\nrepair = true\nsell = [900]\nmax_stacks = 40\n\
+                    [town]\nnpc = \"Herbalist\"\nrepair = true\nsell = [900]\nmax_stacks = 40\nworn_below = 20\n\
                     stock = [{ item = 4, at_least = 5, up_to = 50 }]\n[revive]\n";
         let profile = Profile::parse(text).unwrap();
         let town = profile.town.unwrap();
@@ -1058,6 +1170,7 @@ mod tests {
             }]
         );
         assert_eq!((town.sell, town.max_stacks), (vec![900], Some(40)));
+        assert_eq!(town.worn_below, Some(20));
         assert_eq!(profile.revive, Some(ReviveProfile::default()));
         let base = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n";
         // Skills by name.
@@ -1097,6 +1210,8 @@ mod tests {
             "[game]\nmedia = \"m.pk2\"\n[town]\nstock = [{ item = 0, at_least = 0, up_to = 4 }]\n",
             "[game]\nmedia = \"m.pk2\"\n[town]\nsell = [0]\n",
             "[game]\nmedia = \"m.pk2\"\n[town]\nmax_stacks = 0\n",
+            "[game]\nmedia = \"m.pk2\"\n[town]\nworn_below = 0\n",
+            "[game]\nmedia = \"m.pk2\"\n[town]\nworn_below = 101\n",
             "[game]\nmedia = \"m.pk2\"\n[town]\nnpc = \"\"\n",
         ] {
             assert!(Profile::parse(&format!("{base}{more}")).is_err(), "{more}");
@@ -1222,6 +1337,10 @@ mod tests {
             "[game]\nmedia = \"m.pk2\"\n[buffs]\nskills = [\" \"]\n",
             "[hunt]\nskills = [{ id = 3, reuse_seconds = 0.0 }]\n",
             "[hunt]\narea = { x = 1.0, z = 2.0, radius = 0.0 }\n",
+            "[hunt]\n[[hunt.areas]]\nname = \" \"\nx = 1.0\ny = 2.0\nradius = 3.0\n",
+            "[hunt]\n[[hunt.areas]]\nname = \"A\"\nx = 1.0\ny = 2.0\nradius = 0.0\n",
+            "[hunt]\n[[hunt.areas]]\nname = \"A\"\nx = 1.0\ny = 2.0\nradius = 3.0\nlevels = [9, 1]\n",
+            "[hunt]\n[[hunt.areas]]\nname = \"A\"\nx = 1.0\ny = 2.0\nradius = 3.0\n[[hunt.areas]]\nname = \"a\"\nx = 1.0\ny = 2.0\nradius = 3.0\n",
             "[hunt]\nmonsters = \" \"\n",
             "[hunt]\nmonsters = \"Wolf, \"\n",
             "[hunt]\nskip = [\"\"]\n",

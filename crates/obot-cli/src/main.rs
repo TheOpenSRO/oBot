@@ -170,7 +170,7 @@ fn usage() -> String {
          obot ctl [--api ADDR:PORT] COMMAND\n\n  \
          status | start | stop | inventory | entities | watch [SECONDS]\n  \
          walk X,Z | halt | attack MONSTER | skill ID MONSTER | cast ID\n  \
-         goto X Y | goto monster NAME | goto stop\n  \
+         goto X Y [hunt RADIUS] | goto monster NAME | goto area NAME | goto stop\n  \
          learn ID | use SLOT | pickup ITEM\n  \
          buy ITEM QUANTITY | sell SLOT QUANTITY | repair\n  \
          deposit SLOT QUANTITY | withdraw SLOT QUANTITY | revive [here]\n  \

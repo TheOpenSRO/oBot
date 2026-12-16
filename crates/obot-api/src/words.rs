@@ -290,6 +290,7 @@ pub fn event_words(event: &pb::Event) -> String {
             blow.damage,
             if blow.critical { " (critical)" } else { "" }
         ),
+        Some(E::Alert(alert)) => format!("alert: {}", alert.text),
         Some(E::ExpGained(got)) => format!("earned {} experience", got.exp),
         Some(E::EntityRank(rank)) => format!(
             "{} is of rank {}, level {}",

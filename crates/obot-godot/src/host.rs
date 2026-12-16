@@ -91,6 +91,8 @@ pub struct Embedded {
     stage: Stage,
     wires: Arc<Mutex<Wires>>,
     lines: Lines,
+    /// The alerts not yet taken, as "kind\ttext".
+    alerts: Lines,
     stats: Stats,
     /// Every skill's name and level in the game files, by id.
     skill_list: BTreeMap<i64, (String, u32)>,
@@ -147,6 +149,7 @@ impl Embedded {
             },
             wires,
             lines,
+            alerts: Lines::default(),
             stats: Stats::default(),
             skill_list: BTreeMap::new(),
             skills_told: Vec::new(),
@@ -185,6 +188,13 @@ impl Embedded {
         bot.add_behaviour(self.stats.behaviour());
         let narrated = self.lines.clone();
         bot.add_behaviour(Box::new(Narrator::new(move |line| narrated.say(line))));
+        if let Some(desk) = &self.desk {
+            let alerts = self.alerts.clone();
+            bot.add_behaviour(Box::new(obot_app::alerts::Listener::new(
+                desk.alerter.clone(),
+                move |alert| alerts.say(format!("{}\t{}", alert.kind.name(), alert.text)),
+            )));
+        }
         if *wanted {
             bot.start();
         }
@@ -291,6 +301,39 @@ impl Embedded {
         Ok(self.when_started(said))
     }
 
+    /// Sends the character to the game's X and Y to hunt there, within
+    /// `radius` of it in the minimap's units.
+    pub fn go_to_hunt(&self, x: f32, y: f32, radius: f32) -> Result<String, String> {
+        if !(x.is_finite() && y.is_finite() && radius.is_finite() && radius > 0.0) {
+            return Err("a place needs a finite X and Y, and a radius above 0".to_owned());
+        }
+        let said = self.desk()?.go_to_hunt(x, y, radius);
+        Ok(self.when_started(said))
+    }
+
+    /// Sends the character to the profile's hunting area of this name, to
+    /// hunt there.
+    pub fn go_to_area(&self, name: &str) -> Result<String, String> {
+        let said = self.desk()?.go_to_area(name)?;
+        Ok(self.when_started(said))
+    }
+
+    /// The profile's hunting areas: each its name, its X, its Y, its radius,
+    /// and its levels, 0 and 0 for none.
+    pub fn areas(&self) -> Vec<(String, f32, f32, f32, u32, u32)> {
+        self.desk()
+            .map(|desk| {
+                desk.areas
+                    .iter()
+                    .map(|a| {
+                        let (low, high) = a.levels.unwrap_or((0, 0));
+                        (a.name.clone(), a.x, a.y, a.radius, low, high)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Sends the character where a kind of monster lives: by the name the
     /// game shows, or a part of it. See `obot_app::Atlas::goal`.
     pub fn go_to_monster(&self, name: &str) -> Result<String, String> {
@@ -332,6 +375,12 @@ impl Embedded {
     /// The lines said since the last call.
     pub fn take_lines(&mut self) -> Vec<String> {
         lock(&self.lines.0).drain(..).collect()
+    }
+
+    /// The alerts since the last call: each its kind and its words,
+    /// separated by a tab.
+    pub fn take_alerts(&mut self) -> Vec<String> {
+        lock(&self.alerts.0).drain(..).collect()
     }
 }
 
@@ -492,7 +541,7 @@ mod tests {
         assert!(bot.ready());
         assert!(bot.behaviours().iter().any(|b| b == "hunt"));
         let asked = frames(&asked);
-        assert_eq!(asked.len(), 5);
+        assert_eq!(asked.len(), 6);
         assert!(asked.iter().all(|f| !(0x000c..=0x001c).contains(&f.opcode)));
         // Nothing more until something happens.
         assert!(bot.step(Duration::from_millis(50)).unwrap().is_empty());

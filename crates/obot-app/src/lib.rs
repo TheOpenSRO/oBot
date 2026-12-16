@@ -8,6 +8,7 @@
 //! - [`narrate`]: what a bot meets and does, in words.
 //! - [`device`]: the device id a bot tells the server.
 
+pub mod alerts;
 pub mod atlas;
 pub mod device;
 pub mod map;

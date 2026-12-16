@@ -23,6 +23,8 @@ pub struct Setup {
     pub notes: Vec<String>,
     /// The handle of the travel, which takes orders to go somewhere.
     pub travel: Orders,
+    /// The profile's hunting areas by name.
+    pub areas: Vec<obot_core::NamedArea>,
 }
 
 /// The ids a skill's name stands for in the game files, every level of it,
@@ -46,6 +48,9 @@ fn skill_ids(tables: Option<&Tables>, name: &str, notes: &mut Vec<String>) -> Ve
 pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Finder>) -> Setup {
     let mut out: Vec<Box<dyn Behaviour>> = Vec::new();
     let mut notes = Vec::new();
+    // Orders to go somewhere are taken whatever the profile says.
+    let travel = Orders::new();
+    let areas = named_areas(profile);
     let skill_table = tables.and_then(|t| t.skills.as_ref());
     // What the game files say of a skill: its reuse time and its mana cost.
     // `tell`: say it, for a skill the profile names by its id.
@@ -161,6 +166,17 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                 "the ways to the monsters and back to the hunting area are found over your game's own map"
                     .to_owned(),
             );
+        }
+        hunt = hunt.following(travel.clone());
+        if areas.iter().any(|a| a.levels.is_some()) {
+            notes.push(format!(
+                "{} hunting area(s) are for levels: the character is sent to the one for its level",
+                areas.iter().filter(|a| a.levels.is_some()).count()
+            ));
+            out.push(Box::new(obot_core::Areas::new(
+                areas.clone(),
+                travel.clone(),
+            )));
         }
         out.push(Box::new(hunt));
         if wanted.berserk {
@@ -279,6 +295,9 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                 if let Some(stacks) = wanted.max_stacks {
                     town = town.when_stacks(usize::try_from(stacks).unwrap_or(usize::MAX));
                 }
+                if let Some(percent) = wanted.worn_below {
+                    town = town.when_worn_below(percent);
+                }
                 if let Some(npc) = &wanted.npc {
                     town = town.at_npc(npc);
                 }
@@ -371,8 +390,6 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
         }
         out.push(Box::new(revive));
     }
-    // Orders to go somewhere are taken whatever the profile says.
-    let travel = Orders::new();
     let mut traveller = Travel::new(travel.clone());
     if let Some(finder) = &finder {
         traveller = traveller.finding(finder.clone());
@@ -388,7 +405,25 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
         behaviours: out,
         notes,
         travel,
+        areas,
     }
+}
+
+/// The profile's hunting areas by name.
+fn named_areas(profile: &Profile) -> Vec<obot_core::NamedArea> {
+    let Some(hunt) = &profile.hunt else {
+        return Vec::new();
+    };
+    hunt.areas
+        .iter()
+        .map(|a| obot_core::NamedArea {
+            name: a.name.trim().to_owned(),
+            x: a.x,
+            y: a.y,
+            radius: a.radius,
+            levels: a.levels.map(|[low, high]| (low, high)),
+        })
+        .collect()
 }
 
 /// A profile made ready, before there is a link: the player's tables, the
@@ -487,6 +522,8 @@ pub fn prepare_with(profile: &Profile, files: GameFiles) -> Result<Prepared, Str
     let desk = Desk {
         orders: setup.travel.clone(),
         atlas,
+        areas: setup.areas.clone(),
+        alerter: profile.alerter(),
     };
     // Before the login: a plugin that cannot be loaded should not cost one.
     let plugins = crate::plugins::load(profile, &setup.behaviours, &mut notes)?;

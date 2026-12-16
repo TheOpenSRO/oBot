@@ -353,6 +353,8 @@ pub struct World {
     health: Option<Gauge>,
     mana: Option<Gauge>,
     gold: Option<u64>,
+    /// The worn items' durability, by worn slot: now and when whole.
+    durability: BTreeMap<u8, (i32, i32)>,
     level: Option<u32>,
     inventory: BTreeMap<u8, ItemStack>,
     skills: BTreeSet<i64>,
@@ -456,6 +458,20 @@ impl World {
     /// said.
     pub fn berserk_orbs(&self) -> Option<u8> {
         self.berserk_orbs
+    }
+
+    /// The worn item most worn, as its worn slot and the share of its
+    /// durability it has left, in percent; `None` until the game told the
+    /// worn items' durability, or when none has one.
+    pub fn most_worn(&self) -> Option<(u8, u32)> {
+        self.durability
+            .iter()
+            .filter(|(_, (_, max))| *max > 0)
+            .map(|(slot, (now, max))| {
+                let left = (i64::from((*now).max(0)) * 100 / i64::from(*max)).min(100);
+                (*slot, u32::try_from(left).unwrap_or(0))
+            })
+            .min_by_key(|(_, left)| *left)
     }
 
     /// The character's gold, once the game has told it.
@@ -741,6 +757,14 @@ impl World {
             GameEvent::Health(gauge) => self.health = Some(*gauge),
             GameEvent::Mana(gauge) => self.mana = Some(*gauge),
             GameEvent::Gold(gold) => self.gold = Some(*gold),
+            GameEvent::WornDurability(list) => {
+                self.durability = list.iter().map(|d| (d.slot, (d.current, d.max))).collect();
+            }
+            GameEvent::DurabilityChanged { slot, current } => {
+                if let Some(known) = self.durability.get_mut(slot) {
+                    known.0 = *current;
+                }
+            }
             GameEvent::Level(level) => self.level = Some(*level),
             GameEvent::Speed(speed) => self.base_speed = Some(*speed),
             GameEvent::BuffStarted {
@@ -1514,5 +1538,34 @@ mod tests {
             stack: None,
         });
         assert_eq!(world.pet_item(3), None);
+    }
+
+    #[test]
+    fn tells_the_most_worn_item() {
+        use crate::link::Durability;
+        let mut world = World::new();
+        assert_eq!(world.most_worn(), None);
+        let worn = |slot, current, max| Durability { slot, current, max };
+        world.apply(&GameEvent::WornDurability(vec![
+            worn(1, 20, 40),
+            worn(6, 5, 50),
+            worn(2, 7, 0),
+        ]));
+        // A most of 0 says nothing.
+        assert_eq!(world.most_worn(), Some((6, 10)));
+        world.apply(&GameEvent::DurabilityChanged {
+            slot: 1,
+            current: 2,
+        });
+        assert_eq!(world.most_worn(), Some((1, 5)));
+        // A slot the list did not have is not guessed at.
+        world.apply(&GameEvent::DurabilityChanged {
+            slot: 9,
+            current: 0,
+        });
+        assert_eq!(world.most_worn(), Some((1, 5)));
+        // A new list is the whole of it.
+        world.apply(&GameEvent::WornDurability(vec![worn(1, 40, 40)]));
+        assert_eq!(world.most_worn(), Some((1, 100)));
     }
 }

@@ -399,6 +399,7 @@ impl Session {
         let named = own::name_request(character).map_err(codec(own::op::STATS))?;
         self.send(own::op::STATS, named.clone())?;
         self.send(own::op::BAG_LIST, named.clone())?;
+        self.send(own::op::WORN_LIST, named.clone())?;
         self.send(skill::op::STATE, named)?;
 
         self.into_link(entered, character, None)
@@ -1378,6 +1379,34 @@ impl ClientlessLink {
                         .push_back(GameEvent::WithdrawRefused { slot, reason }),
                 }
             }
+            own::op::WORN_LIST_RESULT => {
+                // A refusal, or an equip's answer, says nothing of wear.
+                if let Ok(list) =
+                    own::decode_worn(&frame.data).map_err(decode_failed(frame.opcode))?
+                {
+                    let worn = list
+                        .into_iter()
+                        .filter_map(|d| {
+                            Some(obot_core::Durability {
+                                slot: u8::try_from(d.slot)
+                                    .ok()
+                                    .filter(|s| *s < own::BAG_SLOTS_FROM)?,
+                                current: d.current,
+                                max: d.max,
+                            })
+                        })
+                        .collect();
+                    self.events.push_back(GameEvent::WornDurability(worn));
+                }
+            }
+            own::op::DURABILITY_CHANGED => {
+                let (slot, current) = own::decode_durability_changed(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                if slot < own::BAG_SLOTS_FROM {
+                    self.events
+                        .push_back(GameEvent::DurabilityChanged { slot, current });
+                }
+            }
             crate::town::op::REPAIR_RESULT => {
                 use crate::town::repair_code;
                 use obot_core::RepairRefusal;
@@ -1914,7 +1943,8 @@ impl ClientlessLink {
         let named =
             own::name_request(&self.character).map_err(|e| LinkError::Failed(e.to_string()))?;
         self.send(own::op::STATS, named.clone())?;
-        self.send(own::op::BAG_LIST, named)
+        self.send(own::op::BAG_LIST, named.clone())?;
+        self.send(own::op::WORN_LIST, named)
     }
 
     /// A body's run speed, as a buff message or a speed change tells it. A
@@ -2747,12 +2777,14 @@ mod tests {
             // After a trade the link asks what the character has now.
             (own::op::STATS, vec![]),
             (own::op::BAG_LIST, vec![]),
+            (own::op::WORN_LIST, vec![]),
             (
                 town::op::SELL,
                 vec![Frame::new(town::op::SELL_RESULT, sell_bytes(&Ok(35)))],
             ),
             (own::op::STATS, vec![]),
             (own::op::BAG_LIST, vec![]),
+            (own::op::WORN_LIST, vec![]),
             (
                 town::op::REPAIR,
                 vec![Frame::new(
@@ -3465,7 +3497,12 @@ mod tests {
                     assert_eq!(list.data, [0x07]);
                     let ground = next(&mut stream, ground::op::LIST_REQUEST);
                     assert!(ground.data.is_empty());
-                    for request in [own::op::STATS, own::op::BAG_LIST, skill::op::STATE] {
+                    for request in [
+                        own::op::STATS,
+                        own::op::BAG_LIST,
+                        own::op::WORN_LIST,
+                        skill::op::STATE,
+                    ] {
                         let named = next(&mut stream, request);
                         assert_eq!(named.data, [2, 0, b'B', b'o']);
                     }
@@ -5080,6 +5117,7 @@ mod tests {
             (ground::op::LIST_REQUEST, vec![]),
             (own::op::STATS, vec![]),
             (own::op::BAG_LIST, vec![]),
+            (own::op::WORN_LIST, vec![]),
             (skill::op::STATE, vec![]),
             (bridge::STOP, vec![]),
             (
@@ -5120,6 +5158,7 @@ mod tests {
             // After the sale the link asks what the character has now.
             (own::op::STATS, vec![]),
             (own::op::BAG_LIST, vec![]),
+            (own::op::WORN_LIST, vec![]),
         ]);
         let session = Session::connect(client.addr, TIMEOUT).unwrap();
         let mut link = session.attach(TOKEN, Some("Asha")).unwrap();
@@ -5202,19 +5241,19 @@ mod tests {
 
         let received = client.handle.join().unwrap();
         assert_eq!(received[0].data, bridge::attach(TOKEN));
-        assert_eq!(received[6].data, bridge::stop_request());
+        assert_eq!(received[7].data, bridge::stop_request());
         // The client's own skill request: the name, the skill, the target
         // and the target's kind, 1 for a monster.
         let mut skill_request = vec![4, 0, b'A', b's', b'h', b'a'];
         skill_request.extend_from_slice(&7i64.to_le_bytes());
         skill_request.extend_from_slice(&5i64.to_le_bytes());
         skill_request.push(1);
-        assert_eq!(received[7].data, skill_request);
+        assert_eq!(received[8].data, skill_request);
         // The sale: type 9, the slot plus 13, one of it, no NPC named. The
         // deposit: type 2, the slot plus 13, the first storage slot.
-        assert_eq!(received[9].data, [9, 16, 1, 0, 0, 0, 0, 0]);
-        assert_eq!(received[10].data, [2, 17, 0, 0, 0, 0, 0]);
-        assert_eq!(received.len(), 14);
+        assert_eq!(received[10].data, [9, 16, 1, 0, 0, 0, 0, 0]);
+        assert_eq!(received[11].data, [2, 17, 0, 0, 0, 0, 0]);
+        assert_eq!(received.len(), 16);
     }
 
     /// Bytes in memory, as inside a client's process.
@@ -5279,6 +5318,7 @@ mod tests {
                 ground::op::LIST_REQUEST,
                 own::op::STATS,
                 own::op::BAG_LIST,
+                own::op::WORN_LIST,
                 skill::op::STATE,
             ]
         );
@@ -5467,6 +5507,7 @@ mod tests {
             (ground::op::LIST_REQUEST, vec![]),
             (own::op::STATS, vec![]),
             (own::op::BAG_LIST, vec![]),
+            (own::op::WORN_LIST, vec![]),
             (skill::op::STATE, vec![]),
             (bridge::op::DETACH, vec![]),
         ]);
@@ -5476,7 +5517,7 @@ mod tests {
         // client's declaration.
         assert_eq!(link.server_knows_of_the_bot(), Some(false));
         drop(link);
-        assert_eq!(client.handle.join().unwrap().len(), 7);
+        assert_eq!(client.handle.join().unwrap().len(), 8);
     }
 
     #[test]

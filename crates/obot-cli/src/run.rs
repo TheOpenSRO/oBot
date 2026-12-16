@@ -92,11 +92,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     } else {
         read_password()?
     };
-    let (mut bot, notes, _) = obot_app::enter(&args.profile, &password, args.timeout)?;
+    let (mut bot, notes, desk) = obot_app::enter(&args.profile, &password, args.timeout)?;
     for note in notes {
         println!("{note}");
     }
     bot.add_behaviour(Box::new(Narrator::printing()));
+    bot.add_behaviour(Box::new(obot_app::alerts::Listener::printing(desk.alerter)));
     bot.start();
     let start = Instant::now();
     loop {

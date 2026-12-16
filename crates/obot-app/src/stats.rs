@@ -1,5 +1,5 @@
 //! What a run of the bot came to: its time, kills, experience, gold, what
-//! was picked up and used, and deaths, for the game's Bot window.
+//! was picked up and used, deaths, the levels gained, and how worn the most worn item is, for the game's Bot window.
 //!
 //! The counting is a behaviour that never acts: it hears every event and is
 //! asked at every step while the bot runs, which is how it counts the time.
@@ -32,6 +32,10 @@ struct Tally {
     used: u64,
     deaths: u64,
     dead: bool,
+    level_start: Option<u32>,
+    level_now: Option<u32>,
+    /// The share of its durability the most worn item has left, in percent.
+    worn: Option<u32>,
 }
 
 /// The statistics of one bot, shared between its counting behaviour and
@@ -47,8 +51,9 @@ impl Stats {
 
     /// What the run came to, as (what, how much) pairs, in the order to
     /// show them: Time, Kills, Experience, Gold, Picked up, Items used,
-    /// Deaths. A rate an hour, "(450/h)", follows a count after the first
-    /// minute.
+    /// Deaths, then Level and Durability once the game has
+    /// told them. A rate an hour, "(450/h)", follows a count after the
+    /// first minute.
     pub fn lines(&self) -> Vec<(String, String)> {
         let t = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let hours = t.running.as_secs_f64() / 3600.0;
@@ -66,7 +71,7 @@ impl Stats {
             _ => 0,
         };
         let sign = if gold > 0 { "+" } else { "" };
-        vec![
+        let mut lines = vec![
             ("Time".to_owned(), clock(t.running)),
             (
                 "Kills".to_owned(),
@@ -90,7 +95,19 @@ impl Stats {
             ),
             ("Items used".to_owned(), grouped(t.used as i64)),
             ("Deaths".to_owned(), grouped(t.deaths as i64)),
-        ]
+        ];
+        if let (Some(start), Some(now)) = (t.level_start, t.level_now) {
+            let up = if now > start {
+                format!(" (+{})", now - start)
+            } else {
+                String::new()
+            };
+            lines.push(("Level".to_owned(), format!("{now}{up}")));
+        }
+        if let Some(worn) = t.worn {
+            lines.push(("Durability".to_owned(), format!("lowest {worn}%")));
+        }
+        lines
     }
 }
 
@@ -180,8 +197,13 @@ impl Behaviour for Counter {
         }
     }
 
-    fn decide(&mut self, _world: &World, now: Duration) -> Option<Action> {
+    fn decide(&mut self, world: &World, now: Duration) -> Option<Action> {
         let mut t = self.tally();
+        if let Some(level) = world.level() {
+            t.level_start.get_or_insert(level);
+            t.level_now = Some(level);
+        }
+        t.worn = world.most_worn().map(|(_, left)| left);
         if let Some(last) = t.last {
             let gap = now.saturating_sub(last);
             if gap <= GAP {
@@ -273,6 +295,37 @@ mod tests {
         assert_eq!(value(&stats, "Picked up"), "1 item(s), 300 gold");
         assert_eq!(value(&stats, "Items used"), "1");
         assert_eq!(value(&stats, "Deaths"), "1");
+        // Not told yet: no level and no durability.
+        let told = |what: &str| stats.lines().iter().any(|(w, _)| w == what);
+        assert!(!told("Level") && !told("Durability"));
+    }
+
+    #[test]
+    fn tells_the_levels_gained_and_the_most_worn_item() {
+        let stats = Stats::default();
+        let mut counter = stats.behaviour();
+        let mut world = World::new();
+        for event in [
+            GameEvent::Level(30),
+            GameEvent::WornDurability(vec![obot_core::Durability {
+                slot: 1,
+                current: 30,
+                max: 40,
+            }]),
+        ] {
+            world.apply(&event);
+        }
+        counter.decide(&world, secs(0));
+        assert_eq!(value(&stats, "Level"), "30");
+        assert_eq!(value(&stats, "Durability"), "lowest 75%");
+        world.apply(&GameEvent::Level(32));
+        world.apply(&GameEvent::DurabilityChanged {
+            slot: 1,
+            current: 10,
+        });
+        counter.decide(&world, secs(1));
+        assert_eq!(value(&stats, "Level"), "32 (+2)");
+        assert_eq!(value(&stats, "Durability"), "lowest 25%");
     }
 
     #[test]

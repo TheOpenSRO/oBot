@@ -33,7 +33,7 @@ out: OpenSRO supports the bot directly.
 
 - [ ] HP, MP and vigor potions at thresholds; universal and abnormal-state pills
 - [ ] Pet recovery, revive, feed and cure items
-- [ ] Return to town when: potions, pills, arrows or bolts, or speed scrolls run low; inventory or pick pet full; weapon, shield or armour durability low; dead; not resurrected within a time; nothing attacked for a time; party below a size; a unique appears; the job transport dies; on a schedule
+- [ ] Return to town when: potions, pills, arrows or bolts, or speed scrolls run low; inventory or pick pet full; weapon, shield or armour durability low; dead; not resurrected within a time; nothing attacked for a time; party below a size; a unique appears; the job transport dies; on a schedule (**Built:** any item kept in stock running low, which takes in potions, pills, arrows, bolts and scrolls (`town.stock`); the bag holding a number of stacks (`town.max_stacks`); a worn item under a share of its durability (`town.worn_below`, from the game's worn list and its wear notices); dead, by being revived at the return point (`[revive]`), after which the hunt goes back to its area across the map. Not built: the pick pet's bag full (the visit does not empty it yet), the other conditions)
 - [ ] Stop or disconnect when: N deaths; attacked by a player; murder status; on a schedule
 - [ ] Resurrection: accept (from anyone or party only), use a scroll, return immediately if dead outside the training area
 - [ ] Berserk: on chosen monster types, when N monsters attack, during scripts
@@ -43,16 +43,16 @@ out: OpenSRO supports the bot directly.
 
 ## Training
 
-- [ ] Named training areas: centre, radius, separate pick radius; polygon areas
-- [ ] Switch training area by character level
+- [ ] Named training areas: centre, radius, separate pick radius; polygon areas (**Built:** named circles in the profile, `hunt.areas`, gone to and hunted in by name; going to a place with a radius makes it the hunting area once there. Not built: a separate pick radius, polygons)
+- [x] Switch training area by character level (`levels` of `hunt.areas`: at the start and when the level moves into another area's range, the character goes there across the map; far from its area, as after a death, the hunt sends it back by the travel's ways and teleports)
 - [ ] Choose a level-appropriate monster area automatically
 - [ ] Walk script from town to the area; record a script by walking it
 - [ ] Path finding on the navmesh: around obstacles, to items behind obstacles, between towns through teleports. **Built:** around obstacles and over walkable objects within a zone, for the way home, the way to an NPC and the way to the monster chosen; across the whole map, by a corridor over the ground's own cells walked by the server's rule. On 200 places picked at random over a 35,000 by 18,000 stretch of the map that a walk from Jangan reaches, it found a way to 197, in 1.7 s on average. A way is looked for out of the start on another side when the first ways out are not walkable (a soak of 70 random trips around Jangan had a character get no way anywhere, four orders running, from a place a way had led it to), and a place that cannot be stood on is gone to as near as the ground lets, within 80 units. A walk is asked at the height of the surface it ends on, in whole units as the game's request carries it: asked at the height the character stood at, a walk onto an object's deck left the server holding the character on the ground under it, from where no walk led out (the soak's one character that got no way anywhere). Going somewhere, a gate, a ferry or an airship is taken when it is quicker, from the game's own teleport tables: against a running OpenSRO server, sent from Jangan to Donwhang, a character walked to Jangan's gate, was taken through, and was there in 36 s. Not built: to items; teleports on the hunt's way back and the way to town
 - [ ] Stuck handling: step back, then return. **Built:** a monster no way leads to, a walk to it that sticks, or one that takes no blow for 20 s while it does not strike back, is left alone for 60 s. Not built: stepping back
-- [ ] Go to a place or to a monster on command. **Built:** `Travel` over the API and `obot ctl goto`: to the game's X and Y, or to where a kind of monster lives, by the name the game shows or its code name, from the places your game files put it at (`npcpos.txt`), the nearest first, until one is in view; the way is found across the whole map. Against a running OpenSRO server, sent from Jangan to the Mangyangs, a character walked 3,700 units in 75 s and stopped with two in view, then walked back to the town's fountain. Not built: in the game's Macro window
+- [ ] Go to a place or to a monster on command. **Built:** `Travel` over the API and `obot ctl goto`: to the game's X and Y, or to where a kind of monster lives, by the name the game shows or its code name, from the places your game files put it at (`npcpos.txt`), the nearest first, until one is in view; the way is found across the whole map. Against a running OpenSRO server, sent from Jangan to the Mangyangs, a character walked 3,700 units in 75 s and stopped with two in view, then walked back to the town's fountain. In the game's Macro window (OpenSRO's round 928): X and Y, or a monster's name; from round 935 also X and Y with a radius to hunt there, or a hunting area's name
 - [ ] Ride to the area; remount where riding is allowed
 - [ ] Equip better items as they drop
-- [ ] Reverse return after death or after a town visit
+- [ ] Reverse return after death or after a town visit (**Built:** with the hunting area given as the minimap shows it, or set by going there to hunt, a character more than 4,000 units from it is sent back across the whole map and through teleports. Not built: the original's recorded way back)
 - [ ] Monster summon scrolls; wait for strong summons to die
 
 ## Attack and skills
@@ -131,7 +131,7 @@ out: OpenSRO supports the bot directly.
 
 - [ ] World and cave map with the character, monsters, players, drops and the training area (the desktop app draws the character and the bodies in view as points, with click-to-walk, against a running server; there is no map picture, no cave map and no training area on it)
 - [ ] Set the training area, record a polygon, open storage or a teleporter from the map
-- [ ] Statistics: experience, skill points and gold per hour, kills, drops by item
+- [ ] Statistics: experience, skill points and gold per hour, kills, drops by item (**Built:** in the game's Macro window, the time run, kills, experience and gold with their rates an hour, what was picked up and used, deaths, the levels gained and the most worn item's durability. Not built: skill points, which the game tells only with the skill list; drops by item)
 
 ## Dungeons and events
 
@@ -141,7 +141,7 @@ out: OpenSRO supports the bot directly.
 
 ## Notifications and control
 
-- [ ] Alerts: unique in range, rare drop, attacked, died, private message, returning to town, transport died; sound, desktop toast, and the API's event stream
+- [ ] Alerts: unique in range, rare drop, attacked, died, private message, returning to town, transport died; sound, desktop toast, and the API's event stream (**Built:** died, a whisper, a game master speaking, a unique in view, the game lost; each one the profile does not turn off (`alerts.off`) is printed by `obot run`, sent as an `Alert` event over the API, and shown in the game as the warning banner and in the Macro window's log. Not built: rare drop, attacked, returning to town, transport died, sound, desktop toast)
 - [ ] Conditions: if-then rules that run whether the bot is started or stopped
 - [ ] Key bindings: start, stop, trace, get position, call a plugin
 - [ ] Chat: every channel, private messages, notes, block list; chat commands from party members (saying and hearing every channel and private messages work against a running server, from the command line, the desktop app and plugins; notes, a block list and chat commands are not built)

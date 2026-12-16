@@ -46,6 +46,7 @@ use crate::behaviour::{Behaviour, Lane};
 use crate::link::{Action, GameEvent, LinkKind};
 use crate::place;
 use crate::route::{Finder, Found, Leg, Trip, Waypoint, WAY_PATIENCE};
+use crate::travel::{Goal, Journey, Orders};
 use crate::world::{Entity, EntityId, EntityKind, Position, World};
 use std::collections::BTreeMap;
 
@@ -90,6 +91,15 @@ const HOME_NEAR: f32 = 10.0;
 
 /// How long to wait before looking for a way home again.
 const HOME_WAY_RETRY: Duration = Duration::from_secs(20);
+
+/// How far from its area's centre, in the world's units, a hunt that
+/// follows the travel's desk gives it the trip back: about two regions.
+/// oBot's choice.
+pub const FAR_HOME: f32 = 4000.0;
+
+/// How long after giving the desk the trip back it is given again, when
+/// the character is still far. oBot's choice.
+const FAR_RETRY: Duration = Duration::from_secs(60);
 
 /// How long to wait before asking the walk home again when the world does
 /// not show it.
@@ -216,6 +226,11 @@ pub struct Hunt {
     /// The area as the game's minimap shows it, its centre's X and Y and
     /// its radius, placed in the character's frame at each decision.
     game_area: Option<(f32, f32, f32)>,
+    /// The travel's desk, whose hunting area is kept to when it has one,
+    /// and which is given the trip back when the area is far.
+    orders: Option<Orders>,
+    /// When the trip back to the area was last given to the desk.
+    far_asked_at: Option<Duration>,
     /// Leave alone a monster somebody else is fighting.
     leave_taken: bool,
     /// The monsters told in somebody else's fight since the last decision.
@@ -354,6 +369,16 @@ impl Hunt {
         self
     }
 
+    /// Keeps to the hunting area the travel's desk was given (by an order
+    /// to go and hunt there, or set) in place of its own, and, when the
+    /// area is more than [`FAR_HOME`] away, as after a death or a return
+    /// scroll, gives the trip back to the desk, which goes by the whole
+    /// map's ways and by teleports.
+    pub fn following(mut self, orders: Orders) -> Self {
+        self.orders = Some(orders);
+        self
+    }
+
     /// Walks by the ways this finder finds: to the monster chosen, which is
     /// left alone for [`UNREACHABLE_MEMORY`] when no way leads to it, and
     /// back to the area, straight only when it finds none.
@@ -369,6 +394,19 @@ impl Hunt {
         if flat_distance(me, centre) <= HOME_NEAR {
             self.home_trip = None;
             return None;
+        }
+        if let (Some(orders), Some((x, y, radius))) = (&self.orders, self.game_area) {
+            if flat_distance(me, centre) > FAR_HOME {
+                let due = self
+                    .far_asked_at
+                    .is_none_or(|at| now.saturating_sub(at) >= FAR_RETRY);
+                if due && orders.journey() != Journey::Going {
+                    self.far_asked_at = Some(now);
+                    self.home_trip = None;
+                    orders.go_and_hunt(Goal::Place { x, y }, radius);
+                }
+                return None;
+            }
         }
         if let Some(finder) = &self.finder {
             let due = self
@@ -691,6 +729,13 @@ impl Behaviour for Hunt {
     }
 
     fn decide(&mut self, world: &World, now: Duration) -> Option<Action> {
+        if let Some(set) = self.orders.as_ref().and_then(Orders::hunt_area) {
+            if self.game_area != Some(set) {
+                self.game_area = Some(set);
+                self.home_trip = None;
+                self.forget_target();
+            }
+        }
         if let Some((x, y, radius)) = self.game_area {
             self.area = place::from_game(world.frame(), x, y)
                 .map(|(x, z)| (Position { x, y: 0.0, z }, radius * place::GAME_UNIT));
@@ -1443,6 +1488,50 @@ mod tests {
         assert_eq!(hunt.decide(&dungeon, secs(0.0)), None);
         assert_eq!(hunt.target(), None);
         let _ = outside;
+    }
+
+    #[test]
+    fn keeps_to_the_area_the_desk_was_given_and_gives_it_a_far_trip_back() {
+        let mut world = World::new();
+        world.apply(&GameEvent::Connected);
+        world.apply(&GameEvent::EnteredWorld {
+            zone: "field".to_owned(),
+            frame: "97/168".to_owned(),
+            position: at(0.0, -1200.0),
+        });
+        let orders = Orders::new();
+        let near = monster(&mut world, 1, "Wolf", 0.0, -1210.0);
+        let far = monster(&mut world, 2, "Wolf", 0.0, -1300.0);
+        // Its own area is around the near one.
+        let mut hunt = Hunt::any()
+            .within_game(6432.0, 1176.0, 5.0)
+            .following(orders.clone());
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(hunt.target(), Some(near));
+        // The desk's area, X 6432, Y 1184 = (0, -1280), takes its place.
+        orders.set_hunt_area(6432.0, 1184.0, 5.0);
+        hunt.decide(&world, secs(1.0));
+        assert_eq!(hunt.target(), Some(far));
+        // Far from the area, the trip back is the desk's: X 6432, Y 2000
+        // is 8,000 units north.
+        let mut away = Hunt::any().following(orders.clone());
+        orders.set_hunt_area(6432.0, 2000.0, 5.0);
+        let mut empty = World::new();
+        empty.apply(&GameEvent::Connected);
+        empty.apply(&GameEvent::EnteredWorld {
+            zone: "field".to_owned(),
+            frame: "97/168".to_owned(),
+            position: at(0.0, -1200.0),
+        });
+        assert_eq!(away.decide(&empty, secs(0.0)), None);
+        assert_eq!(orders.journey(), Journey::Going);
+        assert_eq!(
+            orders.goal(),
+            Some(Goal::Place {
+                x: 6432.0,
+                y: 2000.0
+            })
+        );
     }
 
     /// A finder still looking the first times it is asked.

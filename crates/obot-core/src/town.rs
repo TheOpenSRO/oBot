@@ -95,6 +95,8 @@ pub struct Town {
     stock: Vec<Stock>,
     sell: BTreeSet<i64>,
     max_stacks: Option<usize>,
+    /// A visit when a worn item has less than this share of its durability.
+    worn_below: Option<u32>,
     repair: bool,
     npc: Option<String>,
 
@@ -153,6 +155,7 @@ impl Town {
             stock: Vec::new(),
             sell: BTreeSet::new(),
             max_stacks: None,
+            worn_below: None,
             repair: false,
             npc: None,
             stage: Stage::Idle,
@@ -192,6 +195,13 @@ impl Town {
     /// Sells the items of these ids at each visit.
     pub fn selling(mut self, ids: impl IntoIterator<Item = i64>) -> Self {
         self.sell.extend(ids);
+        self
+    }
+
+    /// Starts a visit when a worn item has less than this share of its
+    /// durability left, in percent.
+    pub fn when_worn_below(mut self, percent: u32) -> Self {
+        self.worn_below = Some(percent);
         self
     }
 
@@ -246,6 +256,9 @@ impl Town {
             || self
                 .max_stacks
                 .is_some_and(|most| world.inventory().count() >= most)
+            || self
+                .worn_below
+                .is_some_and(|below| world.most_worn().is_some_and(|(_, left)| left < below))
     }
 
     fn enter(&mut self, stage: Stage, now: Duration) {
@@ -630,6 +643,37 @@ mod tests {
         tell(&mut world, &mut unknown, entered(0.0, 0.0));
         assert_eq!(unknown.decide(&world, secs(0.0)), None);
         assert_eq!(unknown.stage(), Stage::Idle);
+    }
+
+    #[test]
+    fn goes_when_a_worn_item_is_worn_down() {
+        let (mut world, town) = start(&[(0, POTION, 5), (1, SCROLL, 1)]);
+        let mut town = town.when_worn_below(25);
+        let worn = |slot, current| crate::link::Durability {
+            slot,
+            current,
+            max: 40,
+        };
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::WornDurability(vec![worn(1, 30), worn(6, 11)]),
+        );
+        // 11 of 40 is 27 %: enough.
+        assert_eq!(town.decide(&world, secs(0.0)), None);
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::DurabilityChanged {
+                slot: 6,
+                current: 9,
+            },
+        );
+        // 9 of 40 is 22 %: the scroll.
+        assert_eq!(
+            town.decide(&world, secs(1.0)),
+            Some(Action::UseItem { slot: 1 })
+        );
     }
 
     #[test]

@@ -103,6 +103,7 @@ pub fn hub() -> (Hub, Pump) {
         first: true,
         answers: Vec::new(),
         travel: None,
+        alerter: None,
     };
     (hub, pump)
 }
@@ -196,6 +197,8 @@ pub struct Pump {
     answers: Vec<(Reply, Result<String, String>)>,
     /// Where orders to go somewhere go, and how they went is read.
     travel: Option<(Orders, Traveller)>,
+    /// What tells the alerts; none are sent without it.
+    alerter: Option<obot_core::Alerter>,
 }
 
 /// A status without the parts that change all the time while nothing
@@ -224,6 +227,11 @@ impl Pump {
         order: impl FnMut(&Destination) -> Result<String, String> + 'static,
     ) {
         self.travel = Some((orders, Box::new(order)));
+    }
+
+    /// Sends the alerts `alerter` tells as [`pb::Alert`] events.
+    pub fn alerting(&mut self, alerter: obot_core::Alerter) {
+        self.alerter = Some(alerter);
     }
 
     /// Carries out what callers asked since the last step. They are
@@ -269,6 +277,12 @@ impl Pump {
         let mut bodies = false;
 
         for event in self.seen.borrow_mut().drain(..) {
+            if let Some(alert) = self.alerter.as_mut().and_then(|a| a.hear(world, &event)) {
+                out.push(E::Alert(pb::Alert {
+                    kind: alert.kind.name().to_owned(),
+                    text: alert.text,
+                }));
+            }
             match event {
                 GameEvent::Inventory(_) | GameEvent::InventorySlot { .. } => bag = true,
                 GameEvent::EntityGone { id } => {
@@ -442,6 +456,41 @@ mod tests {
         // A step in which nothing happens sends nothing.
         step(&mut pump, &mut bot, vec![], 20);
         assert!(drain(&mut watch).is_empty());
+    }
+
+    #[test]
+    fn sends_the_alerts_only_when_alerting() {
+        let whisper = || GameEvent::Chat {
+            channel: obot_core::ChatChannel::Whisper,
+            from: Some("Ann".to_owned()),
+            text: "hi".to_owned(),
+        };
+        let alerts = |events: Vec<pb::Event>| -> Vec<pb::Alert> {
+            events
+                .into_iter()
+                .filter_map(|e| match e.event {
+                    Some(E::Alert(alert)) => Some(alert),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (hub, mut pump) = hub();
+        let mut bot = Bot::new(LoopbackLink::new());
+        pump.attach(&mut bot);
+        step(&mut pump, &mut bot, entered(), 0);
+        let mut watch = hub.subscribe();
+        step(&mut pump, &mut bot, vec![whisper()], 20);
+        assert!(alerts(drain(&mut watch)).is_empty());
+
+        pump.alerting(obot_core::Alerter::new());
+        step(&mut pump, &mut bot, vec![whisper()], 40);
+        assert_eq!(
+            alerts(drain(&mut watch)),
+            [pb::Alert {
+                kind: "whisper".to_owned(),
+                text: "Ann whispers: hi".to_owned(),
+            }]
+        );
     }
 
     #[test]

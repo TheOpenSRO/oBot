@@ -59,7 +59,13 @@ message TravelRequest {
     // then to the next, until one is in view, and then to it.
     string monster = 2;
     StopTravel stop = 3;
+    // One of the profile's hunting areas, by its name: go there and hunt
+    // there.
+    string area = 4;
   }
+  // With a place: hunt there once arrived, within this radius in the
+  // minimap's units. 0 or absent: only go.
+  float hunt_radius = 5;
 }
 
 message TravelResponse {
@@ -442,7 +448,17 @@ message Event {
     Struck struck = 44;
     EntityRank entity_rank = 45;
     ExpGained exp_gained = 46;
+    // Something to tell at once.
+    Alert alert = 47;
   }
+}
+
+// Something to tell at once: its kind ("died", "whisper", "game_master",
+// "unique" or "disconnected") and it in words. The profile's alerts.off
+// leaves kinds out.
+message Alert {
+  string kind = 1;
+  string text = 2;
 }
 
 // The picking pet fetched an item from the ground.

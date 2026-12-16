@@ -46,6 +46,17 @@ impl LinkKind {
     }
 }
 
+/// How worn a worn item is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Durability {
+    /// The worn slot.
+    pub slot: u8,
+    /// Its durability now.
+    pub current: i32,
+    /// Its durability when whole.
+    pub max: i32,
+}
+
 /// Something that happened in the game.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -461,6 +472,16 @@ pub enum GameEvent {
         slot: Option<u8>,
         /// Why, in the game's words.
         reason: String,
+    },
+    /// How worn the items the character wears are: the whole list, each
+    /// worn slot's durability and its most, for the items that have one.
+    WornDurability(Vec<Durability>),
+    /// One worn item's durability changed: it wore in a fight.
+    DurabilityChanged {
+        /// The worn slot.
+        slot: u8,
+        /// Its durability now.
+        current: i32,
     },
     /// A repair was done.
     Repaired {

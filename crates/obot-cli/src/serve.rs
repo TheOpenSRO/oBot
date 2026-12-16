@@ -131,9 +131,12 @@ pub(crate) fn serve(args: &[String]) -> Result<(), String> {
     }
     let (hub, mut pump) = obot_api::hub();
     pump.attach(&mut bot);
+    pump.alerting(desk.alerter.clone());
     pump.travelling(desk.orders.clone(), move |to| match to {
         Destination::Place { x, y } => Ok(desk.go_to(*x, *y)),
         Destination::Monster(name) => desk.go_to_monster(name),
+        Destination::Hunt { x, y, radius } => Ok(desk.go_to_hunt(*x, *y, *radius)),
+        Destination::Area(name) => desk.go_to_area(name),
         Destination::Stop => {
             desk.stop();
             Ok("stopping".to_owned())

@@ -206,6 +206,39 @@ impl OBotEmbedded {
         answer(self.host.as_ref().map(|host| host.go_to(x, y)))
     }
 
+    /// Sends the character to the game's X and Y to hunt there once
+    /// arrived, within `radius` of it in the minimap's units: the hunting
+    /// area becomes that circle. Answers as `go_to`.
+    #[func]
+    fn go_to_hunt(&mut self, x: f32, y: f32, radius: f32) -> GString {
+        answer(self.host.as_ref().map(|host| host.go_to_hunt(x, y, radius)))
+    }
+
+    /// Sends the character to the profile's hunting area of this name, to
+    /// hunt there. Answers as `go_to`.
+    #[func]
+    fn go_to_area(&mut self, name: GString) -> GString {
+        answer(
+            self.host
+                .as_ref()
+                .map(|host| host.go_to_area(&name.to_string())),
+        )
+    }
+
+    /// The profile's hunting areas, one a line: the name, X, Y, the radius
+    /// and the lowest and highest level, 0 and 0 for an area chosen by name
+    /// only, separated by tabs.
+    #[func]
+    fn areas(&self) -> PackedStringArray {
+        let lines = self.host.as_ref().map(|host| {
+            host.areas()
+                .into_iter()
+                .map(|(name, x, y, r, low, high)| format!("{name}\t{x}\t{y}\t{r}\t{low}\t{high}"))
+                .collect::<Vec<_>>()
+        });
+        packed(lines.unwrap_or_default())
+    }
+
     /// Sends the character where a kind of monster lives, by the name the
     /// game shows or a part of it, in any case: to the nearest place the
     /// game puts that kind at, then the next, until one is in view. Answers
@@ -242,6 +275,15 @@ impl OBotEmbedded {
     fn take_lines(&mut self) -> PackedStringArray {
         let lines = self.host.as_mut().map(Embedded::take_lines);
         packed(lines.unwrap_or_default())
+    }
+
+    /// The alerts since the last call, for the game to show at once: one
+    /// line each, its kind ("died", "whisper", "game_master", "unique",
+    /// "disconnected") and its words separated by a tab.
+    #[func]
+    fn take_alerts(&mut self) -> PackedStringArray {
+        let alerts = self.host.as_mut().map(Embedded::take_alerts);
+        packed(alerts.unwrap_or_default())
     }
 
     /// Ends the bot.

@@ -143,6 +143,10 @@ pub struct Desk {
     pub orders: Orders,
     /// Where monsters live.
     pub atlas: Atlas,
+    /// The profile's hunting areas by name.
+    pub areas: Vec<obot_core::NamedArea>,
+    /// What tells the profile's alerts.
+    pub alerter: obot_core::Alerter,
 }
 
 impl Desk {
@@ -150,6 +154,34 @@ impl Desk {
     pub fn go_to(&self, x: f32, y: f32) -> String {
         self.orders.go(Goal::Place { x, y });
         format!("going to X {x:.0}, Y {y:.0}")
+    }
+
+    /// Go to the game's X and Y and hunt there, within `radius` of it in
+    /// the minimap's units.
+    pub fn go_to_hunt(&self, x: f32, y: f32, radius: f32) -> String {
+        self.orders.go_and_hunt(Goal::Place { x, y }, radius);
+        format!("going to X {x:.0}, Y {y:.0} to hunt within {radius:.0} of it")
+    }
+
+    /// Go to the profile's hunting area of this name and hunt there.
+    pub fn go_to_area(&self, name: &str) -> Result<String, String> {
+        let Some(area) = obot_core::areas::named(&self.areas, name) else {
+            let known: Vec<&str> = self.areas.iter().map(|a| a.name.as_str()).collect();
+            return Err(if known.is_empty() {
+                "the profile names no hunting area (hunt.areas)".to_owned()
+            } else {
+                format!(
+                    "no hunting area '{}': the profile has {}",
+                    name.trim(),
+                    known.join(", ")
+                )
+            });
+        };
+        area.go(&self.orders);
+        Ok(format!(
+            "going to the hunting area {}, X {:.0}, Y {:.0}",
+            area.name, area.x, area.y
+        ))
     }
 
     /// Go where a kind of monster lives. See [`Atlas::goal`].
@@ -257,11 +289,38 @@ mod tests {
         let desk = Desk {
             orders: Orders::new(),
             atlas: Atlas::from_tables(&tables()),
+            alerter: obot_core::Alerter::new(),
+            areas: vec![obot_core::NamedArea {
+                name: "Mangyangs".to_owned(),
+                x: 6811.0,
+                y: 1197.0,
+                radius: 40.0,
+                levels: None,
+            }],
         };
         assert_eq!(desk.go_to(6437.4, 1029.0), "going to X 6437, Y 1029");
         assert_eq!(desk.orders.journey(), Journey::Going);
         assert!(desk.go_to_monster("wolf").is_ok());
         assert!(matches!(desk.orders.goal(), Some(Goal::Monster { .. })));
         assert_eq!(desk.orders.journey().words(), "on the way");
+        assert_eq!(
+            desk.go_to_hunt(6437.0, 1029.0, 30.0),
+            "going to X 6437, Y 1029 to hunt within 30 of it"
+        );
+        assert_eq!(
+            desk.go_to_area("mangyangs").unwrap(),
+            "going to the hunting area Mangyangs, X 6811, Y 1197"
+        );
+        assert_eq!(
+            desk.orders.goal(),
+            Some(Goal::Place {
+                x: 6811.0,
+                y: 1197.0
+            })
+        );
+        assert_eq!(
+            desk.go_to_area("wolves").unwrap_err(),
+            "no hunting area 'wolves': the profile has Mangyangs"
+        );
     }
 }

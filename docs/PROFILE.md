@@ -47,6 +47,9 @@ points = [[0.0, 0.0], [150.0, -300.0], [-200.0, -880.0]]
 [travel]
 teleports = true
 
+[alerts]
+off = ["unique"]
+
 [party]
 accept = "friends"
 friends = ["Ann"]
@@ -149,6 +152,7 @@ answer it, and oBot says that too and plays.
 | `hunt.skip` | Names of monsters to leave alone. One that strikes the character is still fought. |
 | `hunt.skip_ranks` | Ranks of monsters to leave alone: `"champion"`, `"unique"`, `"giant"`, `"titan"`, `"elite"`, as the server tells a monster's rank. One that strikes the character is still fought. |
 | `hunt.prefer` | Names of monsters to hunt before the others, the nearest of them first. |
+| `hunt.areas` | Hunting areas by name, each `[[hunt.areas]]` with `name`, `x`, `y` and `radius` as the minimap shows them, and `levels = [10, 20]` for an area of those levels. When the character's level is in an area's range, it is sent there to hunt: at the start and when it levels into another area's range, across the whole map and through teleports. An area is also gone to by its name (`obot ctl goto area NAME`). Without levels an area is gone to only by name. |
 | `hunt.area` | Fight only inside this circle, and walk back to its centre when it is empty. Either as the game's minimap shows it, `{ x = 6452.0, y = 786.0, radius = 50.0 }`: the centre's X and Y, and the radius in the same units, a tenth of the map's; it is placed in the zone the character is in, and nothing is inside it in a dungeon, where the minimap shows no X and Y. Or in the map's own units, `{ x = 200.0, z = 2700.0, radius = 500.0 }`, in the frame the server names, as `obot nav` takes them. |
 | `hunt.skills` | Skills to use on the monster, the preferred first: each `{ id = 3 }`, its id in the game's skill table, or `{ name = "Strike Smash" }`, its name as the game shows it or its code name (`SKILL_...`), in any case. A name stands for every level of the skill, and the highest the character knows is used: OpenSRO's server keeps every level a character learned. A name needs `game.media`, which holds the names; oBot tells at the start how many levels it found. `reuse_seconds` goes before the reuse time in the game files. |
 | `buffs.skills` | Skills whose buff is kept on the character, each an id (`113`) or a name (`"Castle Shield"`), as for `hunt.skills`. |
@@ -174,11 +178,13 @@ answer it, and oBot says that too and plays.
 | `town.stock` | Items to keep: with fewer than `at_least` the character uses a return scroll, and in town buys up to `up_to`. Put the return scroll itself in the stock, or the character has none for the next visit. Needs `game.media`, which says which items are return scrolls. |
 | `town.sell` | Item ids to sell at each visit. |
 | `town.repair` | Have everything worn and carried repaired at each visit. |
+| `town.worn_below` | Also go to town when an item the character wears has less than this percentage of its durability left, as the game tells it. With `town.repair` the visit has it repaired. |
 | `town.max_stacks` | Also go to town when the bag holds this many stacks. |
 | `town.npc` | Walk to this NPC before trading. An NPC of the server's own is told by the key of its kind in your game files, such as `NPC_CH_SMITH`, which needs `game.media`. It must be in view where the return scroll puts the character: when it is not within 15 seconds, the character trades where it stands. With `game.data` the walk goes by a found way, otherwise straight. |
 | `revive` | A dead character asks to be revived, at its return point, or with `at_present_point = true` where it lies. |
 
 | `route.points` | The way back, as points of x and z. After the character was put somewhere (at its arrival, after a return scroll, after a death) it joins the route at the nearest point, if one is within 150 units, and walks it to the end without stopping to fight. It gives up when it comes no nearer to a point for 30 seconds. |
+| `alerts.off` | The kinds of alert not told; every other kind is: `died` (the character died), `whisper` (someone whispered to it), `game_master` (a game master spoke), `unique` (a unique monster came into view), `disconnected` (the game was lost). The program prints an alert as `alert: ...`, the game's Macro window shows it, and the API sends it as an `Alert` event. |
 | `travel.teleports` | `true` (the default): going somewhere, take a town's gate, a ferry or an airship when that is quicker than walking by at least 30 seconds. The network is read from `game.media`. From level 21 the game charges a link's fee, and a link the character has not the gold for is not taken. `false`: always walk. |
 | `party.accept` | Whose invitations to a party are accepted: `nobody` (the default), `friends` or `everybody`. The others are declined. Without a `[party]` section an invitation is left unanswered, and the server drops it after 30 seconds. |
 | `party.friends` | The players `accept = "friends"` means, by name, written exactly as the game writes them. An inviter is known by name only when the bot sees them, which needs `game.media`. |

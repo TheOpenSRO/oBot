@@ -36,6 +36,14 @@ the status, which is told again when they change. An invitation arrives as
 a refusal by the server, to either side, arrives as `PartyRefused`. Players
 are named by the id their body in view has.
 
+## Alerts
+
+What a person away from the game would want to hear of at once comes as an
+`Alert` event too: its `kind` (`died`, `whisper`, `game_master`, `unique`
+or `disconnected`) and its `text`. A whisper and a game master's line also
+arrive as `Chat`, and a death in the status; the alert is the same thing,
+said once and in words. The profile's `alerts.off` leaves kinds out.
+
 ## Going somewhere
 
 `Travel` takes a place by the X and Y the game's minimap shows, so the same
@@ -52,6 +60,15 @@ itself cannot be stood on, in a rock, a tree or a wall, and the character
 stopped as near it as a way goes, within 80 units), `no way leads there`,
 `stopped on every way there`, `none of that kind at any of its places` or
 `stopped`. The order ends when the character dies.
+
+A place may be sent with `hunt_radius`, in the minimap's units: once the
+character is there, or as near as the ground lets, the hunting area becomes
+that circle around the place, in place of the profile's `hunt.area`. Or
+`area`, one of the profile's `hunt.areas` by name, which goes there to hunt
+in it. `obot ctl goto 6811 1197 hunt 40`, `obot ctl goto area Mangyangs`.
+The hunting area set so stays until another is, and when the character is
+far from it, as after a death or a return scroll, the hunt sends it back
+by the same way, the whole map's ways and teleports.
 
 ## Pets
 

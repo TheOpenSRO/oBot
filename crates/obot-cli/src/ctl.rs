@@ -26,7 +26,10 @@ enum Ask {
 }
 
 fn travel(to: pb::travel_request::To) -> Ask {
-    Ask::Travel(pb::TravelRequest { to: Some(to) })
+    Ask::Travel(pb::TravelRequest {
+        to: Some(to),
+        hunt_radius: 0.0,
+    })
 }
 
 /// A number of the game's X or Y.
@@ -124,10 +127,26 @@ impl Ask {
             ["goto", "monster", name @ ..] if !name.is_empty() => {
                 Ok(travel(pb::travel_request::To::Monster(name.join(" "))))
             }
+            ["goto", "area", name @ ..] if !name.is_empty() => {
+                Ok(travel(pb::travel_request::To::Area(name.join(" "))))
+            }
             ["goto", x, y] => Ok(travel(pb::travel_request::To::Place(pb::MapPoint {
                 x: map_number("X", x)?,
                 y: map_number("Y", y)?,
             }))),
+            ["goto", x, y, "hunt", radius] => {
+                let radius = map_number("radius", radius)?;
+                if radius <= 0.0 {
+                    return Err("goto X Y hunt R takes a radius above 0".to_owned());
+                }
+                Ok(Ask::Travel(pb::TravelRequest {
+                    to: Some(pb::travel_request::To::Place(pb::MapPoint {
+                        x: map_number("X", x)?,
+                        y: map_number("Y", y)?,
+                    })),
+                    hunt_radius: radius,
+                }))
+            }
             ["attack", monster_id] => Ok(act(A::Attack(monster(id("attack", monster_id)?)))),
             ["pickup", item] => Ok(act(A::PickUp(pb::EntityId {
                 space: pb::IdSpace::GroundItem.into(),
@@ -382,12 +401,26 @@ mod tests {
             Some(To::Monster("Old Wolf".to_owned()))
         );
         assert_eq!(to(&["goto", "stop"]), Some(To::Stop(pb::StopTravel {})));
+        assert_eq!(
+            to(&["goto", "area", "Old", "Wolves"]),
+            Some(To::Area("Old Wolves".to_owned()))
+        );
+        match Ask::parse(&["goto", "6437", "1029", "hunt", "30"]) {
+            Ok(Ask::Travel(request)) => {
+                assert_eq!(request.hunt_radius, 30.0);
+                assert!(matches!(request.to, Some(To::Place(_))));
+            }
+            other => panic!("{other:?}"),
+        }
         for bad in [
             &["goto"][..],
             &["goto", "monster"],
+            &["goto", "area"],
             &["goto", "1"],
             &["goto", "x", "2"],
             &["goto", "1", "inf"],
+            &["goto", "1", "2", "hunt", "0"],
+            &["goto", "1", "2", "hunt"],
         ] {
             assert!(Ask::parse(bad).is_err(), "{bad:?}");
         }
