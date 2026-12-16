@@ -471,6 +471,35 @@ fn leave_room<R: Regions>(
     Ok(way)
 }
 
+/// How far from a point of a way a walker may stand when the point counts
+/// as reached: under the trip's reach of a found point, 1 unit
+/// (`obot_core::route::FOUND_REACHED`). The server stood a character
+/// half a unit short of a point, and the straight walk on from there met a
+/// wall the walk from the point itself passed by.
+const SLACK: f64 = 0.75;
+
+/// Whether a straight walk from `from` reaches `to`, at the height the way
+/// has there, from the point itself and from [`SLACK`] off it each way.
+fn walks_from_near<R: Regions>(regions: &mut R, frame: Frame, from: Place, to: Place) -> bool {
+    [
+        (0.0, 0.0),
+        (SLACK, 0.0),
+        (-SLACK, 0.0),
+        (0.0, SLACK),
+        (0.0, -SLACK),
+    ]
+    .iter()
+    .all(|(dx, dz)| {
+        let end = walk(
+            regions,
+            frame,
+            (from.0 + dx, from.1, from.2 + dz),
+            (to.0, to.2),
+        );
+        end.free() && (end.y - to.1).abs() <= LEVEL
+    })
+}
+
 /// Whether walking the points one after the other, from `start`, is free
 /// all the way.
 fn walks<R: Regions>(
@@ -813,7 +842,8 @@ pub fn find_path<R: Regions>(
 
     // Drop the points a straight walk can skip: from each point kept, go
     // on to the farthest of a few points ahead that a walk reaches, at
-    // the height the way has there.
+    // the height the way has there, from anywhere the walker may stand
+    // when the point counts as reached ([`walks_from_near`]).
     let mut kept: Vec<(f32, f32)> = Vec::new();
     let mut i = 0;
     while i + 1 < way.len() {
@@ -825,8 +855,7 @@ pub fn find_path<R: Regions>(
                 continue;
             }
             tried = j;
-            let end = walk(regions, frame, way[i], (way[j].0, way[j].2));
-            if end.free() && (end.y - way[j].1).abs() <= LEVEL {
+            if walks_from_near(regions, frame, way[i], way[j]) {
                 next = j;
                 break;
             }
@@ -1098,6 +1127,28 @@ mod tests {
         // Asked again from there, the way is to where the walker stands.
         let again = find_path(&mut cache, FRAME, end, None, (90.0, -90.0)).unwrap();
         assert_eq!(again, vec![end]);
+    }
+
+    #[test]
+    fn keeps_no_leg_that_only_grazes_the_end_of_a_wall() {
+        // A wall at the zone's x -660, from z 360 to 960: its end at z 360.
+        let mut walled = cache(&TestRegion {
+            edges: vec![([300.0, 0.0, 300.0, 600.0], 1)],
+            ..TestRegion::default()
+        });
+        // Half a unit past the wall's end the walk is free, but not from a
+        // little to its side: on a long leg the walk from there still
+        // meets the wall.
+        let (from, to) = ((-670.0, 0.0, 359.5), (-500.0, 0.0, 359.5));
+        assert!(walk(&mut walled, FRAME, from, (to.0, to.2)).free());
+        assert!(!walks_from_near(&mut walled, FRAME, from, to));
+        // Ten units past it, from anywhere near.
+        assert!(walks_from_near(
+            &mut walled,
+            FRAME,
+            (-670.0, 0.0, 350.0),
+            (-500.0, 0.0, 350.0)
+        ));
     }
 
     #[test]
