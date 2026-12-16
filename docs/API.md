@@ -16,6 +16,7 @@ One served bot is one character in one world.
 | `ListEntities` | The bodies in view: players, monsters, NPCs, items on the ground. |
 | `Act` | One action with the character: walk, stop walking, attack, pick up, use an item, use a skill on a body or on the character, learn a skill, buy, sell, repair, put into and take out of the storage, revive, say a line in the chat, form a party, invite into it, answer an invitation, leave, put a member out, have a pet attack a monster, fetch an item or follow, put a pet away. It works whether or not the bot acts by itself. |
 | `WatchEvents` | A stream of everything that happens from the call on. Events are numbered; a gap means the watcher was too slow and lost some. |
+| `Travel` | Sends the character somewhere, across the whole map: to a place by the game's X and Y, or to where a kind of monster lives; or stops it going. While it goes the bot does nothing else by itself. The status's `travel` tells how it goes. |
 
 `Act` answers once the request was sent to the game, not once the game
 answered: what came of it arrives as events.
@@ -34,6 +35,21 @@ the status, which is told again when they change. An invitation arrives as
 `PartyInvited` and stays in the status until it is answered or runs out;
 a refusal by the server, to either side, arrives as `PartyRefused`. Players
 are named by the id their body in view has.
+
+## Going somewhere
+
+`Travel` takes a place by the X and Y the game's minimap shows, so the same
+order means the same place from anywhere. The way is found over the map of
+your own game files when the bot has them, around what stands between;
+without them the character walks straight.
+
+Sent to a monster, the bot looks its name up in your game files: a part of
+its code name, in any case, a space read as an underscore (`wolf`,
+`ch wolf`). The character goes to the nearest place the game puts that kind
+at, then the next nearest, until one is in view, and then to it. `travel`
+in the status then reads `there`, `no way leads there`, `stopped on every
+way there`, `none of that kind at any of its places` or `stopped`. The
+order ends when the character dies.
 
 ## Pets
 
@@ -66,8 +82,8 @@ as an SSH tunnel.
 ## From the command line
 
 `obot ctl` is a client: `obot ctl status`, `obot ctl watch`, `obot ctl walk
-X,Z` and so on; `obot help` lists the commands. It reads the same
-`OBOT_API_TOKEN`.
+X,Z`, `obot ctl goto 6437 1029`, `obot ctl goto monster wolf` and so on;
+`obot help` lists the commands. It reads the same `OBOT_API_TOKEN`.
 
 ## Not built yet
 

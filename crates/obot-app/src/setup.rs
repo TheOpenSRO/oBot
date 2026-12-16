@@ -3,11 +3,12 @@
 use std::time::Duration;
 
 use obot_core::{
-    Accept, Behaviour, Berserk, Bot, Buffs, Finder, Hunt, Loot, PartyFlags, PartyKeeper, Pets,
-    Position, Protect, Revive, Route, Stock, TimeLimit, Town, Waypoint,
+    Accept, Behaviour, Berserk, Bot, Buffs, Finder, Hunt, Loot, Orders, PartyFlags, PartyKeeper,
+    Pets, Position, Protect, Revive, Route, Stock, TimeLimit, Town, Travel, Waypoint,
 };
 use obot_link_clientless::{ClientlessLink, Session};
 
+use crate::atlas::{Atlas, Desk};
 use crate::map::{Background, MapFiles, Pathfinder};
 use crate::profile::{Profile, SkillRef};
 use crate::tables::Tables;
@@ -20,6 +21,8 @@ pub struct Setup {
     /// Lines for the person running the bot: what was read from the game
     /// files, and what could not be set up.
     pub notes: Vec<String>,
+    /// The handle of the travel, which takes orders to go somewhere.
+    pub travel: Orders,
 }
 
 /// The ids a skill's name stands for in the game files, every level of it,
@@ -367,9 +370,17 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
         }
         out.push(Box::new(revive));
     }
+    // Orders to go somewhere are taken whatever the profile says.
+    let travel = Orders::new();
+    let mut traveller = Travel::new(travel.clone());
+    if let Some(finder) = &finder {
+        traveller = traveller.finding(finder.clone());
+    }
+    out.push(Box::new(traveller));
     Setup {
         behaviours: out,
         notes,
+        travel,
     }
 }
 
@@ -378,6 +389,7 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
 pub struct Prepared {
     tables: Option<Tables>,
     behaviours: Vec<Box<dyn Behaviour>>,
+    desk: Desk,
     /// What there is to tell the person running the bot.
     pub notes: Vec<String>,
 }
@@ -458,12 +470,24 @@ pub fn prepare_with(profile: &Profile, files: GameFiles) -> Result<Prepared, Str
     };
     let setup = behaviours(profile, tables.as_ref(), finder);
     notes.extend(setup.notes);
+    let atlas = tables.as_ref().map(Atlas::from_tables).unwrap_or_default();
+    if tables.is_some() {
+        notes.push(format!(
+            "your game files put {} kind(s) of monster somewhere: orders to go where one lives are taken",
+            atlas.len()
+        ));
+    }
+    let desk = Desk {
+        orders: setup.travel.clone(),
+        atlas,
+    };
     // Before the login: a plugin that cannot be loaded should not cost one.
     let plugins = crate::plugins::load(profile, &setup.behaviours, &mut notes)?;
     let behaviours = setup.behaviours.into_iter().chain(plugins).collect();
     Ok(Prepared {
         tables,
         behaviours,
+        desk,
         notes,
     })
 }
@@ -476,6 +500,12 @@ impl Prepared {
             .as_ref()
             .map(Tables::skill_list)
             .unwrap_or_default()
+    }
+
+    /// What orders to go somewhere are given through. Take it before
+    /// [`Prepared::bot`].
+    pub fn desk(&self) -> Desk {
+        self.desk.clone()
     }
 
     /// The bot of a character that is in the world, stopped.
@@ -494,12 +524,12 @@ impl Prepared {
 /// Reads the profile's game files, connects, logs in, puts the character
 /// in the world and gives the bot its behaviours. The bot is returned
 /// stopped. The second value is what there is to tell the person running
-/// it.
+/// it; the third, what orders to go somewhere are given through.
 pub fn enter(
     profile: &Profile,
     password: &str,
     timeout: Duration,
-) -> Result<(Bot<ClientlessLink>, Vec<String>), String> {
+) -> Result<(Bot<ClientlessLink>, Vec<String>, Desk), String> {
     // Before the login: a plugin that cannot be loaded should not cost one.
     let mut prepared = prepare(profile)?;
     let mut notes = std::mem::take(&mut prepared.notes);
@@ -513,7 +543,8 @@ pub fn enter(
         "'{}' is in zone '{}' at {:.1}, {:.1}, {:.1}",
         server.character, entered.zone, entered.x, entered.y, entered.z
     ));
-    Ok((prepared.bot(link), notes))
+    let desk = prepared.desk();
+    Ok((prepared.bot(link), notes, desk))
 }
 
 /// Logs in to the server with no client and enters the world.
@@ -604,11 +635,14 @@ mod tests {
         .unwrap();
         let setup = behaviours(&profile, None, None);
         let names: Vec<&str> = setup.behaviours.iter().map(|b| b.name()).collect();
-        assert_eq!(names, ["buffs", "hunt", "loot", "revive"]);
+        // Orders to go somewhere are taken whatever the profile says.
+        assert_eq!(names, ["buffs", "hunt", "loot", "revive", "travel"]);
         // Without the game files there is nothing to say of the skills.
         assert!(setup.notes.is_empty());
 
         let bare = Profile::parse("[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n").unwrap();
-        assert!(behaviours(&bare, None, None).behaviours.is_empty());
+        let bare = behaviours(&bare, None, None);
+        let names: Vec<&str> = bare.behaviours.iter().map(|b| b.name()).collect();
+        assert_eq!(names, ["travel"]);
     }
 }

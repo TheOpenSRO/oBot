@@ -11,10 +11,12 @@ use std::rc::Rc;
 use std::sync::{mpsc, Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
-use obot_core::{Action, Behaviour, Bot, EntityId, GameEvent, GameLink, Lane, StepReport, World};
+use obot_core::{
+    Action, Behaviour, Bot, EntityId, GameEvent, GameLink, Lane, Orders, StepReport, World,
+};
 use tokio::sync::{broadcast, oneshot};
 
-use crate::convert;
+use crate::convert::{self, Destination};
 use crate::pb;
 use crate::pb::event::Event as E;
 
@@ -39,7 +41,12 @@ pub(crate) enum Command {
     Start,
     Stop,
     Act(Action),
+    Travel(Destination),
 }
+
+/// What carries out orders to go somewhere: answers what the order was
+/// taken as, or why it was refused.
+type Traveller = Box<dyn FnMut(&Destination) -> Result<String, String>>;
 
 /// Why the bot did not do what was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,8 +57,9 @@ pub(crate) enum AskError {
     Refused(String),
 }
 
-/// Where a caller is answered: done, or the link's refusal.
-type Reply = oneshot::Sender<Result<(), String>>;
+/// Where a caller is answered: done, with what there is to say, or the
+/// refusal.
+type Reply = oneshot::Sender<Result<String, String>>;
 
 struct Ask {
     command: Command,
@@ -94,6 +102,7 @@ pub fn hub() -> (Hub, Pump) {
         entities_at: None,
         first: true,
         answers: Vec::new(),
+        travel: None,
     };
     (hub, pump)
 }
@@ -127,7 +136,7 @@ impl Hub {
 
     /// Asks the bot for something and waits until it has done it and the
     /// hub shows what came of it.
-    pub(crate) async fn ask(&self, command: Command) -> Result<(), AskError> {
+    pub(crate) async fn ask(&self, command: Command) -> Result<String, AskError> {
         let (reply, answer) = oneshot::channel();
         self.0
             .asks
@@ -136,7 +145,7 @@ impl Hub {
             .send(Ask { command, reply })
             .map_err(|_| AskError::Gone)?;
         match tokio::time::timeout(ANSWER_WITHIN, answer).await {
-            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Ok(said))) => Ok(said),
             Ok(Ok(Err(why))) => Err(AskError::Refused(why)),
             _ => Err(AskError::Gone),
         }
@@ -184,7 +193,9 @@ pub struct Pump {
     /// Nothing was put into the hub yet.
     first: bool,
     /// The callers to answer once the hub shows what came of their asks.
-    answers: Vec<(Reply, Result<(), String>)>,
+    answers: Vec<(Reply, Result<String, String>)>,
+    /// Where orders to go somewhere go, and how they went is read.
+    travel: Option<(Orders, Traveller)>,
 }
 
 /// A status without the parts that change all the time while nothing
@@ -204,6 +215,17 @@ impl Pump {
         bot.add_behaviour(Box::new(Tap(Rc::clone(&self.seen))));
     }
 
+    /// Takes orders to go somewhere: `order` carries them out, and how the
+    /// last went is read from `orders` into the status. Without this they
+    /// are refused.
+    pub fn travelling(
+        &mut self,
+        orders: Orders,
+        order: impl FnMut(&Destination) -> Result<String, String> + 'static,
+    ) {
+        self.travel = Some((orders, Box::new(order)));
+    }
+
     /// Carries out what callers asked since the last step. They are
     /// answered by [`Pump::after_step`].
     pub fn before_step<L: GameLink>(&mut self, bot: &mut Bot<L>) {
@@ -211,13 +233,21 @@ impl Pump {
             let result = match ask.command {
                 Command::Start => {
                     bot.start();
-                    Ok(())
+                    Ok(String::new())
                 }
                 Command::Stop => {
                     bot.stop();
-                    Ok(())
+                    Ok(String::new())
                 }
-                Command::Act(action) => bot.link_mut().act(action).map_err(|e| e.to_string()),
+                Command::Act(action) => bot
+                    .link_mut()
+                    .act(action)
+                    .map(|()| String::new())
+                    .map_err(|e| e.to_string()),
+                Command::Travel(to) => match &mut self.travel {
+                    Some((_, order)) => order(&to),
+                    None => Err("this bot takes no orders to go somewhere".to_owned()),
+                },
             };
             self.answers.push((ask.reply, result));
         }
@@ -286,7 +316,10 @@ impl Pump {
             .into_iter()
             .filter(|name| *name != TAP)
             .collect();
-        let status = convert::status(world, bot.state(), &names, now);
+        let mut status = convert::status(world, bot.state(), &names, now);
+        if let Some((orders, _)) = &self.travel {
+            orders.journey().words().clone_into(&mut status.travel);
+        }
         let quiet = still(status.clone());
         if placed || self.told.as_ref() != Some(&quiet) {
             self.told = Some(quiet);
@@ -482,6 +515,62 @@ mod tests {
         assert_eq!(asking.join().unwrap(), i32::from(pb::RunState::Running));
         assert_eq!(bot.state(), RunState::Running);
         assert_eq!(bot.link().actions(), [walk]);
+    }
+
+    #[test]
+    fn orders_to_go_somewhere_are_carried_out_and_told_in_the_status() {
+        let (hub, mut pump) = hub();
+        let mut bot = Bot::new(LoopbackLink::new());
+        pump.attach(&mut bot);
+        step(&mut pump, &mut bot, entered(), 0);
+        assert_eq!(hub.status().travel, "");
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let ask = |hub: &Hub, pump: &mut Pump, bot: &mut Bot<LoopbackLink>, to: Destination| {
+            let asker = hub.clone();
+            let runtime = &runtime;
+            std::thread::scope(|scope| {
+                let asking = scope.spawn(move || runtime.block_on(asker.ask(Command::Travel(to))));
+                let mut ms = 20;
+                while !asking.is_finished() {
+                    step(pump, bot, vec![], ms);
+                    ms += 20;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                asking.join().unwrap()
+            })
+        };
+        let to = Destination::Place { x: 1.0, y: 2.0 };
+        assert_eq!(
+            ask(&hub, &mut pump, &mut bot, to.clone()),
+            Err(AskError::Refused(
+                "this bot takes no orders to go somewhere".to_owned()
+            ))
+        );
+
+        let orders = Orders::new();
+        let given = orders.clone();
+        pump.travelling(orders, move |to| match to {
+            Destination::Monster(name) => Err(format!("no {name}")),
+            _ => {
+                given.go(obot_core::Goal::Place { x: 1.0, y: 2.0 });
+                Ok("going".to_owned())
+            }
+        });
+        assert_eq!(ask(&hub, &mut pump, &mut bot, to), Ok("going".to_owned()));
+        assert_eq!(hub.status().travel, "on the way");
+        assert_eq!(
+            ask(
+                &hub,
+                &mut pump,
+                &mut bot,
+                Destination::Monster("Wolf".to_owned())
+            ),
+            Err(AskError::Refused("no Wolf".to_owned()))
+        );
     }
 
     #[test]

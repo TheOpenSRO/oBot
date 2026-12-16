@@ -6,7 +6,7 @@ use std::process::{Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use obot_api::{Token, DEFAULT_LISTEN};
+use obot_api::{Destination, Token, DEFAULT_LISTEN};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
@@ -125,12 +125,20 @@ pub(crate) fn serve(args: &[String]) -> Result<(), String> {
         .block_on(TcpListener::bind(addr))
         .map_err(|e| format!("the API cannot listen on {addr}: {e}"))?;
 
-    let (mut bot, notes) = obot_app::enter(&args.profile, &password, args.timeout)?;
+    let (mut bot, notes, desk) = obot_app::enter(&args.profile, &password, args.timeout)?;
     for note in notes {
         println!("{note}");
     }
     let (hub, mut pump) = obot_api::hub();
     pump.attach(&mut bot);
+    pump.travelling(desk.orders.clone(), move |to| match to {
+        Destination::Place { x, y } => Ok(desk.go_to(*x, *y)),
+        Destination::Monster(name) => desk.go_to_monster(name),
+        Destination::Stop => {
+            desk.stop();
+            Ok("stopping".to_owned())
+        }
+    });
     let (stop, stopped) = oneshot::channel::<()>();
     let server = runtime.spawn(obot_api::serve(listener, hub, token, async {
         let _ = stopped.await;

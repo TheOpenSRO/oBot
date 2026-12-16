@@ -49,6 +49,7 @@ out: OpenSRO supports the bot directly.
 - [ ] Walk script from town to the area; record a script by walking it
 - [ ] Path finding on the navmesh: around obstacles, to items behind obstacles, between towns through teleports. **Built:** around obstacles and over walkable objects within a zone, for the way home, the way to an NPC and the way to the monster chosen; across the whole map, by a corridor over the ground's own cells walked by the server's rule. On 200 places picked at random over a 35,000 by 18,000 stretch of the map that a walk from Jangan reaches, it found a way to 197, in 1.7 s on average. Not built: to items, teleports
 - [ ] Stuck handling: step back, then return. **Built:** a monster no way leads to, a walk to it that sticks, or one that takes no blow for 20 s while it does not strike back, is left alone for 60 s. Not built: stepping back
+- [ ] Go to a place or to a monster on command. **Built:** `Travel` over the API and `obot ctl goto`: to the game's X and Y, or to where a kind of monster lives, by the name the game shows or its code name, from the places your game files put it at (`npcpos.txt`), the nearest first, until one is in view; the way is found across the whole map. Not built: in the game's Macro window; not yet tried against a running server
 - [ ] Ride to the area; remount where riding is allowed
 - [ ] Equip better items as they drop
 - [ ] Reverse return after death or after a town visit

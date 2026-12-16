@@ -36,6 +36,7 @@ pub mod revive;
 pub mod route;
 pub mod time_limit;
 pub mod town;
+pub mod travel;
 pub mod world;
 
 pub use behaviour::{Behaviour, Lane};
@@ -55,6 +56,7 @@ pub use revive::Revive;
 pub use route::{Finder, Found, Route, WayFinder, Waypoint};
 pub use time_limit::TimeLimit;
 pub use town::{Stock, Town};
+pub use travel::{Goal, Journey, Orders, Travel};
 pub use world::Buff;
 pub use world::{
     Entity, EntityId, EntityKind, Gauge, GroundItem, IdSpace, Invitation, ItemStack, Party,

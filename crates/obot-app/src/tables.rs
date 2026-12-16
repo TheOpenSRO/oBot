@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use obot_data::{Media, ObjectTable, SkillRow, SkillTable};
+use obot_data::{Media, ObjectTable, SkillRow, SkillTable, SpawnPlace};
 use obot_link_clientless::spawn::RefTypes;
 
 /// The object and item tables of the player's own game files, as the link
@@ -20,6 +20,12 @@ pub struct Tables {
     /// The names of skills, by key; empty when the table could not be
     /// read.
     pub skill_names: BTreeMap<String, String>,
+    /// The places monsters and NPCs are put at; empty when the table could
+    /// not be read.
+    pub places: Vec<SpawnPlace>,
+    /// The names of objects, by key: what the game shows a monster as.
+    /// Empty when the table could not be read.
+    pub object_names: BTreeMap<String, String>,
 }
 
 impl Tables {
@@ -34,12 +40,20 @@ impl Tables {
         };
         // Without the names a skill is known by its id and code name.
         let skill_names = media.skill_names().unwrap_or_default();
+        // Without them nobody is sent where a kind of monster lives.
+        let places = media
+            .spawn_places()
+            .map(|(places, _)| places)
+            .unwrap_or_default();
+        let object_names = media.object_names().unwrap_or_default();
         Ok(Tables {
             objects,
             items,
             skills,
             skills_problem,
             skill_names,
+            places,
+            object_names,
         })
     }
 }
@@ -242,6 +256,7 @@ mod tests {
         ObjectRow {
             id,
             code_name: format!("ITEM_{id}"),
+            name_key: String::new(),
             type_ids,
             rarity,
             class,
@@ -268,6 +283,8 @@ mod tests {
             skills: None,
             skills_problem: None,
             skill_names: BTreeMap::new(),
+            places: Vec::new(),
+            object_names: BTreeMap::new(),
         };
         let left = |leave: &[ItemKind], degree, seals| tables.items_left(leave, degree, seals);
         assert_eq!(left(&[], 0, true), Vec::<i64>::new());
@@ -304,6 +321,8 @@ mod tests {
             skills: None,
             skills_problem: None,
             skill_names: BTreeMap::new(),
+            places: Vec::new(),
+            object_names: BTreeMap::new(),
         };
         assert_eq!(tables.return_scrolls(), [61, 3769]);
     }
@@ -335,6 +354,8 @@ mod tests {
             skills: Some(skills),
             skills_problem: None,
             skill_names: [("SN_A".to_owned(), "Wind Cut".to_owned())].into(),
+            places: Vec::new(),
+            object_names: BTreeMap::new(),
         };
         assert_eq!(tables.skills_named("wind cut"), [12, 11, 10]);
         assert_eq!(tables.skills_named(" Wind Cut "), [12, 11, 10]);

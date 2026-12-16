@@ -237,6 +237,40 @@ pub fn status(world: &World, state: RunState, behaviours: &[&str], now: Duration
         party: world.party().map(party),
         invitation: world.invitation().map(invitation),
         pets: world.pets().map(pet).collect(),
+        travel: String::new(),
+    }
+}
+
+/// Where the character is sent by [`crate::pb::TravelRequest`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Destination {
+    /// The game's X and Y.
+    Place {
+        /// The X.
+        x: f32,
+        /// The Y.
+        y: f32,
+    },
+    /// Where a kind of monster lives, by its name.
+    Monster(String),
+    /// Nowhere: stop going.
+    Stop,
+}
+
+/// An order to go somewhere, from the schema.
+pub fn destination_from(request: &pb::TravelRequest) -> Result<Destination, String> {
+    use pb::travel_request::To;
+    match &request.to {
+        Some(To::Place(p)) if p.x.is_finite() && p.y.is_finite() => {
+            Ok(Destination::Place { x: p.x, y: p.y })
+        }
+        Some(To::Place(_)) => Err("a place needs a finite X and Y".to_owned()),
+        Some(To::Monster(name)) if !name.trim().is_empty() => {
+            Ok(Destination::Monster(name.trim().to_owned()))
+        }
+        Some(To::Monster(_)) => Err("a monster needs its name".to_owned()),
+        Some(To::Stop(_)) => Ok(Destination::Stop),
+        None => Err("say where to go, or to stop".to_owned()),
     }
 }
 

@@ -28,6 +28,11 @@ service Bot {
   rpc Act(ActRequest) returns (ActResponse);
   // Everything that happens, from the moment of the call on.
   rpc WatchEvents(WatchEventsRequest) returns (stream Event);
+  // Sends the character somewhere: to a place, or where a kind of monster
+  // lives; or stops it going. While it goes the bot does nothing else by
+  // itself. Answers with what the order was taken as; the status tells how
+  // it goes.
+  rpc Travel(TravelRequest) returns (TravelResponse);
 }
 
 message GetStatusRequest {}
@@ -37,6 +42,30 @@ message GetInventoryRequest {}
 message ListEntitiesRequest {}
 message WatchEventsRequest {}
 message ActResponse {}
+
+// A place by the game's own X and Y, those its minimap shows.
+message MapPoint {
+  float x = 1;
+  float y = 2;
+}
+
+message StopTravel {}
+
+message TravelRequest {
+  oneof to {
+    MapPoint place = 1;
+    // A monster's name, or a part of its code name, in any case. The
+    // character goes to the nearest place the game puts that kind at,
+    // then to the next, until one is in view, and then to it.
+    string monster = 2;
+    StopTravel stop = 3;
+  }
+}
+
+message TravelResponse {
+  // What the order was taken as, in words.
+  string said = 1;
+}
 
 // A point in the world.
 message Position {
@@ -111,6 +140,9 @@ message Status {
   optional PartyInvitation invitation = 19;
   // The character's pets and transports that are out.
   repeated Pet pets = 20;
+  // How the last order to go somewhere went, in words. Empty when the bot
+  // takes no such orders.
+  string travel = 21;
 }
 
 enum PetKind {

@@ -44,6 +44,7 @@ pub mod pb {
 
 #[cfg(feature = "rpc")]
 pub use client::{connect, Client};
+pub use convert::Destination;
 #[cfg(feature = "rpc")]
 pub use hub::{hub, Hub, Pump};
 #[cfg(feature = "rpc")]

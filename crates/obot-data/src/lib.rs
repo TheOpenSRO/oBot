@@ -58,6 +58,58 @@ pub fn name_table(file: &str, data: &[u8]) -> Result<BTreeMap<String, String>, D
 }
 
 use opensro_native::core::pk2::Archive;
+
+/// The name table of objects: monsters, NPCs, places.
+pub const OBJECT_NAMES: &str = "textdata_object.txt";
+
+/// The table of the places monsters and NPCs are put at.
+pub const SPAWN_PLACES: &str = "npcpos.txt";
+
+/// A place an object is put at, from [`SPAWN_PLACES`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpawnPlace {
+    /// The object's id, as in the object table.
+    pub object: u32,
+    /// The region's id: its x in the high byte, its y in the low.
+    pub region: u16,
+    /// The x, the height and the z, in the region's own coordinates.
+    pub x: f32,
+    /// See `x`.
+    pub y: f32,
+    /// See `x`.
+    pub z: f32,
+}
+
+/// Reads the table of places: each row an object's id, a region's id, and
+/// the x, height and z in the region's own coordinates, as OpenSRO's
+/// `docs/WORLD_ISSUES.md` describes the table (every row five columns, no
+/// facing) and its server spawns NPCs from it (`server/cmd/server/npcs.go`).
+/// Rows that are not so are left out and counted.
+pub fn spawn_places(file: &str, data: &[u8]) -> Result<(Vec<SpawnPlace>, usize), DataError> {
+    let mut places = Vec::new();
+    let mut skipped = 0;
+    for cols in rows(file, data)? {
+        let col = |i: usize| cols.get(i).map(|c| tables::strip(c));
+        let place = (|| {
+            Some(SpawnPlace {
+                object: col(0)?.parse().ok()?,
+                // Written signed: a dungeon's, whose x has its high bit
+                // set, is negative. Its low 16 bits are the id, as
+                // OpenSRO's client reads them (`npc/npc_table_reader.gd`).
+                region: u16::try_from(col(1)?.parse::<i32>().ok()? & 0xffff).ok()?,
+                x: col(2)?.parse().ok()?,
+                y: col(3)?.parse().ok()?,
+                z: col(4)?.parse().ok()?,
+            })
+        })();
+        match place {
+            Some(place) => places.push(place),
+            None if cols.iter().all(|c| tables::strip(c).is_empty()) => {}
+            None => skipped += 1,
+        }
+    }
+    Ok((places, skipped))
+}
 use opensro_native::core::tables;
 
 /// The folder of the text tables inside `Media.pk2` (OpenSRO's client,
@@ -79,6 +131,12 @@ pub const ITEM_INDEX: &str = "itemdata.txt";
 const COL_ID: usize = 1;
 const COL_CODE_NAME: usize = 2;
 const COL_TYPE_ID1: usize = 9;
+/// The key of the row's name in [`OBJECT_NAMES`], `_RefObjCommon` column 5
+/// (OpenSRO's `server/cmd/export-refdata`, `tbName`: "the name string id
+/// (SN_NPC_*) at 5", in the prefix every object row shares; its server
+/// names a monster by that key's text, `server/cmd/server/main.go`,
+/// `monsterSpecs`).
+const COL_NAME_KEY: usize = 5;
 /// The rarity, `_RefObjCommon` column 15 (OpenSRO's
 /// `server/cmd/export-refdata`, `fRarity`).
 const COL_RARITY: usize = 15;
@@ -137,6 +195,9 @@ pub struct ObjectRow {
     pub id: u32,
     /// The row's code name.
     pub code_name: String,
+    /// The key of its name in [`OBJECT_NAMES`], column 5; empty when the
+    /// row has none.
+    pub name_key: String,
     /// The four type ids, in the table's order.
     pub type_ids: [u8; 4],
     /// The rarity, column 15. For an item, in OpenSRO's server code
@@ -200,6 +261,10 @@ impl ObjectTable {
                     let row = ObjectRow {
                         id,
                         code_name: code_name.to_owned(),
+                        name_key: cols
+                            .get(COL_NAME_KEY)
+                            .map(|text| tables::strip(text).to_owned())
+                            .unwrap_or_default(),
                         type_ids,
                         rarity: u8::try_from(small(COL_RARITY)).unwrap_or(0),
                         class: if type_ids[0] == 3 {
@@ -399,6 +464,16 @@ impl Media {
         Ok((table, parts))
     }
 
+    /// The places monsters and NPCs are put at. See [`spawn_places`].
+    pub fn spawn_places(&self) -> Result<(Vec<SpawnPlace>, usize), DataError> {
+        spawn_places(SPAWN_PLACES, &self.text_table(SPAWN_PLACES)?)
+    }
+
+    /// The names of objects, by key. See [`name_table`].
+    pub fn object_names(&self) -> Result<BTreeMap<String, String>, DataError> {
+        name_table(OBJECT_NAMES, &self.text_table(OBJECT_NAMES)?)
+    }
+
     /// The names of skills and equipment, by key. See [`name_table`].
     pub fn skill_names(&self) -> Result<BTreeMap<String, String>, DataError> {
         name_table(SKILL_NAMES, &self.text_table(SKILL_NAMES)?)
@@ -519,6 +594,7 @@ mod tests {
             Some(&ObjectRow {
                 id: 100,
                 code_name: "OBJ_ONE".to_owned(),
+                name_key: "SN_X".to_owned(),
                 type_ids: [1, 2, 2, 0],
                 rarity: 0,
                 class: 0,
@@ -714,5 +790,41 @@ mod tests {
         let result = Media::open(path.to_str().unwrap());
         let _ = std::fs::remove_file(&path);
         assert!(matches!(result, Err(DataError::Open(_))));
+    }
+
+    #[test]
+    fn reads_the_places_objects_are_put_at() {
+        let data = utf16(
+            "2023\t25257\t659.5\t0.0\t981.25\r\n\r\nnot\ta\trow\r\n2030\t25000\t10\t-1.5\t20\r\n1971\t-32767\t605.5\t-9.5\t202.5\r\n",
+        );
+        let (places, skipped) = spawn_places(SPAWN_PLACES, &data).unwrap();
+        assert_eq!(skipped, 1);
+        assert_eq!(
+            places,
+            [
+                SpawnPlace {
+                    object: 2023,
+                    region: 25257,
+                    x: 659.5,
+                    y: 0.0,
+                    z: 981.25
+                },
+                SpawnPlace {
+                    object: 2030,
+                    region: 25000,
+                    x: 10.0,
+                    y: -1.5,
+                    z: 20.0
+                },
+                // A dungeon's region: x 128, y 1.
+                SpawnPlace {
+                    object: 1971,
+                    region: 0x8001,
+                    x: 605.5,
+                    y: -9.5,
+                    z: 202.5
+                },
+            ]
+        );
     }
 }

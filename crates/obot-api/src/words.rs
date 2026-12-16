@@ -192,6 +192,9 @@ pub fn status_words(s: &pb::Status) -> String {
     for pet in &s.pets {
         words += &format!("; {} is out", pet_words(pet));
     }
+    if !s.travel.is_empty() {
+        words += &format!("; going somewhere: {}", s.travel);
+    }
     words
 }
 

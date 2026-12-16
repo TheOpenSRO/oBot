@@ -37,7 +37,7 @@ struct Service {
 // The error every handler returns is tonic's, and its size is tonic's.
 #[allow(clippy::result_large_err)]
 impl Service {
-    async fn ask(&self, command: Command) -> Result<(), Status> {
+    async fn ask(&self, command: Command) -> Result<String, Status> {
         self.hub.ask(command).await.map_err(|e| match e {
             AskError::Gone => Status::unavailable("the bot did not answer"),
             AskError::Refused(why) => Status::failed_precondition(why),
@@ -87,6 +87,15 @@ impl Bot for Service {
         let action = convert::action_from(request.get_ref()).map_err(Status::invalid_argument)?;
         self.ask(Command::Act(action)).await?;
         Ok(Response::new(pb::ActResponse {}))
+    }
+
+    async fn travel(
+        &self,
+        request: Request<pb::TravelRequest>,
+    ) -> Result<Response<pb::TravelResponse>, Status> {
+        let to = convert::destination_from(request.get_ref()).map_err(Status::invalid_argument)?;
+        let said = self.ask(Command::Travel(to)).await?;
+        Ok(Response::new(pb::TravelResponse { said }))
     }
 
     type WatchEventsStream = Pin<Box<dyn Stream<Item = Result<pb::Event, Status>> + Send>>;

@@ -22,6 +22,19 @@ enum Ask {
     /// Walk to this x and z, at the height the character is at.
     Walk(f32, f32),
     Act(pb::ActRequest),
+    Travel(pb::TravelRequest),
+}
+
+fn travel(to: pb::travel_request::To) -> Ask {
+    Ask::Travel(pb::TravelRequest { to: Some(to) })
+}
+
+/// A number of the game's X or Y.
+fn map_number(what: &str, text: &str) -> Result<f32, String> {
+    text.parse::<f32>()
+        .ok()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| format!("goto takes the game's X and Y, not '{text}' for its {what}"))
 }
 
 fn act(action: A) -> Ask {
@@ -107,6 +120,14 @@ impl Ask {
                 Ok(Ask::Walk(x, z))
             }
             ["halt"] => Ok(act(A::StopWalking(pb::StopWalking {}))),
+            ["goto", "stop"] => Ok(travel(pb::travel_request::To::Stop(pb::StopTravel {}))),
+            ["goto", "monster", name @ ..] if !name.is_empty() => {
+                Ok(travel(pb::travel_request::To::Monster(name.join(" "))))
+            }
+            ["goto", x, y] => Ok(travel(pb::travel_request::To::Place(pb::MapPoint {
+                x: map_number("X", x)?,
+                y: map_number("Y", y)?,
+            }))),
             ["attack", monster_id] => Ok(act(A::Attack(monster(id("attack", monster_id)?)))),
             ["pickup", item] => Ok(act(A::PickUp(pb::EntityId {
                 space: pb::IdSpace::GroundItem.into(),
@@ -265,6 +286,10 @@ async fn carry_out(ask: Ask, client: &mut Client) -> Result<(), String> {
             client.act(request).await.map_err(refusal)?;
             println!("asked: {asked}");
         }
+        Ask::Travel(request) => {
+            let said = client.travel(request).await.map_err(refusal)?;
+            println!("{}", said.into_inner().said);
+        }
     }
     Ok(())
 }
@@ -333,6 +358,36 @@ mod tests {
             &["party", "form", "9", "gold"],
             &["party", "invite", "Ann"],
             &["party"],
+        ] {
+            assert!(Ask::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn reads_the_orders_to_go_somewhere() {
+        use pb::travel_request::To;
+        let to = |args: &[&str]| match Ask::parse(args) {
+            Ok(Ask::Travel(request)) => request.to,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            to(&["goto", "6437", "-1029.5"]),
+            Some(To::Place(pb::MapPoint {
+                x: 6437.0,
+                y: -1029.5
+            }))
+        );
+        assert_eq!(
+            to(&["goto", "monster", "Old", "Wolf"]),
+            Some(To::Monster("Old Wolf".to_owned()))
+        );
+        assert_eq!(to(&["goto", "stop"]), Some(To::Stop(pb::StopTravel {})));
+        for bad in [
+            &["goto"][..],
+            &["goto", "monster"],
+            &["goto", "1"],
+            &["goto", "x", "2"],
+            &["goto", "1", "inf"],
         ] {
             assert!(Ask::parse(bad).is_err(), "{bad:?}");
         }

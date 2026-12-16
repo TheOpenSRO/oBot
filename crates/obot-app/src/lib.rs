@@ -8,6 +8,7 @@
 //! - [`narrate`]: what a bot meets and does, in words.
 //! - [`device`]: the device id a bot tells the server.
 
+pub mod atlas;
 pub mod device;
 pub mod map;
 pub mod narrate;
@@ -17,6 +18,7 @@ pub mod setup;
 pub mod stats;
 pub mod tables;
 
+pub use atlas::{Atlas, Desk};
 pub use profile::Profile;
 pub use setup::{
     behaviours, enter, prepare, prepare_with, read_game_files, GameFiles, Prepared, Setup,

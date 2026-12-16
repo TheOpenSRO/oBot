@@ -43,6 +43,20 @@ pub fn from_game(frame: &str, x: f32, y: f32) -> Option<(f32, f32)> {
     ))
 }
 
+/// The minimap's X and Y of a point of a region in the region's own
+/// coordinates, `x` and `z`, as the game's tables give places: the region
+/// is told by its id, its x in the high byte and its y in the low. `None`
+/// for a dungeon's region.
+pub fn from_region(region: u16, x: f32, z: f32) -> Option<(f32, f32)> {
+    let (rx, ry) = (f32::from(region >> 8), f32::from(region & 0xff));
+    (rx < 128.0).then(|| {
+        (
+            (ry - 135.0) * 192.0 + x / GAME_UNIT,
+            (rx - 92.0) * 192.0 + z / GAME_UNIT,
+        )
+    })
+}
+
 /// The minimap's X and Y of the point `x`, `z` of the frame `frame`.
 pub fn to_game(frame: &str, x: f32, z: f32) -> Option<(f32, f32)> {
     let (fx, fy) = frame_region(frame)?;
@@ -74,5 +88,21 @@ mod tests {
         assert_eq!(from_game("128/1", 1.0, 1.0), None);
         assert_eq!(to_game("128/1", 1.0, 1.0), None);
         assert_eq!(from_game("300/1", 1.0, 1.0), None);
+    }
+
+    #[test]
+    fn places_a_point_of_a_region_as_the_minimap_does() {
+        // The client's own test again: region 97/168, local (1010, 690),
+        // is X 6437, Y 1029.
+        assert_eq!(
+            from_region((97 << 8) | 168, 1010.0, 690.0),
+            Some((6437.0, 1029.0))
+        );
+        assert_eq!(
+            from_region((98 << 8) | 168, 960.0, 320.0),
+            Some((6432.0, 1184.0))
+        );
+        // A dungeon's region has no such place.
+        assert_eq!(from_region((128 << 8) | 1, 1.0, 1.0), None);
     }
 }
