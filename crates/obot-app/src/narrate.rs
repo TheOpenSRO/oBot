@@ -52,6 +52,14 @@ impl Behaviour for Narrator {
     fn on_event(&mut self, world: &World, event: &GameEvent) {
         match event {
             GameEvent::ExpGained { exp } => say!(self, "earned {exp} experience"),
+            GameEvent::WornDurability(list) => match world.most_worn() {
+                Some((slot, left)) => say!(
+                    self,
+                    "{} worn item(s) wear; the most worn, in slot {slot}, has {left}% of its durability",
+                    list.len()
+                ),
+                None => say!(self, "no worn item wears"),
+            },
             GameEvent::Struck { by, damage } => {
                 say!(
                     self,

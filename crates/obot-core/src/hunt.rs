@@ -75,6 +75,13 @@ pub const NO_BLOW_GIVE_UP: Duration = Duration::from_secs(20);
 /// way is looked for again.
 const REPLAN: f32 = 15.0;
 
+/// How long a target the server found too far, and that is walking, is let
+/// come before it is asked for again. OpenSRO's server refuses an attack
+/// from out of reach and tells where it has the monster
+/// (`server/internal/session/combat.go`, `resyncMonster`); a monster
+/// walking to the character comes into reach by itself. oBot's own choice.
+pub const TOO_FAR_WAIT: Duration = Duration::from_secs(3);
+
 /// How long a monster seen in somebody else's fight is left to them after
 /// the last sign of it. The time is this behaviour's own choice.
 pub const TAKEN_MEMORY: Duration = Duration::from_secs(10);
@@ -247,6 +254,10 @@ pub struct Hunt {
     /// Since when the target is fought for: from its choice, or from the
     /// end of the walk to it.
     target_since: Option<Duration>,
+    /// The server found the target too far: heard, and when it was
+    /// noticed.
+    too_far_heard: bool,
+    too_far_at: Option<Duration>,
 }
 
 /// What the way to the target wants now.
@@ -491,6 +502,8 @@ impl Hunt {
         self.target_way = None;
         self.target_looking = None;
         self.target_since = None;
+        self.too_far_heard = false;
+        self.too_far_at = None;
     }
 
     /// Leaves the target alone a while: no way leads to it.
@@ -646,6 +659,8 @@ impl Behaviour for Hunt {
             }
             GameEvent::AttackLanded { target, .. } if Some(*target) == self.target => {
                 self.landed = true;
+                self.too_far_heard = false;
+                self.too_far_at = None;
             }
             GameEvent::Struck { by, .. } => {
                 if !self.struck_now.contains(by) {
@@ -667,7 +682,10 @@ impl Behaviour for Hunt {
                     }
                 }
             }
-            GameEvent::AttackRefused { reason, .. } => {
+            GameEvent::AttackRefused { reason, target } => {
+                if reason == "too far away" && target.is_none_or(|t| Some(t) == self.target) {
+                    self.too_far_heard = true;
+                }
                 let left = reusing_for(reason);
                 let wait = left.is_some() || WAIT_REFUSALS.contains(&reason.as_str());
                 let drop = DROP_REFUSALS.contains(&reason.as_str());
@@ -888,6 +906,24 @@ impl Behaviour for Hunt {
                     }
                     return None;
                 }
+            }
+        }
+        // Found too far while it walks: a monster coming to the character
+        // is let come, for TOO_FAR_WAIT at most, rather than asked for
+        // every second while the server refuses.
+        if std::mem::take(&mut self.too_far_heard) {
+            self.too_far_at = Some(now);
+        }
+        if let Some(at) = self.too_far_at {
+            let target = world.entity(id)?;
+            let walking = target
+                .destination
+                .is_some_and(|d| flat_distance(target.position, d) > SAME_POINT);
+            if walking
+                && flat_distance(me, target.position) > NEAR
+                && now.saturating_sub(at) < TOO_FAR_WAIT
+            {
+                return None;
             }
         }
         if self
@@ -1637,6 +1673,45 @@ mod tests {
             target: None,
             reason: reason.to_owned(),
         }
+    }
+
+    #[test]
+    fn lets_a_monster_found_too_far_come_while_it_walks() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 10.0, 0.0);
+        let mut hunt = Hunt::any();
+        assert!(matches!(
+            hunt.decide(&world, secs(0.0)),
+            Some(Action::MoveTo(_))
+        ));
+        assert_eq!(hunt.decide(&world, secs(0.1)), Some(Action::Attack(wolf)));
+        // The server has it 40 away, walking to the character.
+        let coming = GameEvent::EntityMoving {
+            id: wolf,
+            from: at(40.0, 0.0),
+            to: at(10.0, 0.0),
+        };
+        let too_far = GameEvent::AttackRefused {
+            target: Some(wolf),
+            reason: "too far away".to_owned(),
+        };
+        world.apply(&coming);
+        hunt.on_event(&world, &too_far);
+        // Not asked for again every second while it comes.
+        assert_eq!(hunt.decide(&world, secs(1.2)), None);
+        assert_eq!(hunt.decide(&world, secs(2.5)), None);
+        // Its walk over, it is asked for.
+        world.apply(&GameEvent::EntityMoved {
+            id: wolf,
+            position: at(10.0, 0.0),
+        });
+        assert_eq!(hunt.decide(&world, secs(2.6)), Some(Action::Attack(wolf)));
+        // One that keeps walking is asked for again after TOO_FAR_WAIT.
+        world.apply(&coming);
+        hunt.on_event(&world, &too_far);
+        assert_eq!(hunt.decide(&world, secs(3.7)), None);
+        assert_eq!(hunt.decide(&world, secs(6.5)), None);
+        assert_eq!(hunt.decide(&world, secs(6.8)), Some(Action::Attack(wolf)));
     }
 
     #[test]
