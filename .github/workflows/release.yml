@@ -1,0 +1,97 @@
+name: Release
+
+# A tag vX.Y.Z makes a release: the obot program, the desktop app and the
+# game's library (obot-godot) for the six targets, with the notes in
+# docs/releases/vX.Y.Z.md. AGENTS.md, "Releases", says how to make one.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: The tag is the version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag names the workspace's version, and its notes are written
+        shell: bash
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          if [ "$tag" != "v$version" ]; then echo "the tag is $tag, the workspace's version $version"; exit 1; fi
+          if [ ! -s "docs/releases/$tag.md" ]; then echo "docs/releases/$tag.md is missing"; exit 1; fi
+
+  build:
+    name: ${{ matrix.target }}
+    needs: check
+    # GitHub's runners only: a release is built where nothing is kept
+    # between runs.
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
+          - { os: macos-15, target: aarch64-apple-darwin }
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build -p obot-cli -p obot-gui -p obot-godot --release --locked --target ${{ matrix.target }}
+      - name: Package, after the program names the tag's version
+        shell: bash
+        run: |
+          t="target/${{ matrix.target }}/release"
+          tag="$GITHUB_REF_NAME"
+          name="obot-$tag-${{ matrix.target }}"
+          case "${{ matrix.target }}" in
+            *windows*) exe=.exe; lib=obot_godot.dll ;;
+            *apple*) exe=; lib=libobot_godot.dylib ;;
+            *) exe=; lib=libobot_godot.so ;;
+          esac
+          out="$("$t/obot$exe" version)"
+          echo "$out"
+          case "$out" in "obot ${tag#v} "*) ;; *) echo "expected obot ${tag#v} in: $out"; exit 1 ;; esac
+          mkdir -p "dist/$name"
+          cp "$t/obot$exe" "$t/obot-gui$exe" "$t/$lib" LICENSE README.md "dist/$name/"
+          cd dist
+          case "${{ matrix.target }}" in
+            *windows*) 7z a "$name.zip" "$name" > /dev/null ;;
+            *) tar czf "$name.tar.gz" "$name" ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum obot-* > SHA256SUMS && cat SHA256SUMS
+      - name: The release, with the notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "oBot ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md"

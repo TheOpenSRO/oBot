@@ -59,6 +59,22 @@ of them.
 | `python/` | The API for Python: the `obot` package, for plugins that are programs. |
 | `docs/` | Architecture and the feature checklist. |
 
+## Releases
+
+The version is the workspace's (`Cargo.toml`, `[workspace.package]`): the
+programs print it (`obot version`) and the game's library tells it to the
+game (`OBotEmbedded.version()`), so the game shows the library's own. Every
+commit OpenSRO ships (its `native/obot.pin`) is a release:
+
+1. Raise the version in `Cargo.toml` and let `cargo build` write it into
+   `Cargo.lock`.
+2. Write `docs/releases/vX.Y.Z.md`: what changed, in words a player reads.
+3. Commit, run the gates, push `dev`, and wait for CI on all six targets.
+4. `git tag -s vX.Y.Z -m "oBot X.Y.Z"` on that commit and push the tag. The
+   Release workflow checks that the tag is the version, builds `obot`,
+   `obot-gui` and the library for the six targets, and publishes them with
+   the notes and their checksums.
+
 ## Changes that belong in OpenSRO
 
 When the bot needs something from the game (an event the client does not
