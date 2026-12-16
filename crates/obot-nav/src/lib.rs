@@ -901,12 +901,6 @@ fn route<R: Regions>(
     None
 }
 
-/// How far above or below the height a walker last gave the server takes
-/// a walk's height, past the ground distance (OpenSRO's
-/// `server/internal/session/destmove.go`, `claimHeight`, and
-/// `server/internal/world/claim.go`, `HeightAllows`).
-const CLAIM_HEIGHT: f64 = 100.0;
-
 /// How near a later point of a way must come to an earlier one for the
 /// part between to be a loop ([`cut_loops`]): a tile. oBot's own.
 const LOOP: f64 = 20.0;
@@ -955,37 +949,11 @@ pub fn find_path<R: Regions>(
     // The walker stands on the surface nearest the height it was told,
     // which is where OpenSRO's server stands an arrival; a height told
     // from elsewhere, such as a return point's, need not be a surface.
-    let (stands, above) = match height {
-        Some(told) => {
-            let stands = region.surface_at(lx, lz, f64::from(told)).0;
-            let top = region.landing_height_at(lx, lz);
-            let other =
-                (top - stands).abs() > LEVEL && (top - f64::from(told)).abs() <= CLAIM_HEIGHT;
-            (stands, other.then_some(top))
-        }
-        None => (region.landing_height_at(lx, lz), None),
+    let stands = match height {
+        Some(told) => region.surface_at(lx, lz, f64::from(told)).0,
+        None => region.landing_height_at(lx, lz),
     };
-    // No way from the surface told: from the one above it, when the server
-    // takes a walk asked from the height told up onto it. OpenSRO's server
-    // and oBot's meshes need not agree on which of two surfaces a walker
-    // that came in from the side stands on.
-    match find_from(regions, frame, (sx, stands, sz), to) {
-        Err(NoPath::NotFound) => match above {
-            Some(top) => find_from(regions, frame, (sx, top, sz), to),
-            None => Err(NoPath::NotFound),
-        },
-        found => found,
-    }
-}
-
-/// [`find_path`] from `start`, a place on a surface.
-fn find_from<R: Regions>(
-    regions: &mut R,
-    frame: Frame,
-    start: Place,
-    to: (f32, f32),
-) -> Result<Vec<(f32, f32)>, NoPath> {
-    let goal = (f64::from(to.0), f64::from(to.1));
+    let start = (sx, stands, sz);
     if walk(regions, frame, start, goal).free() {
         return leave_room(regions, frame, start, vec![to], to);
     }
