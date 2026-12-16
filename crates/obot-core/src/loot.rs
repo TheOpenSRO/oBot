@@ -38,8 +38,9 @@ pub const REACH: f32 = 8.0;
 const WALK_PATIENCE: Duration = Duration::from_secs(2);
 
 /// How far the walk the world shows may end from the item and still be the
-/// walk to it, in world units.
-const SAME_POINT: f32 = 1.0;
+/// walk to it, in world units: as far as the wire's truncation of the
+/// point asked moves it ([`crate::route::SENT_OFF`]).
+const SAME_POINT: f32 = crate::route::SENT_OFF;
 
 /// How long to try for one item before leaving it.
 pub const GIVE_UP: Duration = Duration::from_secs(20);

@@ -459,7 +459,7 @@ impl Hunt {
         }
         let shown = world
             .destination()
-            .is_some_and(|d| flat_distance(d, centre) <= SAME_POINT);
+            .is_some_and(|d| flat_distance(d, centre) <= crate::route::SENT_OFF);
         let due = self
             .home_asked_at
             .is_none_or(|at| !shown && now.saturating_sub(at) >= HOME_RETRY);

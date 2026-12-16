@@ -30,9 +30,17 @@ pub const JOIN_WITHIN: f32 = 150.0;
 /// How near a point of a given route counts as reached.
 pub const REACHED: f32 = 8.0;
 
-/// How near a point of a found way counts as reached. A found way's next
-/// walk is free from the point itself, not from somewhere short of it.
-pub const FOUND_REACHED: f32 = 1.0;
+/// How far from the point asked the destination the server walks to may
+/// be: the wire carries a destination's coordinates as whole units,
+/// truncated, and OpenSRO's server walks to that (`server/internal/
+/// session/destmove.go`: up to 1.42 away).
+pub const SENT_OFF: f32 = 1.5;
+
+/// How near a point of a found way counts as reached: where the server
+/// walks to, for the point ([`SENT_OFF`]). A found way's next walk is free
+/// from around the point (`obot_nav::find_path`), not from somewhere
+/// farther short of it.
+pub const FOUND_REACHED: f32 = SENT_OFF;
 
 /// How near a point a character that stopped short of it, and comes no
 /// nearer in five seconds, counts as there: OpenSRO's server takes no new
@@ -311,7 +319,7 @@ impl Trip {
             self.part = Some((self.next, part, height));
             let shown = world
                 .destination()
-                .is_some_and(|d| flat_distance(d, part) <= 1.0);
+                .is_some_and(|d| flat_distance(d, part) <= SENT_OFF);
             let due = new_part
                 || self
                     .asked_at
@@ -773,9 +781,9 @@ mod tests {
             trip.step(&world, world.position().unwrap(), secs(0.0)),
             Leg::Walk(Action::MoveTo(at(100.0, 0.0)))
         );
-        // Stopped a little over a unit short, and no nearer: asked again,
-        // then, after the retry, the next point.
-        let short = at(98.9, 0.6);
+        // Stopped a little over the wire's truncation short, and no
+        // nearer: asked again, then, after the retry, the next point.
+        let short = at(98.0, 0.9);
         world.apply(&GameEvent::SelfMoved { position: short });
         assert_eq!(trip.step(&world, short, secs(1.0)), Leg::Wait);
         assert_eq!(
