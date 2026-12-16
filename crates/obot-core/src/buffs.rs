@@ -16,7 +16,7 @@
 use std::time::Duration;
 
 use crate::behaviour::{Behaviour, Lane};
-use crate::hunt::DROP_REFUSALS;
+use crate::hunt::{reusing_for, DROP_REFUSALS};
 use crate::link::{Action, GameEvent};
 use crate::world::World;
 
@@ -32,7 +32,9 @@ pub const GRACE: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum News {
     Used,
-    Wait,
+    /// Refused: left alone for the time the client said it still
+    /// re-uses, or for [`COOLING`].
+    Wait(Option<Duration>),
 }
 
 #[derive(Debug)]
@@ -124,7 +126,7 @@ impl Behaviour for Buffs {
                     if DROP_REFUSALS.contains(&reason.as_str()) {
                         slot.set_aside = true;
                     } else {
-                        slot.news = Some(News::Wait);
+                        slot.news = Some(News::Wait(reusing_for(reason)));
                     }
                 }
             }
@@ -136,7 +138,7 @@ impl Behaviour for Buffs {
         for slot in &mut self.skills {
             match slot.news.take() {
                 Some(News::Used) => slot.used_at = Some(now),
-                Some(News::Wait) => slot.ready_at = now + COOLING,
+                Some(News::Wait(left)) => slot.ready_at = now + left.unwrap_or(COOLING),
                 None => {}
             }
             if world.has_buff(slot.id) {

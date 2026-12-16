@@ -93,21 +93,39 @@ pub const COOLING: Duration = Duration::from_secs(2);
 const WAIT_REFUSALS: [&str; 3] = ["skill on cooldown", "not enough mana", "not enough health"];
 
 /// The refusals after which a skill is set aside: the character does not
-/// have it, or cannot use it as it is equipped.
-pub(crate) const DROP_REFUSALS: [&str; 6] = [
+/// have it, or cannot use it as it is equipped or as it is asked. The
+/// first six are the server's words; the last three the client's, when the
+/// bot plays through it (OpenSRO's `docs/protocol/bot_bridge.md`, the
+/// skill request's reason 3).
+pub(crate) const DROP_REFUSALS: [&str; 9] = [
     "skill not known",
     "no such skill",
     "you cannot use this skill",
     "wrong weapon for this skill",
     "wrong equipment for this skill",
     "your weapon is broken",
+    "the skill is not learned",
+    "this skill is not cast at a monster",
+    "a skill cast at a point on the ground is not taken",
 ];
+
+/// How long the client says a skill still re-uses: its refusal `the skill
+/// is re-using for <n> ms` (OpenSRO's `docs/protocol/bot_bridge.md`), when
+/// the bot plays through the client.
+pub(crate) fn reusing_for(reason: &str) -> Option<Duration> {
+    let ms = reason
+        .strip_prefix("the skill is re-using for ")?
+        .strip_suffix(" ms")?;
+    ms.trim().parse::<u64>().ok().map(Duration::from_millis)
+}
 
 /// What was heard about a skill since the last decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SkillNews {
     Used,
-    Wait,
+    /// Not ready, or not paid for: left alone for the time the game said,
+    /// or for [`COOLING`].
+    Wait(Option<Duration>),
 }
 
 /// One skill the behaviour was given.
@@ -375,8 +393,8 @@ impl Hunt {
                 Some(SkillNews::Used) => {
                     slot.ready_at = now + slot.reuse.unwrap_or(RETRY);
                 }
-                Some(SkillNews::Wait) => {
-                    slot.ready_at = slot.ready_at.max(now + COOLING);
+                Some(SkillNews::Wait(left)) => {
+                    slot.ready_at = slot.ready_at.max(now + left.unwrap_or(COOLING));
                 }
                 None => {}
             }
@@ -508,7 +526,8 @@ impl Behaviour for Hunt {
                 }
             }
             GameEvent::AttackRefused { reason, .. } => {
-                let wait = WAIT_REFUSALS.contains(&reason.as_str());
+                let left = reusing_for(reason);
+                let wait = left.is_some() || WAIT_REFUSALS.contains(&reason.as_str());
                 let drop = DROP_REFUSALS.contains(&reason.as_str());
                 if !wait && !drop {
                     return;
@@ -520,7 +539,23 @@ impl Behaviour for Hunt {
                     if drop {
                         slot.set_aside = true;
                     } else {
-                        slot.news = Some(SkillNews::Wait);
+                        slot.news = Some(SkillNews::Wait(left));
+                    }
+                }
+            }
+            // Through the client a refused skill is told by its id. Any
+            // refusal leaves it alone a while, so that the next skill gets
+            // its turn: for as long as the client says it still re-uses, or
+            // for COOLING.
+            GameEvent::SkillRefused { skill, reason } => {
+                if self.asked_skill == Some(*skill) {
+                    self.asked_skill = None;
+                }
+                if let Some(slot) = self.skills.iter_mut().find(|s| s.id == *skill) {
+                    if DROP_REFUSALS.contains(&reason.as_str()) {
+                        slot.set_aside = true;
+                    } else {
+                        slot.news = Some(SkillNews::Wait(reusing_for(reason)));
                     }
                 }
             }
@@ -943,6 +978,89 @@ mod tests {
         assert_eq!(hunt.target(), Some(near));
     }
 
+    #[test]
+    fn reads_the_clients_reuse_time() {
+        assert_eq!(
+            reusing_for("the skill is re-using for 2500 ms"),
+            Some(Duration::from_millis(2500))
+        );
+        assert_eq!(reusing_for("skill on cooldown"), None);
+        assert_eq!(reusing_for("the skill is re-using for soon ms"), None);
+    }
+
+    #[test]
+    fn turns_to_the_next_skill_while_the_first_re_uses_through_the_client() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 3.0, 0.0);
+        knowing(&mut world, &[3, 4]);
+        // No reuse times known: the client's refusals tell them.
+        let mut hunt = Hunt::any().with_skill(3, None).with_skill(4, None);
+        hunt.decide(&world, secs(0.0));
+        let use_of = |skill| {
+            Some(Action::UseSkill {
+                skill,
+                target: wolf,
+            })
+        };
+        assert_eq!(hunt.decide(&world, secs(0.1)), use_of(3));
+        hunt.on_event(
+            &world,
+            &GameEvent::SkillRefused {
+                skill: 3,
+                reason: "the skill is re-using for 4000 ms".to_owned(),
+            },
+        );
+        // The next is used, not the first again.
+        assert_eq!(hunt.decide(&world, secs(1.2)), use_of(4));
+        hunt.on_event(
+            &world,
+            &GameEvent::SkillRefused {
+                skill: 4,
+                reason: "the skill is re-using for 9000 ms".to_owned(),
+            },
+        );
+        // The first is left alone until 4 s after its refusal was taken in,
+        // and then used again.
+        let mut asked = Vec::new();
+        for tenth in 23..62 {
+            if let Some(Action::UseSkill { skill, .. }) =
+                hunt.decide(&world, secs(tenth as f32 / 10.0))
+            {
+                asked.push((tenth, skill));
+            }
+        }
+        assert!(!asked.is_empty(), "{asked:?}");
+        assert!(asked.iter().all(|(t, s)| *s == 3 && *t >= 52), "{asked:?}");
+    }
+
+    #[test]
+    fn sets_aside_a_skill_the_client_cannot_cast_at_a_monster() {
+        let mut world = world_at(0.0, 0.0);
+        monster(&mut world, 1, "Wolf", 3.0, 0.0);
+        knowing(&mut world, &[3, 4]);
+        let mut hunt = Hunt::any().with_skill(3, None).with_skill(4, None);
+        hunt.decide(&world, secs(0.0));
+        hunt.decide(&world, secs(0.1));
+        hunt.on_event(
+            &world,
+            &GameEvent::SkillRefused {
+                skill: 3,
+                reason: "this skill is not cast at a monster".to_owned(),
+            },
+        );
+        let mut asked = Vec::new();
+        for tenth in 12..100 {
+            if let Some(Action::UseSkill { skill, .. }) =
+                hunt.decide(&world, secs(tenth as f32 / 10.0))
+            {
+                asked.push(skill);
+            }
+        }
+        assert!(
+            !asked.is_empty() && asked.iter().all(|s| *s == 4),
+            "{asked:?}"
+        );
+    }
     #[test]
     fn finishes_the_fight_it_is_in_before_it_turns() {
         let mut world = world_at(0.0, 0.0);
