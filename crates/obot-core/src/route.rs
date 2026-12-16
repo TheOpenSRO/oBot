@@ -72,6 +72,13 @@ pub struct Waypoint {
     pub x: f32,
     /// Its z.
     pub z: f32,
+    /// The height of the surface a walk reaches it on, when a way-finder
+    /// knows it. A walk to the point is asked at this height: OpenSRO's
+    /// server ends a walk it does not stop at the height asked
+    /// (`server/internal/world/mover.go`, `Mover.At`) and starts the next
+    /// one from there, so a walk onto a bridge asked at the height of the
+    /// ground below leaves the character, for the server, under it.
+    pub y: Option<f32>,
 }
 
 /// How long a behaviour stands while its way is looked for, before it
@@ -232,12 +239,14 @@ impl Trip {
                     Waypoint {
                         x: me.x + (point.x - me.x) * k,
                         z: me.z + (point.z - me.z) * k,
+                        y: None,
                     }
                 }
                 _ => point,
             };
             let height = match self.part {
                 Some((i, end, y)) if i == self.next && end == part => y,
+                _ if part == point => point.y.unwrap_or(me.y),
                 _ => me.y,
             };
             let new_part = self
@@ -495,9 +504,21 @@ mod tests {
 
     fn route() -> Route {
         Route::new([
-            Waypoint { x: 0.0, z: 0.0 },
-            Waypoint { x: 100.0, z: 0.0 },
-            Waypoint { x: 100.0, z: 100.0 },
+            Waypoint {
+                x: 0.0,
+                z: 0.0,
+                y: None,
+            },
+            Waypoint {
+                x: 100.0,
+                z: 0.0,
+                y: None,
+            },
+            Waypoint {
+                x: 100.0,
+                z: 100.0,
+                y: None,
+            },
         ])
     }
 
@@ -531,7 +552,17 @@ mod tests {
             ways,
             asked: Rc::clone(&asked),
         });
-        (Route::to(Waypoint { x: 100.0, z: 100.0 }, finder), asked)
+        (
+            Route::to(
+                Waypoint {
+                    x: 100.0,
+                    z: 100.0,
+                    y: None,
+                },
+                finder,
+            ),
+            asked,
+        )
     }
 
     #[test]
@@ -612,7 +643,11 @@ mod tests {
         let mut world = World::new();
         world.apply(&GameEvent::Connected);
         world.apply(&entered(0.0, 0.0));
-        let mut trip = Trip::found(vec![Waypoint { x: 4000.0, z: 0.0 }]);
+        let mut trip = Trip::found(vec![Waypoint {
+            x: 4000.0,
+            z: 0.0,
+            y: None,
+        }]);
         let mut step = |world: &World, s: f32| trip.step(world, world.position().unwrap(), secs(s));
         // The first part: as far as the longest walk.
         assert_eq!(
@@ -651,7 +686,11 @@ mod tests {
         let mut world = World::new();
         world.apply(&GameEvent::Connected);
         world.apply(&entered(0.0, 0.0));
-        let mut trip = Trip::found(vec![Waypoint { x: 1000.0, z: 0.0 }]);
+        let mut trip = Trip::found(vec![Waypoint {
+            x: 1000.0,
+            z: 0.0,
+            y: None,
+        }]);
         let first = trip.step(&world, world.position().unwrap(), secs(0.0));
         assert_eq!(first, Leg::Walk(Action::MoveTo(at(1000.0, 0.0))));
         // Uphill, and the world never shows the walk: asked again, as before.
@@ -666,10 +705,51 @@ mod tests {
     }
 
     #[test]
+    fn a_walk_to_a_found_point_is_asked_at_the_height_of_its_ground() {
+        let mut world = World::new();
+        world.apply(&GameEvent::Connected);
+        world.apply(&entered(0.0, 0.0));
+        // Up onto a deck 110 high: asked at the deck's height, not the
+        // ground's the character stands on.
+        let mut trip = Trip::found(vec![Waypoint {
+            x: 200.0,
+            z: 0.0,
+            y: Some(110.0),
+        }]);
+        assert_eq!(
+            trip.step(&world, world.position().unwrap(), secs(0.0)),
+            Leg::Walk(Action::MoveTo(Position {
+                x: 200.0,
+                y: 110.0,
+                z: 0.0,
+            }))
+        );
+        // A part of a long walk, short of the point, is asked at the height
+        // the character is at: its ground is not known.
+        let mut long = Trip::found(vec![Waypoint {
+            x: 3000.0,
+            z: 0.0,
+            y: Some(110.0),
+        }]);
+        assert_eq!(
+            long.step(&world, world.position().unwrap(), secs(0.0)),
+            Leg::Walk(Action::MoveTo(at(LONGEST_WALK, 0.0)))
+        );
+    }
+
+    #[test]
     fn walks_the_way_a_finder_finds() {
         let way = vec![
-            Waypoint { x: 50.0, z: -20.0 },
-            Waypoint { x: 100.0, z: 100.0 },
+            Waypoint {
+                x: 50.0,
+                z: -20.0,
+                y: None,
+            },
+            Waypoint {
+                x: 100.0,
+                z: 100.0,
+                y: None,
+            },
         ];
         let (mut route, asked) = found(vec![Some(way)]);
         let mut world = World::new();
@@ -682,7 +762,11 @@ mod tests {
             [(
                 "1/2".to_owned(),
                 at(0.0, 0.0),
-                Waypoint { x: 100.0, z: 100.0 }
+                Waypoint {
+                    x: 100.0,
+                    z: 100.0,
+                    y: None
+                }
             )]
         );
         // Near the point is not at it: the next walk waits for the point.
@@ -699,12 +783,28 @@ mod tests {
     #[test]
     fn looks_for_another_way_when_stopped_on_one() {
         let first = vec![
-            Waypoint { x: 50.0, z: 0.0 },
-            Waypoint { x: 100.0, z: 100.0 },
+            Waypoint {
+                x: 50.0,
+                z: 0.0,
+                y: None,
+            },
+            Waypoint {
+                x: 100.0,
+                z: 100.0,
+                y: None,
+            },
         ];
         let second = vec![
-            Waypoint { x: 0.0, z: 60.0 },
-            Waypoint { x: 100.0, z: 100.0 },
+            Waypoint {
+                x: 0.0,
+                z: 60.0,
+                y: None,
+            },
+            Waypoint {
+                x: 100.0,
+                z: 100.0,
+                y: None,
+            },
         ];
         let (mut route, asked) = found(vec![Some(first), Some(second), None]);
         let mut world = World::new();
@@ -742,10 +842,22 @@ mod tests {
     fn waits_for_a_finder_that_is_still_looking() {
         let mut world = World::new();
         let way = vec![
-            Waypoint { x: 50.0, z: 0.0 },
-            Waypoint { x: 100.0, z: 100.0 },
+            Waypoint {
+                x: 50.0,
+                z: 0.0,
+                y: None,
+            },
+            Waypoint {
+                x: 100.0,
+                z: 100.0,
+                y: None,
+            },
         ];
-        let to = Waypoint { x: 100.0, z: 100.0 };
+        let to = Waypoint {
+            x: 100.0,
+            z: 100.0,
+            y: None,
+        };
         let mut route = Route::to(to, Finder::new(Slow(2, way)));
         tell(&mut world, &mut route, entered(0.0, 0.0));
         // Nothing is walked, and nothing below walks, while it looks.

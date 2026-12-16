@@ -204,8 +204,12 @@ game, a frame) is not held up for it. Asked, it answers that it is looking;
 the behaviour stands, asks again at its next decision, and after five
 seconds walks straight until the way comes.
 
-DECIDED, not built: routes between towns and through teleports, a graph on
-top; dungeons, which the server does not walk either.
+Teleports (`obot-core/src/gates.rs`): the game's teleport tables, read by
+`obot-data` and placed in the minimap's coordinates by `obot-app`, are a
+graph on top. `Travel` plans over it by an estimate of seconds, walks to
+the first gate of the quickest plan, asks it, and plans again from where it
+arrives; a link refused or not taken within 30 s is left out of that
+order. Not built: dungeons, which the server does not walk either.
 
 The community's Silkroad-NavLink waypoint file is AGPL. It is not vendored,
 embedded or ported here. If it is used at all it would be as optional data

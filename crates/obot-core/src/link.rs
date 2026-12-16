@@ -450,6 +450,11 @@ pub enum GameEvent {
         /// The gold it brought, from a game that tells it.
         gold: Option<u64>,
     },
+    /// A teleport was refused, and the character was not moved.
+    TeleportRefused {
+        /// Why, in the game's words.
+        reason: String,
+    },
     /// A sale was refused.
     SellRefused {
         /// The bag slot, when the link knows which request was answered.
@@ -599,6 +604,16 @@ pub enum Action {
     },
     /// Walk to a point.
     MoveTo(Position),
+    /// Use a teleport: from the point the character stands at, `gate`, to
+    /// the point `to`, both by their ids in the game's `teleportdata.txt`.
+    /// The character arrives as at any zone change.
+    Teleport {
+        /// The point the character is at: a gate, or a ferry's or an
+        /// airship's NPC.
+        gate: u16,
+        /// The point it goes to.
+        to: u16,
+    },
     /// Stop walking.
     Stop,
     /// Attack a body with the plain attack.

@@ -44,6 +44,9 @@ at_present_point = false
 [route]
 points = [[0.0, 0.0], [150.0, -300.0], [-200.0, -880.0]]
 
+[travel]
+teleports = true
+
 [party]
 accept = "friends"
 friends = ["Ann"]
@@ -176,6 +179,7 @@ answer it, and oBot says that too and plays.
 | `revive` | A dead character asks to be revived, at its return point, or with `at_present_point = true` where it lies. |
 
 | `route.points` | The way back, as points of x and z. After the character was put somewhere (at its arrival, after a return scroll, after a death) it joins the route at the nearest point, if one is within 150 units, and walks it to the end without stopping to fight. It gives up when it comes no nearer to a point for 30 seconds. |
+| `travel.teleports` | `true` (the default): going somewhere, take a town's gate, a ferry or an airship when that is quicker than walking by at least 30 seconds. The network is read from `game.media`. From level 21 the game charges a link's fee, and a link the character has not the gold for is not taken. `false`: always walk. |
 | `party.accept` | Whose invitations to a party are accepted: `nobody` (the default), `friends` or `everybody`. The others are declined. Without a `[party]` section an invitation is left unanswered, and the server drops it after 30 seconds. |
 | `party.friends` | The players `accept = "friends"` means, by name, written exactly as the game writes them. An inviter is known by name only when the bot sees them, which needs `game.media`. |
 | `party.invite` | Players to invite when they are within 600 units, by name; needs `game.media`. Without a party the character forms one with them, which the server allows from level 5; in a party it invites when it is the leader or the party lets anyone invite. One invitation is open at a time, the next goes out 32 seconds after the last unless that one was answered, and the same player is asked again after 2 minutes. |
@@ -194,10 +198,12 @@ neither a straight line, which a wall ends.
 `obot nav --data Data.pk2 --map Map.pk2 --frame X/Y --from X,Z --to X,Z`
 prints a found way, for a look at it or for a `[route]`.
 
-Not found: a way through a teleport or between zones, and a way in a
-dungeon. The height the character stands at is what the server last told;
-where one surface lies over another and that height is stale, a way can
-start on the wrong one, and the character then stops and looks again.
+Going somewhere, a way through teleports is planned from the game's own
+teleport tables in `game.media` (`[travel]`). The hunt's way back and the
+way to town are walked. Not found: a way in a dungeon. A walk is asked at
+the height of the surface it ends on, in whole units as the game sends
+it, so that the server stands the character on a bridge or a deck and
+not on the ground under it.
 
 ## The password
 

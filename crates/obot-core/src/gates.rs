@@ -1,0 +1,395 @@
+//! Teleports on the way: a town's gate, a ferry, an airship, when one is
+//! quicker than walking.
+//!
+//! The network is the game's own tables (`teleportdata.txt` and
+//! `teleportlink.txt`), read from the player's game files and handed to
+//! the engine in the minimap's coordinates ([`crate::place`]): for each
+//! point, where a character stands to use it and where one arrives at it;
+//! for each link, its fee and the levels it takes.
+//!
+//! The plan is the quickest of walking straight there and every chain of
+//! walks and teleports, by an estimate: a walk takes its straight length,
+//! [`WINDING`] times, at the character's speed, and a teleport
+//! [`TELEPORT_SECONDS`]. A teleport is taken only when it saves
+//! [`MIN_SAVING`] or more. These are oBot's own estimates, not the game's.
+//!
+//! Which links a character may use follows OpenSRO's server
+//! (`server/internal/teleport/rules.go`): a level range is checked; below
+//! level [`FEE_FROM_LEVEL`] nothing is charged, from it the fee must be in
+//! hand; a link that asks for an item or a job state (rule types 4, 5 and
+//! 6) is never planned.
+
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+use std::rc::Rc;
+
+use crate::place::GAME_UNIT;
+
+/// How much longer than its straight line a walk is taken to be. oBot's
+/// own estimate.
+pub const WINDING: f32 = 1.3;
+
+/// How long a teleport is taken to take, its loading screen included.
+/// oBot's own estimate.
+pub const TELEPORT_SECONDS: f32 = 20.0;
+
+/// How much quicker a plan with a teleport must be than walking. oBot's
+/// own choice.
+pub const MIN_SAVING: f32 = 30.0;
+
+/// The level from which a link's fee is charged: below it, none
+/// (OpenSRO's `teleport.FeeWaiverLevel`).
+pub const FEE_FROM_LEVEL: u32 = 21;
+
+/// A point of the network, in the minimap's X and Y.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GatePoint {
+    /// Its id in `teleportdata.txt`.
+    pub id: u16,
+    /// Where a character stands to use a link from it.
+    pub stand: (f32, f32),
+    /// Where a teleport to it puts a character.
+    pub arrive: (f32, f32),
+}
+
+/// A link of the network: from a point to a point.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GateLink {
+    /// The point it is used at.
+    pub from: u16,
+    /// The point it leads to.
+    pub to: u16,
+    /// Its fee in gold, from level [`FEE_FROM_LEVEL`].
+    pub fee: u64,
+    /// The levels it takes, lowest and highest, when it says.
+    pub levels: Option<(u32, u32)>,
+}
+
+#[derive(Debug, Default)]
+struct Network {
+    points: Vec<GatePoint>,
+    links: Vec<GateLink>,
+}
+
+/// The teleport network, shared.
+#[derive(Debug, Clone, Default)]
+pub struct Gates(Rc<Network>);
+
+/// The first teleport of a plan.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hop {
+    /// The point to use it at.
+    pub gate: u16,
+    /// The point it leads to.
+    pub to: u16,
+    /// Where to stand to use it, in the minimap's X and Y.
+    pub stand: (f32, f32),
+    /// How many seconds the plan is taken to save over walking.
+    pub saves: f32,
+}
+
+/// What the character is, for the links' rules.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Traveller {
+    /// Its speed, in the world's units a second.
+    pub speed: f32,
+    /// Its level, when known.
+    pub level: Option<u32>,
+    /// Its gold, when known.
+    pub gold: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Open {
+    cost: f32,
+    node: usize,
+}
+
+impl Eq for Open {}
+
+impl Ord for Open {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other.cost.total_cmp(&self.cost)
+    }
+}
+
+impl PartialOrd for Open {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+impl Gates {
+    /// The network of these points and links. A link whose ends are not
+    /// both among the points is left out.
+    pub fn new(points: Vec<GatePoint>, links: Vec<GateLink>) -> Self {
+        let known = |id: u16| points.iter().any(|p| p.id == id);
+        let links = links
+            .into_iter()
+            .filter(|l| known(l.from) && known(l.to) && l.from != l.to)
+            .collect();
+        Gates(Rc::new(Network { points, links }))
+    }
+
+    /// Whether the network has no link.
+    pub fn is_empty(&self) -> bool {
+        self.0.links.is_empty()
+    }
+
+    /// How many links it has.
+    pub fn len(&self) -> usize {
+        self.0.links.len()
+    }
+
+    fn point(&self, id: u16) -> Option<&GatePoint> {
+        self.0.points.iter().find(|p| p.id == id)
+    }
+
+    fn usable(link: &GateLink, who: &Traveller) -> bool {
+        if let Some((low, high)) = link.levels {
+            match who.level {
+                Some(level) if (low..=high).contains(&level) => {}
+                _ => return false,
+            }
+        }
+        match who.level {
+            Some(level) if level < FEE_FROM_LEVEL => true,
+            _ => link.fee == 0 || who.gold.is_some_and(|gold| gold >= link.fee),
+        }
+    }
+
+    /// The first teleport of the quickest plan from `from` to `to`, both in
+    /// the minimap's X and Y, leaving out the links in `left_out`; `None`
+    /// when walking is as quick, or within [`MIN_SAVING`] of it.
+    pub fn plan(
+        &self,
+        from: (f32, f32),
+        to: (f32, f32),
+        who: &Traveller,
+        left_out: &[(u16, u16)],
+    ) -> Option<Hop> {
+        if who.speed <= 0.0 || self.is_empty() {
+            return None;
+        }
+        let walk = |a: (f32, f32), b: (f32, f32)| distance(a, b) * GAME_UNIT * WINDING / who.speed;
+        let links: Vec<&GateLink> = self
+            .0
+            .links
+            .iter()
+            .filter(|l| !left_out.contains(&(l.from, l.to)) && Self::usable(l, who))
+            .collect();
+        if links.is_empty() {
+            return None;
+        }
+        // Nodes: 0 the start, 1 the goal, then a node to stand at for each
+        // link's start and one to arrive at for each link's end.
+        let mut places: Vec<(f32, f32)> = vec![from, to];
+        let mut stand_of = Vec::new();
+        let mut arrive_of = Vec::new();
+        let mut node_of = |id: u16, at: (f32, f32), list: &mut Vec<(u16, usize)>| {
+            if let Some((_, n)) = list.iter().find(|(p, _)| *p == id) {
+                return *n;
+            }
+            places.push(at);
+            list.push((id, places.len() - 1));
+            places.len() - 1
+        };
+        let mut jumps: Vec<(usize, usize, usize)> = Vec::new(); // (from node, to node, link)
+        for (k, link) in links.iter().enumerate() {
+            let (Some(a), Some(b)) = (self.point(link.from), self.point(link.to)) else {
+                continue;
+            };
+            let s = node_of(a.id, a.stand, &mut stand_of);
+            let d = node_of(b.id, b.arrive, &mut arrive_of);
+            jumps.push((s, d, k));
+        }
+        let n = places.len();
+        let mut cost = vec![f32::INFINITY; n];
+        let mut before: Vec<Option<(usize, Option<usize>)>> = vec![None; n];
+        let mut done = vec![false; n];
+        let mut open = BinaryHeap::from([Open { cost: 0.0, node: 0 }]);
+        cost[0] = 0.0;
+        while let Some(Open { cost: c, node }) = open.pop() {
+            if done[node] {
+                continue;
+            }
+            done[node] = true;
+            if node == 1 {
+                break;
+            }
+            let mut relax =
+                |next: usize, extra: f32, link: Option<usize>, open: &mut BinaryHeap<Open>| {
+                    let reached = c + extra;
+                    if reached < cost[next] {
+                        cost[next] = reached;
+                        before[next] = Some((node, link));
+                        open.push(Open {
+                            cost: reached,
+                            node: next,
+                        });
+                    }
+                };
+            for next in 1..n {
+                if next != node && !done[next] {
+                    relax(next, walk(places[node], places[next]), None, &mut open);
+                }
+            }
+            for (s, d, k) in &jumps {
+                if *s == node && !done[*d] {
+                    relax(*d, TELEPORT_SECONDS, Some(*k), &mut open);
+                }
+            }
+        }
+        let saves = walk(from, to) - cost[1];
+        if !cost[1].is_finite() || saves < MIN_SAVING {
+            return None;
+        }
+        // The first teleport on the way back from the goal.
+        let mut first = None;
+        let mut at = 1;
+        while let Some((prev, link)) = before[at] {
+            if let Some(k) = link {
+                first = Some(k);
+            }
+            at = prev;
+        }
+        let link = links[first?];
+        let gate = self.point(link.from)?;
+        Some(Hop {
+            gate: link.from,
+            to: link.to,
+            stand: gate.stand,
+            saves,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two towns 2,000 of the minimap's units apart, a gate in each.
+    fn towns(fee: u64, levels: Option<(u32, u32)>) -> Gates {
+        Gates::new(
+            vec![
+                GatePoint {
+                    id: 1,
+                    stand: (0.0, 0.0),
+                    arrive: (5.0, 0.0),
+                },
+                GatePoint {
+                    id: 2,
+                    stand: (2000.0, 0.0),
+                    arrive: (2005.0, 0.0),
+                },
+            ],
+            vec![
+                GateLink {
+                    from: 1,
+                    to: 2,
+                    fee,
+                    levels,
+                },
+                GateLink {
+                    from: 2,
+                    to: 1,
+                    fee,
+                    levels,
+                },
+            ],
+        )
+    }
+
+    fn who(level: u32, gold: u64) -> Traveller {
+        Traveller {
+            speed: 50.0,
+            level: Some(level),
+            gold: Some(gold),
+        }
+    }
+
+    #[test]
+    fn takes_the_gate_to_a_far_town_and_walks_near_ones() {
+        let gates = towns(5000, None);
+        let hop = gates
+            .plan((50.0, 0.0), (2100.0, 0.0), &who(30, 10_000), &[])
+            .unwrap();
+        assert_eq!((hop.gate, hop.to, hop.stand), (1, 2, (0.0, 0.0)));
+        assert!(hop.saves > 400.0, "{hop:?}");
+        // Near the goal already: walking it is quicker.
+        assert_eq!(
+            gates.plan((1900.0, 0.0), (2100.0, 0.0), &who(30, 10_000), &[]),
+            None
+        );
+        // From the far town back.
+        let back = gates
+            .plan((2050.0, 0.0), (10.0, 0.0), &who(30, 10_000), &[])
+            .unwrap();
+        assert_eq!((back.gate, back.to), (2, 1));
+    }
+
+    #[test]
+    fn keeps_to_the_links_rules_and_what_is_left_out() {
+        let gates = towns(5000, None);
+        // No gold for the fee from level 21; below it the fee is waived.
+        assert_eq!(
+            gates.plan((50.0, 0.0), (2100.0, 0.0), &who(30, 100), &[]),
+            None
+        );
+        assert!(gates
+            .plan((50.0, 0.0), (2100.0, 0.0), &who(20, 0), &[])
+            .is_some());
+        // A level range.
+        let ranged = towns(0, Some((90, 110)));
+        assert_eq!(
+            ranged.plan((50.0, 0.0), (2100.0, 0.0), &who(30, 0), &[]),
+            None
+        );
+        assert!(ranged
+            .plan((50.0, 0.0), (2100.0, 0.0), &who(95, 0), &[])
+            .is_some());
+        // An unknown level takes no ranged link.
+        let unknown = Traveller {
+            speed: 50.0,
+            level: None,
+            gold: None,
+        };
+        assert_eq!(ranged.plan((50.0, 0.0), (2100.0, 0.0), &unknown, &[]), None);
+        // A link left out is not planned.
+        assert_eq!(
+            gates.plan((50.0, 0.0), (2100.0, 0.0), &who(30, 10_000), &[(1, 2)]),
+            None
+        );
+    }
+
+    #[test]
+    fn plans_the_first_of_two_teleports() {
+        // A, B and C in a row, 2,000 apart; links A to B and B to C only.
+        let p = |id, x: f32| GatePoint {
+            id,
+            stand: (x, 0.0),
+            arrive: (x, 10.0),
+        };
+        let l = |from, to| GateLink {
+            from,
+            to,
+            fee: 0,
+            levels: None,
+        };
+        let gates = Gates::new(
+            vec![p(1, 0.0), p(2, 2000.0), p(3, 4000.0)],
+            vec![l(1, 2), l(2, 3)],
+        );
+        let hop = gates
+            .plan((0.0, 5.0), (4000.0, 20.0), &who(30, 0), &[])
+            .unwrap();
+        assert_eq!((hop.gate, hop.to), (1, 2));
+        // A link to an unknown point is left out.
+        let broken = Gates::new(vec![p(1, 0.0)], vec![l(1, 9)]);
+        assert!(broken.is_empty());
+    }
+}

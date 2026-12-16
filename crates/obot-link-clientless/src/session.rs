@@ -956,6 +956,7 @@ impl ClientlessLink {
                 }),
                 None => None,
             },
+            crate::teleport::op::USE => Some(GameEvent::TeleportRefused { reason }),
             crate::town::op::REPAIR => Some(GameEvent::RepairRefused {
                 reason: obot_core::RepairRefusal::Busy,
             }),
@@ -1097,6 +1098,19 @@ impl ClientlessLink {
                 let stop = MoveStop::decode(&frame.data).map_err(decode_failed(frame.opcode))?;
                 if !self.on_move_stop(&stop) {
                     self.count_unhandled(frame.opcode);
+                }
+            }
+            crate::teleport::op::RESULT => {
+                let result = crate::teleport::decode_result(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                // Taken, the zone change that follows moves the character.
+                if !result.ok {
+                    let reason = if result.reason.is_empty() {
+                        format!("the game's code 0x{:04x}", result.code)
+                    } else {
+                        result.reason
+                    };
+                    self.events.push_back(GameEvent::TeleportRefused { reason });
                 }
             }
             op::CHANGE_ZONE_RESULT => {
@@ -2568,6 +2582,10 @@ impl GameLink for ClientlessLink {
                     movement::destination_request(region, x as i16, to.y as i16, z as i16);
                 self.send(movement::op::REQUEST, payload)
             }
+            Action::Teleport { gate, to } => self.send(
+                crate::teleport::op::USE,
+                crate::teleport::use_request(gate, to),
+            ),
             Action::Stop => {
                 // The request names the angle to face, and the server turns
                 // the character to it: only an angle the link knows is sent.

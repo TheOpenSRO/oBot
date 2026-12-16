@@ -704,6 +704,7 @@ impl World {
             | GameEvent::BuyRefused { .. }
             | GameEvent::Sold { .. }
             | GameEvent::SellRefused { .. }
+            | GameEvent::TeleportRefused { .. }
             | GameEvent::Repaired { .. }
             | GameEvent::RepairRefused { .. }
             | GameEvent::Deposited { .. }

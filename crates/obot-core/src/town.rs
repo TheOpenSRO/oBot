@@ -365,6 +365,7 @@ impl Town {
             let to = Waypoint {
                 x: npc.position.x,
                 z: npc.position.z,
+                y: None,
             };
             match finder.way(world.frame(), me, to) {
                 Found::Looking => {
@@ -877,7 +878,18 @@ mod tests {
     #[test]
     fn stands_while_its_way_to_the_npc_is_looked_for() {
         let (mut world, town) = start(&[(0, POTION, 0), (1, SCROLL, 1)]);
-        let way = vec![Waypoint { x: 40.0, z: 40.0 }, Waypoint { x: 80.0, z: 0.0 }];
+        let way = vec![
+            Waypoint {
+                x: 40.0,
+                z: 40.0,
+                y: None,
+            },
+            Waypoint {
+                x: 80.0,
+                z: 0.0,
+                y: None,
+            },
+        ];
         let finder = Finder::new(LookingOnce(true, way));
         let mut town = town.at_npc("Smith").finding(finder);
         town.decide(&world, secs(0.0));
@@ -912,7 +924,18 @@ mod tests {
     #[test]
     fn walks_to_the_npc_by_a_found_way() {
         let (mut world, town) = start(&[(0, POTION, 0), (1, SCROLL, 1)]);
-        let way = vec![Waypoint { x: 40.0, z: 40.0 }, Waypoint { x: 80.0, z: 0.0 }];
+        let way = vec![
+            Waypoint {
+                x: 40.0,
+                z: 40.0,
+                y: None,
+            },
+            Waypoint {
+                x: 80.0,
+                z: 0.0,
+                y: None,
+            },
+        ];
         let mut town = town.at_npc("Smith").finding(Finder::new(OneWay(Some(way))));
         town.decide(&world, secs(0.0));
         tell(&mut world, &mut town, GameEvent::ItemUsed { slot: Some(1) });

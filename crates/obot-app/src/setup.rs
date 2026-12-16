@@ -302,6 +302,7 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
             .map(|point| Waypoint {
                 x: point[0],
                 z: point[1],
+                y: None,
             });
         out.push(Box::new(Route::new(points)));
     }
@@ -375,6 +376,12 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
     let mut traveller = Travel::new(travel.clone());
     if let Some(finder) = &finder {
         traveller = traveller.finding(finder.clone());
+    }
+    if profile.travel.teleports {
+        if let Some(t) = tables {
+            let (points, links) = t.gates.clone();
+            traveller = traveller.with_gates(obot_core::Gates::new(points, links));
+        }
     }
     out.push(Box::new(traveller));
     Setup {

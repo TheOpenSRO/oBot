@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use obot_data::{Media, ObjectTable, SkillRow, SkillTable, SpawnPlace};
+use obot_core::place::from_region;
+use obot_core::{GateLink, GatePoint};
+use obot_data::{Media, ObjectTable, SkillRow, SkillTable, SpawnPlace, TeleportTable, MAIN_WORLD};
 use obot_link_clientless::spawn::RefTypes;
 
 /// The object and item tables of the player's own game files, as the link
@@ -26,6 +28,97 @@ pub struct Tables {
     /// The names of objects, by key: what the game shows a monster as.
     /// Empty when the table could not be read.
     pub object_names: BTreeMap<String, String>,
+    /// The teleport network's points and links, in the minimap's
+    /// coordinates ([`gates_of`]); empty when the tables could not be read.
+    pub gates: (Vec<GatePoint>, Vec<GateLink>),
+}
+
+/// How far from its point an NPC that serves a teleport may stand for the
+/// point to be used, in the world's units: farther, the tables disagree
+/// and the point is not used to leave from. oBot's choice: the farthest
+/// such NPC of the game's tables stands about 400 from its point.
+const NPC_FAR: f32 = 2000.0;
+
+/// The teleport network of the game's tables, as the bot plans with it:
+/// the open world's points and the links between them a character may be
+/// let through. Where to stand to use a point: at the NPC that serves it,
+/// such as a ferry's, by the places NPCs are put at; at the point itself
+/// for a gate building, which OpenSRO's server takes a teleport from up
+/// to 800 away (`server/internal/teleport`, `Reach`). A link is left out
+/// when its point to leave from has no place to stand, or when it has a
+/// rule other than a level range or a trade cart's, which OpenSRO's server
+/// refuses (`server/internal/teleport/rules.go`).
+pub fn gates_of(table: &TeleportTable, places: &[SpawnPlace]) -> (Vec<GatePoint>, Vec<GateLink>) {
+    let mut points = Vec::new();
+    let mut stands = Vec::new();
+    for p in &table.points {
+        let Ok(id) = u16::try_from(p.id) else {
+            continue;
+        };
+        if p.world != MAIN_WORLD {
+            continue;
+        }
+        let Some(arrive) = from_region(p.region, p.x, p.z) else {
+            continue;
+        };
+        let building = p.object == 0 || table.buildings.iter().any(|b| b.id == p.object);
+        let stand = if building {
+            Some(arrive)
+        } else {
+            places
+                .iter()
+                .filter(|s| s.object == p.object)
+                .filter_map(|s| from_region(s.region, s.x, s.z))
+                .map(|at| (at, (at.0 - arrive.0).hypot(at.1 - arrive.1) * 10.0))
+                .filter(|(_, far)| *far <= NPC_FAR)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(at, _)| at)
+        };
+        if stand.is_some() {
+            stands.push(id);
+        }
+        points.push(GatePoint {
+            id,
+            stand: stand.unwrap_or(arrive),
+            arrive,
+        });
+    }
+    let mut links = Vec::new();
+    'links: for l in &table.links {
+        let (Ok(from), Ok(to)) = (u16::try_from(l.from), u16::try_from(l.to)) else {
+            continue;
+        };
+        if !stands.contains(&from) || !points.iter().any(|p| p.id == to) {
+            continue;
+        }
+        let mut levels: Option<(u32, u32)> = None;
+        for rule in &l.rules {
+            match rule.kind {
+                // A level range; two are both kept to.
+                1 => {
+                    let (Ok(low), Ok(high)) = (u32::try_from(rule.d1), u32::try_from(rule.d2))
+                    else {
+                        continue 'links;
+                    };
+                    levels = Some(match levels {
+                        Some((l0, h0)) => (l0.max(low), h0.min(high)),
+                        None => (low, high),
+                    });
+                }
+                // A trade cart's: a character without one passes.
+                2 | 7 => {}
+                // An item, a job state or anything else: not planned.
+                _ => continue 'links,
+            }
+        }
+        links.push(GateLink {
+            from,
+            to,
+            fee: l.fee,
+            levels,
+        });
+    }
+    (points, links)
 }
 
 impl Tables {
@@ -46,6 +139,11 @@ impl Tables {
             .map(|(places, _)| places)
             .unwrap_or_default();
         let object_names = media.object_names().unwrap_or_default();
+        // Without them the bot walks everywhere.
+        let gates = media
+            .teleports()
+            .map(|table| gates_of(&table, &places))
+            .unwrap_or_default();
         Ok(Tables {
             objects,
             items,
@@ -54,6 +152,7 @@ impl Tables {
             skill_names,
             places,
             object_names,
+            gates,
         })
     }
 }
@@ -265,6 +364,86 @@ mod tests {
     }
 
     #[test]
+    fn plans_with_the_open_worlds_points_and_the_links_it_may_take() {
+        use obot_data::{TeleportBuilding, TeleportLink, TeleportPoint, TeleportRule};
+        // Region 97/168 is (97 << 8) | 168.
+        let region = (97u16 << 8) | 168;
+        let point = |id, object, x, world| TeleportPoint {
+            id,
+            code: format!("P{id}"),
+            object,
+            region,
+            x,
+            y: 0.0,
+            z: 100.0,
+            world,
+        };
+        let link = |from, to, rules: Vec<TeleportRule>| TeleportLink {
+            from,
+            to,
+            fee: 1000,
+            rules,
+        };
+        let rule = |kind, d1, d2| TeleportRule { kind, d1, d2 };
+        let table = TeleportTable {
+            points: vec![
+                point(1, 500, 100.0, MAIN_WORLD), // a gate building
+                point(2, 600, 900.0, MAIN_WORLD), // a ferry's NPC, placed
+                point(3, 700, 900.0, MAIN_WORLD), // an NPC placed nowhere
+                point(4, 0, 50.0, 2),             // another world's
+            ],
+            links: vec![
+                link(1, 2, vec![rule(1, 20, 80), rule(2, 0, 0)]),
+                link(2, 1, vec![]),
+                link(3, 1, vec![]),
+                link(1, 4, vec![]),
+                link(1, 3, vec![rule(4, 1, 0)]),
+            ],
+            buildings: vec![TeleportBuilding {
+                id: 500,
+                code: "GATE".to_owned(),
+                region,
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            }],
+            skipped: 0,
+        };
+        let places = [SpawnPlace {
+            object: 600,
+            region,
+            x: 1100.0,
+            y: 0.0,
+            z: 100.0,
+        }];
+        let (points, links) = gates_of(&table, &places);
+        // Region 97/168's minimap X starts at (168 - 135) * 192 = 6336 and
+        // its Y at (97 - 92) * 192 = 960.
+        let p1 = points.iter().find(|p| p.id == 1).unwrap();
+        assert_eq!((p1.arrive, p1.stand), ((6346.0, 970.0), (6346.0, 970.0)));
+        let p2 = points.iter().find(|p| p.id == 2).unwrap();
+        assert_eq!((p2.arrive, p2.stand), ((6426.0, 970.0), (6446.0, 970.0)));
+        assert!(points.iter().all(|p| p.id != 4));
+        assert_eq!(
+            links,
+            vec![
+                GateLink {
+                    from: 1,
+                    to: 2,
+                    fee: 1000,
+                    levels: Some((20, 80)),
+                },
+                GateLink {
+                    from: 2,
+                    to: 1,
+                    fee: 1000,
+                    levels: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn a_loot_filter_leaves_kinds_and_low_degrees_and_keeps_seals() {
         let mut items = ObjectTable::new();
         for r in [
@@ -278,6 +457,7 @@ mod tests {
             items.insert(r);
         }
         let tables = Tables {
+            gates: Default::default(),
             objects: ObjectTable::new(),
             items,
             skills: None,
@@ -316,6 +496,7 @@ mod tests {
         reverse.code_name = "ITEM_ETC_SCROLL_REVERSE_RETURN_01".to_owned();
         items.insert(reverse);
         let tables = Tables {
+            gates: Default::default(),
             objects: ObjectTable::new(),
             items,
             skills: None,
@@ -349,6 +530,7 @@ mod tests {
         skills.insert(skill(12, 3, "SKILL_A_03", "SN_A"));
         skills.insert(skill(20, 1, "SKILL_B_01", "SN_B"));
         let tables = Tables {
+            gates: Default::default(),
             objects: ObjectTable::new(),
             items: ObjectTable::new(),
             skills: Some(skills),

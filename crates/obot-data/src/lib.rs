@@ -14,6 +14,12 @@ use std::fmt;
 pub mod skills;
 pub use skills::{SkillRow, SkillTable, SKILL_INDEX};
 
+pub mod teleport;
+pub use teleport::{
+    TeleportBuilding, TeleportLink, TeleportPoint, TeleportRule, TeleportTable, MAIN_WORLD,
+    TELEPORT_BUILDINGS, TELEPORT_LINKS, TELEPORT_POINTS,
+};
+
 /// The table of the names of skills and equipment, as the game's client
 /// reads it (OpenSRO's client, `ui/hud/hud_panels.gd`,
 /// `SKILL_NAME_TABLE_PATH`).
@@ -467,6 +473,15 @@ impl Media {
     /// The places monsters and NPCs are put at. See [`spawn_places`].
     pub fn spawn_places(&self) -> Result<(Vec<SpawnPlace>, usize), DataError> {
         spawn_places(SPAWN_PLACES, &self.text_table(SPAWN_PLACES)?)
+    }
+
+    /// The teleport network. See [`TeleportTable::read`].
+    pub fn teleports(&self) -> Result<TeleportTable, DataError> {
+        TeleportTable::read(
+            &self.text_table(TELEPORT_POINTS)?,
+            &self.text_table(TELEPORT_LINKS)?,
+            &self.text_table(TELEPORT_BUILDINGS)?,
+        )
     }
 
     /// The names of objects, by key. See [`name_table`].

@@ -62,6 +62,9 @@ const LEVEL: f64 = 3.0;
 /// the way when no way reaches the goal itself: a point inside a tree, a
 /// rock or a wall is gone to as near as the ground lets. oBot's choice.
 pub const NEAR_GOAL: f64 = 80.0;
+/// How far short of where a walk back is first stopped a way that would end
+/// in a trap is made to end. oBot's choice.
+const BACK_MARGIN: f64 = 20.0;
 
 /// Why a file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -377,6 +380,97 @@ fn level(y: f64) -> i64 {
     (y / LEVEL).round() as i64
 }
 
+/// The whole-unit height to ask a walk to `(x, z)` of `frame` with, for the
+/// walker to stand on the surface at height `y` there. OpenSRO's walk
+/// request carries its height in whole units (`server/internal/proto/
+/// movement.go`, `LocalY`, an int16), and the server stands a walker on the
+/// surface nearest the height it has (`server/internal/navmesh/graph.go`,
+/// `SurfaceAt`), so where a deck lies less than a unit above the ground,
+/// the height rounded names the ground. The whole number nearest `y` that
+/// names the same surface; `y` rounded when none within the reach of a
+/// surface does, or the point's region is not known.
+pub fn asked_height<R: Regions>(regions: &mut R, frame: Frame, x: f64, z: f64, y: f64) -> f64 {
+    let rounded = y.round();
+    let Some((id, lx, lz)) = frame.locate(x, z) else {
+        return rounded;
+    };
+    let Some(region) = regions.region(id) else {
+        return rounded;
+    };
+    let target = region.surface_at(lx, lz, y);
+    let reach = region::SURFACE_REACH_UP.ceil() as i32;
+    let mut whole: Vec<f64> = (-reach..=reach).map(|k| rounded + f64::from(k)).collect();
+    whole.sort_by(|a, b| (a - y).abs().total_cmp(&(b - y).abs()));
+    whole
+        .into_iter()
+        .find(|h| {
+            let (height, on) = region.surface_at(lx, lz, *h);
+            on == target.1 && (height - target.0).abs() < 1e-3
+        })
+        .unwrap_or(rounded)
+}
+
+/// The way, made to end where a walker can walk back from. The game's
+/// navigation meshes have edges a walker crosses one way only (OpenSRO's
+/// `docs/protocol/NAVMESH_MOVEMENT.md`, the object edges' two blocking
+/// bits), and a way that ends past one leaves the character where no walk
+/// gets it out, which OpenSRO's server was seen to do. So when the last leg
+/// cannot be walked back, the way ends on that leg where it can,
+/// [`BACK_MARGIN`] short of where the walk back is first stopped; when that
+/// is not within [`NEAR_GOAL`] of `to`, there is no way.
+fn leave_room<R: Regions>(
+    regions: &mut R,
+    frame: Frame,
+    start: Place,
+    mut way: Vec<(f32, f32)>,
+    to: (f32, f32),
+) -> Result<Vec<(f32, f32)>, NoPath> {
+    let (mut before, mut at) = (start, start);
+    for next in &way {
+        before = at;
+        let end = walk(regions, frame, at, (f64::from(next.0), f64::from(next.1)));
+        at = (end.x, end.y, end.z);
+    }
+    if walk(regions, frame, at, (before.0, before.2)).free() {
+        return Ok(way);
+    }
+    let leg = (at.0 - before.0, at.2 - before.2);
+    let length = leg.0.hypot(leg.1).max(1e-9);
+    let point = |t: f64| (before.0 + leg.0 * t, before.2 + leg.1 * t);
+    // The farthest point of the leg walked to and back from, by halving.
+    let (mut free, mut stopped) = (0.0, 1.0);
+    for _ in 0..12 {
+        let mid = (free + stopped) / 2.0;
+        let there = walk(regions, frame, before, point(mid));
+        let back = there.free()
+            && walk(
+                regions,
+                frame,
+                (there.x, there.y, there.z),
+                (before.0, before.2),
+            )
+            .free();
+        if back {
+            free = mid;
+        } else {
+            stopped = mid;
+        }
+    }
+    let t = (free - BACK_MARGIN / length).max(0.0);
+    let end = point(t);
+    if (end.0 - f64::from(to.0)).hypot(end.1 - f64::from(to.1)) > NEAR_GOAL {
+        return Err(NoPath::NotFound);
+    }
+    way.pop();
+    if t > 0.0 {
+        way.push((end.0 as f32, end.1 as f32));
+    }
+    if way.is_empty() {
+        way.push((start.0 as f32, start.2 as f32));
+    }
+    Ok(way)
+}
+
 /// Whether walking the points one after the other, from `start`, is free
 /// all the way.
 fn walks<R: Regions>(
@@ -674,7 +768,7 @@ pub fn find_path<R: Regions>(
     };
     let start = (sx, stands, sz);
     if walk(regions, frame, start, goal).free() {
-        return Ok(vec![to]);
+        return leave_room(regions, frame, start, vec![to], to);
     }
 
     // Near, the search over the tiles finds the way; far, or when that
@@ -742,11 +836,11 @@ pub fn find_path<R: Regions>(
     }
     // The way is given only when walking it, point after point, is free.
     if walks(regions, frame, start, &kept) {
-        return Ok(kept);
+        return leave_room(regions, frame, start, kept, to);
     }
     let every: Vec<(f32, f32)> = (1..way.len()).map(point).collect();
     if walks(regions, frame, start, &every) {
-        return Ok(every);
+        return leave_room(regions, frame, start, every, to);
     }
     Err(NoPath::NotFound)
 }
@@ -772,7 +866,11 @@ mod tests {
         }
 
         fn mesh(&mut self, kind: u32) -> Option<Vec<u8>> {
-            (kind == 7).then(platform_bytes)
+            match kind {
+                7 => Some(platform_bytes()),
+                8 => Some(region::trap_bytes()),
+                _ => None,
+            }
         }
     }
 
@@ -1000,6 +1098,51 @@ mod tests {
         // Asked again from there, the way is to where the walker stands.
         let again = find_path(&mut cache, FRAME, end, None, (90.0, -90.0)).unwrap();
         assert_eq!(again, vec![end]);
+    }
+
+    #[test]
+    fn asks_a_height_that_names_the_surface_meant() {
+        // The ground at 4.8 and a platform's deck 0.5 above it, at 5.3.
+        let mut decked = cache(&TestRegion {
+            objects: vec![(7, [1000.0, 0.3, 1000.0], 0.0)],
+            height: 4.8,
+            ..TestRegion::default()
+        });
+        // 5.3 rounded is 5, which is nearer the ground: 6 names the deck.
+        assert_eq!(asked_height(&mut decked, FRAME, 90.0, -90.0, 5.3), 6.0);
+        // The ground's own 4.8 rounds to 5, which names the ground.
+        assert_eq!(asked_height(&mut decked, FRAME, 90.0, -90.0, 4.8), 5.0);
+        // Off the platform there is only the ground.
+        assert_eq!(asked_height(&mut decked, FRAME, -500.0, -500.0, 4.8), 5.0);
+    }
+
+    #[test]
+    fn does_not_lead_onto_what_a_walker_cannot_walk_off() {
+        // The trap at the region's 1000..1100 both ways: the zone's x 40 to
+        // 140, z -40 to -140, gone onto by its west side only and left by
+        // none.
+        let mut trap = cache(&TestRegion {
+            objects: vec![(8, [1000.0, 0.0, 1000.0], 0.0)],
+            ..TestRegion::default()
+        });
+        // The straight walk onto it is free, and the walk back is not.
+        let on = walk(&mut trap, FRAME, (-100.0, 0.0, -90.0), (90.0, -90.0));
+        assert!(on.free() && on.y == 5.0, "{on:?}");
+        assert!(!walk(&mut trap, FRAME, (on.x, on.y, on.z), (-100.0, -90.0)).free());
+        // The way ends short of its west side, as near as the ground lets.
+        let way = find_path(&mut trap, FRAME, (-100.0, -90.0), Some(0.0), (90.0, -90.0)).unwrap();
+        let end = *way.last().unwrap();
+        assert!(end.0 < 40.0 && end.0 > 0.0, "{way:?}");
+        assert!((end.0 - 90.0).abs() <= NEAR_GOAL as f32, "{way:?}");
+        // Farther in than the near distance, there is no way at all.
+        let mut wide = cache(&TestRegion {
+            objects: vec![(8, [1000.0, 0.0, 1000.0], 0.0)],
+            ..TestRegion::default()
+        });
+        assert_eq!(
+            find_path(&mut wide, FRAME, (-100.0, -90.0), Some(0.0), (139.0, -90.0)),
+            Err(NoPath::NotFound)
+        );
     }
 
     #[test]

@@ -198,6 +198,7 @@ mod tests {
             z,
         };
         Tables {
+            gates: Default::default(),
             objects,
             items: ObjectTable::new(),
             skills: None,

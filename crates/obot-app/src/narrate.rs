@@ -182,6 +182,9 @@ impl Behaviour for Narrator {
             GameEvent::SellRefused { reason, .. } => {
                 say!(self, "the server refused the sale: {reason}");
             }
+            GameEvent::TeleportRefused { reason } => {
+                say!(self, "the teleport was refused: {reason}");
+            }
             GameEvent::Repaired { gold_spent } => say!(self, "repaired, for {gold_spent} gold"),
             GameEvent::RepairRefused { reason } => {
                 say!(self, "the server refused the repair: {reason:?}");
@@ -220,6 +223,7 @@ pub fn action_words(action: &Action) -> String {
         Action::LearnSkill { skill } => format!("learn skill {skill}"),
         Action::Buy { item, quantity } => format!("buy {quantity} of item {item}"),
         Action::Sell { slot, quantity } => format!("sell {quantity} from slot {slot}"),
+        Action::Teleport { gate, to } => format!("use the teleport at point {gate} to point {to}"),
         Action::RepairAll => "have everything repaired".to_owned(),
         Action::Deposit { slot, quantity } => format!("store {quantity} from bag slot {slot}"),
         Action::Withdraw { slot, quantity } => {

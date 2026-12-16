@@ -10,15 +10,19 @@
 //!
 //! The way is found by the [`Finder`] when there is one, around what
 //! stands between and across the whole map; without one the character
-//! walks straight. The distances and counts here are oBot's own choices.
+//! walks straight. With the teleport network ([`Gates`]) a gate, a ferry or
+//! an airship is taken when it is quicker: the character walks to it, asks
+//! the teleport, and goes on from where it arrives. The distances, counts
+//! and waits here are oBot's own choices.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use crate::behaviour::{Behaviour, Lane};
+use crate::gates::{Gates, Hop, Traveller};
 use crate::link::{Action, GameEvent};
-use crate::place::from_game;
+use crate::place::{from_game, to_game};
 use crate::route::{Finder, Found, Leg, Trip, Waypoint};
 use crate::world::{EntityKind, Position, World};
 
@@ -35,6 +39,33 @@ pub const MORE_WAYS: u32 = 3;
 /// How far the end of the way may be from where it should lead before
 /// another is looked for: a monster walked to moves.
 const REPLAN: f32 = 30.0;
+
+/// How near the place to stand at a teleport the character must be to ask
+/// it: well inside the reach OpenSRO's server takes a teleport from, 300
+/// from an NPC and 800 from a gate's building (`teleport.Reach`).
+pub const GATE_NEAR: f32 = 30.0;
+
+/// How long after asking a teleport the character may still not have
+/// arrived before the link is left out.
+pub const TELEPORT_WAIT: Duration = Duration::from_secs(30);
+
+/// A teleport the order goes by.
+#[derive(Debug, Clone, Copy)]
+struct Via {
+    hop: Hop,
+    /// When it was asked.
+    asked: Option<Duration>,
+}
+
+/// What going by a teleport wants now.
+enum GateStep {
+    /// Walk here: to the teleport, or, without one, to the target.
+    Walk(Waypoint),
+    /// Ask this.
+    Act(Action),
+    /// Nothing: the teleport was asked.
+    Wait,
+}
 
 /// Where to go.
 #[derive(Debug, Clone, PartialEq)]
@@ -161,6 +192,12 @@ pub struct Travel {
     /// Of a monster's places, those gone to, and the one being gone to.
     visited: Vec<usize>,
     heading: Option<usize>,
+    gates: Option<Gates>,
+    /// The teleport the order goes by now.
+    via: Option<Via>,
+    /// The links taken, refused or not reached in this order: not planned
+    /// again.
+    used: Vec<(u16, u16)>,
 }
 
 impl Travel {
@@ -176,7 +213,83 @@ impl Travel {
             more: 0,
             visited: Vec::new(),
             heading: None,
+            gates: None,
+            via: None,
+            used: Vec::new(),
         }
+    }
+
+    /// Takes a teleport of this network when it is quicker.
+    pub fn with_gates(mut self, gates: Gates) -> Self {
+        self.gates = (!gates.is_empty()).then_some(gates);
+        self
+    }
+
+    /// The teleport, if any, that the quickest way from `me` to `target`
+    /// takes first.
+    fn plan_hop(&self, world: &World, me: Position, target: Waypoint) -> Option<Hop> {
+        let gates = self.gates.as_ref()?;
+        let frame = world.frame();
+        let from = to_game(frame, me.x, me.z)?;
+        let to = to_game(frame, target.x, target.z)?;
+        let who = Traveller {
+            speed: world.speed()?,
+            level: world.level(),
+            gold: world.gold(),
+        };
+        gates.plan(from, to, &who, &self.used)
+    }
+
+    /// The teleport under way is left out of this order.
+    fn give_up_gate(&mut self) {
+        if let Some(via) = self.via.take() {
+            self.used.push((via.hop.gate, via.hop.to));
+        }
+        self.forget_way();
+    }
+
+    /// Going by a teleport: what to do about it now, toward `target`.
+    fn gate_step(
+        &mut self,
+        world: &World,
+        me: Position,
+        target: Waypoint,
+        now: Duration,
+    ) -> GateStep {
+        if self.via.is_none() && self.trip.is_none() && !self.looking {
+            self.via = self
+                .plan_hop(world, me, target)
+                .map(|hop| Via { hop, asked: None });
+        }
+        let Some(via) = self.via else {
+            return GateStep::Walk(target);
+        };
+        let Some((sx, sz)) = from_game(world.frame(), via.hop.stand.0, via.hop.stand.1) else {
+            self.via = None;
+            return GateStep::Walk(target);
+        };
+        if let Some(at) = via.asked {
+            if now.saturating_sub(at) >= TELEPORT_WAIT {
+                self.give_up_gate();
+            }
+            return GateStep::Wait;
+        }
+        if flat(me, sx, sz) <= GATE_NEAR {
+            self.forget_way();
+            self.via = Some(Via {
+                asked: Some(now),
+                ..via
+            });
+            return GateStep::Act(Action::Teleport {
+                gate: via.hop.gate,
+                to: via.hop.to,
+            });
+        }
+        GateStep::Walk(Waypoint {
+            x: sx,
+            z: sz,
+            y: None,
+        })
     }
 
     /// Goes by the ways this finder finds.
@@ -194,6 +307,8 @@ impl Travel {
     /// Forgets the order under way, and leaves the desk as it is.
     fn drop_order(&mut self) {
         self.goal = None;
+        self.via = None;
+        self.used.clear();
         self.forget_way();
         self.more = 0;
         self.visited.clear();
@@ -233,7 +348,11 @@ impl Travel {
                     self.end(Journey::Arrived);
                     return None;
                 }
-                Some(Waypoint { x: tx, z: tz })
+                Some(Waypoint {
+                    x: tx,
+                    z: tz,
+                    y: None,
+                })
             }
             Goal::Monster { names, at } => {
                 let wanted: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
@@ -259,6 +378,7 @@ impl Travel {
                     return Some(Waypoint {
                         x: monster.x,
                         z: monster.z,
+                        y: None,
                     });
                 }
                 loop {
@@ -282,7 +402,11 @@ impl Travel {
                         self.heading = None;
                         continue;
                     }
-                    return Some(Waypoint { x: tx, z: tz });
+                    return Some(Waypoint {
+                        x: tx,
+                        z: tz,
+                        y: None,
+                    });
                 }
             }
         }
@@ -309,9 +433,19 @@ impl Behaviour for Travel {
     }
 
     fn on_event(&mut self, _world: &World, event: &GameEvent) {
-        if matches!(event, GameEvent::EnteredWorld { .. }) {
-            // Put somewhere else: the way is looked for again from there.
-            self.forget_way();
+        match event {
+            GameEvent::EnteredWorld { .. } => {
+                // Put somewhere else, by the teleport or otherwise: the way
+                // is looked for again from there. A link taken is not
+                // planned again in this order.
+                if self.via.is_some_and(|v| v.asked.is_some()) {
+                    self.give_up_gate();
+                }
+                self.via = None;
+                self.forget_way();
+            }
+            GameEvent::TeleportRefused { .. } => self.give_up_gate(),
+            _ => {}
         }
     }
 
@@ -333,6 +467,11 @@ impl Behaviour for Travel {
         }
         let me = world.position()?;
         let target = self.target(world, me, &goal)?;
+        let target = match self.gate_step(world, me, target, now) {
+            GateStep::Walk(to) => to,
+            GateStep::Act(action) => return Some(action),
+            GateStep::Wait => return None,
+        };
         if self
             .trip_to
             .is_some_and(|to| (to.x - target.x).hypot(to.z - target.z) > REPLAN)
@@ -351,7 +490,12 @@ impl Behaviour for Travel {
                     self.trip_to = Some(target);
                 }
                 Found::Way(_) | Found::NoWay => {
-                    self.leave(Journey::NoWay);
+                    if self.via.is_some() {
+                        // No way to the teleport: go another way.
+                        self.give_up_gate();
+                    } else {
+                        self.leave(Journey::NoWay);
+                    }
                     return None;
                 }
                 Found::Looking => {
@@ -370,7 +514,17 @@ impl Behaviour for Travel {
                 let short = self.trip_to.is_some_and(|to| flat(me, to.x, to.z) > THERE);
                 self.forget_way();
                 if short {
-                    self.leave(Journey::Near);
+                    match self.via {
+                        // As near a teleport as the ground lets: near
+                        // enough to ask it, or not.
+                        Some(via) => {
+                            let stand = from_game(world.frame(), via.hop.stand.0, via.hop.stand.1);
+                            if stand.is_none_or(|(x, z)| flat(me, x, z) > GATE_NEAR) {
+                                self.give_up_gate();
+                            }
+                        }
+                        None => self.leave(Journey::Near),
+                    }
                 }
                 None
             }
@@ -378,7 +532,12 @@ impl Behaviour for Travel {
                 self.forget_way();
                 self.more += 1;
                 if self.more > MORE_WAYS {
-                    self.leave(Journey::Stuck);
+                    if self.via.is_some() {
+                        self.give_up_gate();
+                        self.more = 0;
+                    } else {
+                        self.leave(Journey::Stuck);
+                    }
                 }
                 None
             }
@@ -423,6 +582,128 @@ mod tests {
         Duration::from_secs_f32(s)
     }
 
+    /// Two gates in the minimap's coordinates: one at the frame's (100, 0),
+    /// one 3,000 of the minimap's units east, arriving 50 units from it.
+    fn two_gates() -> crate::gates::Gates {
+        use crate::gates::{GateLink, GatePoint};
+        let (ax, ay) = game(100.0, 0.0);
+        let point = |id, x: f32, y: f32| GatePoint {
+            id,
+            stand: (x, y),
+            arrive: (x + 5.0, y),
+        };
+        crate::gates::Gates::new(
+            vec![point(1, ax, ay), point(2, ax + 3000.0, ay)],
+            vec![
+                GateLink {
+                    from: 1,
+                    to: 2,
+                    fee: 0,
+                    levels: None,
+                },
+                GateLink {
+                    from: 2,
+                    to: 1,
+                    fee: 0,
+                    levels: None,
+                },
+            ],
+        )
+    }
+
+    #[test]
+    fn takes_a_gate_when_it_is_quicker_and_goes_on_from_where_it_arrives() {
+        let orders = Orders::new();
+        let mut travel = Travel::new(orders.clone()).with_gates(two_gates());
+        let mut world = world_at(0.0, 0.0);
+        world.apply(&GameEvent::Speed(50.0));
+        world.apply(&GameEvent::Level(30));
+        world.apply(&GameEvent::Gold(0));
+        let (gx, gy) = game(100.0, 0.0);
+        orders.go(Goal::Place {
+            x: gx + 3100.0,
+            y: gy,
+        });
+        // To the gate first.
+        assert_eq!(travel.decide(&world, secs(0.0)), walk(100.0, 0.0));
+        moved(&mut world, 95.0, 0.0);
+        assert_eq!(
+            travel.decide(&world, secs(10.0)),
+            Some(Action::Teleport { gate: 1, to: 2 })
+        );
+        // Waiting for the arrival.
+        assert_eq!(travel.decide(&world, secs(11.0)), None);
+        // Arrived: 30,050 east in the frame; on to the place, walking.
+        world.apply(&GameEvent::EnteredWorld {
+            zone: "field".to_owned(),
+            frame: FRAME.to_owned(),
+            position: Position {
+                x: 30_150.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        });
+        travel.on_event(
+            &world,
+            &GameEvent::EnteredWorld {
+                zone: "field".to_owned(),
+                frame: FRAME.to_owned(),
+                position: Position {
+                    x: 30_150.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            },
+        );
+        world.apply(&GameEvent::Speed(50.0));
+        assert_eq!(travel.decide(&world, secs(30.0)), walk(31_100.0, 0.0));
+        assert_eq!(travel.used, vec![(1, 2)]);
+    }
+
+    #[test]
+    fn a_refused_teleport_is_left_out_and_the_character_walks() {
+        let orders = Orders::new();
+        let mut travel = Travel::new(orders.clone()).with_gates(two_gates());
+        let mut world = world_at(95.0, 0.0);
+        world.apply(&GameEvent::Speed(50.0));
+        world.apply(&GameEvent::Level(30));
+        let (gx, gy) = game(100.0, 0.0);
+        orders.go(Goal::Place {
+            x: gx + 3100.0,
+            y: gy,
+        });
+        assert_eq!(
+            travel.decide(&world, secs(0.0)),
+            Some(Action::Teleport { gate: 1, to: 2 })
+        );
+        travel.on_event(
+            &world,
+            &GameEvent::TeleportRefused {
+                reason: "no".to_owned(),
+            },
+        );
+        assert_eq!(
+            travel.decide(&world, secs(1.0)),
+            walk(95.0 + crate::route::LONGEST_WALK, 0.0)
+        );
+        // The walk is a long one, asked in parts. Asked and never arrived: left out after the wait, too.
+        let mut travel = Travel::new(orders.clone()).with_gates(two_gates());
+        orders.go(Goal::Place {
+            x: gx + 3100.0,
+            y: gy,
+        });
+        assert_eq!(
+            travel.decide(&world, secs(0.0)),
+            Some(Action::Teleport { gate: 1, to: 2 })
+        );
+        assert_eq!(travel.decide(&world, secs(5.0)), None);
+        assert_eq!(travel.decide(&world, secs(0.0) + TELEPORT_WAIT), None);
+        assert_eq!(
+            travel.decide(&world, secs(31.0)),
+            walk(95.0 + crate::route::LONGEST_WALK, 0.0)
+        );
+    }
+
     /// A finder whose way ends short of every place: as near as the ground
     /// lets.
     struct Short;
@@ -434,6 +715,7 @@ mod tests {
             Found::Way(vec![Waypoint {
                 x: from.x + dx * k,
                 z: from.z + dz * k,
+                y: None,
             }])
         }
     }
@@ -471,8 +753,14 @@ mod tests {
     fn goes_to_a_place_by_the_way_found_and_is_there() {
         let mut world = world_at(0.0, 0.0);
         let orders = Orders::new();
-        let mut travel = Travel::new(orders.clone())
-            .finding(Finder::new(Bend(Waypoint { x: 0.0, z: 200.0 }, Vec::new())));
+        let mut travel = Travel::new(orders.clone()).finding(Finder::new(Bend(
+            Waypoint {
+                x: 0.0,
+                z: 200.0,
+                y: None,
+            },
+            Vec::new(),
+        )));
         assert_eq!(travel.decide(&world, secs(0.0)), None);
         assert!(!travel.holds_lane());
         assert_eq!(orders.journey(), Journey::Idle);
@@ -496,8 +784,16 @@ mod tests {
         let world = world_at(0.0, 0.0);
         let orders = Orders::new();
         let mut travel = Travel::new(orders.clone()).finding(Finder::new(Bend(
-            Waypoint { x: 0.0, z: 200.0 },
-            vec![Waypoint { x: 300.0, z: 200.0 }],
+            Waypoint {
+                x: 0.0,
+                z: 200.0,
+                y: None,
+            },
+            vec![Waypoint {
+                x: 300.0,
+                z: 200.0,
+                y: None,
+            }],
         )));
         let (x, y) = game(300.0, 200.0);
         orders.go(Goal::Place { x, y });

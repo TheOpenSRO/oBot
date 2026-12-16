@@ -378,6 +378,7 @@ impl Hunt {
                 let to = Waypoint {
                     x: centre.x,
                     z: centre.z,
+                    y: None,
                 };
                 match finder.way(world.frame(), me, to) {
                     Found::Looking => {
@@ -475,6 +476,7 @@ impl Hunt {
         let end = Waypoint {
             x: point.x,
             z: point.z,
+            y: None,
         };
         // A way that the monster walked away from is looked for again,
         // once its walk is over.
@@ -1460,7 +1462,18 @@ mod tests {
     #[test]
     fn stands_while_its_way_home_is_looked_for() {
         let centre = at(0.0, 0.0);
-        let way = vec![Waypoint { x: 300.0, z: 80.0 }, Waypoint { x: 0.0, z: 0.0 }];
+        let way = vec![
+            Waypoint {
+                x: 300.0,
+                z: 80.0,
+                y: None,
+            },
+            Waypoint {
+                x: 0.0,
+                z: 0.0,
+                y: None,
+            },
+        ];
         let walk = |x: f32, z: f32| Some(Action::MoveTo(Position { x, y: 7.0, z }));
         // Found after two asks: the way's first point.
         let world = world_at(400.0, 0.0);
@@ -1795,7 +1808,14 @@ mod tests {
     fn walks_to_a_monster_around_what_stands_between_then_attacks() {
         let mut world = world_at(0.0, 0.0);
         let wolf = monster(&mut world, 1, "Wolf", 40.0, 0.0);
-        let (finder, _) = around(Waypoint { x: 20.0, z: 30.0 }, Vec::new());
+        let (finder, _) = around(
+            Waypoint {
+                x: 20.0,
+                z: 30.0,
+                y: None,
+            },
+            Vec::new(),
+        );
         let mut hunt = Hunt::any().finding(finder);
         let walk = |x: f32, z: f32| Some(Action::MoveTo(Position { x, y: 7.0, z }));
         assert_eq!(hunt.decide(&world, secs(0.0)), walk(20.0, 30.0));
@@ -1818,8 +1838,16 @@ mod tests {
         let near = monster(&mut world, 1, "Wolf", 10.0, 0.0);
         let far = monster(&mut world, 2, "Wolf", 40.0, 0.0);
         let (finder, none) = around(
-            Waypoint { x: 0.0, z: 5.0 },
-            vec![Waypoint { x: 10.0, z: 0.0 }],
+            Waypoint {
+                x: 0.0,
+                z: 5.0,
+                y: None,
+            },
+            vec![Waypoint {
+                x: 10.0,
+                z: 0.0,
+                y: None,
+            }],
         );
         let mut hunt = Hunt::any().finding(finder);
         assert_eq!(hunt.decide(&world, secs(0.0)), None);
@@ -1880,7 +1908,18 @@ mod tests {
     #[test]
     fn walks_home_by_a_found_way() {
         let asks = std::rc::Rc::new(std::cell::Cell::new(0));
-        let way = vec![Waypoint { x: 300.0, z: 80.0 }, Waypoint { x: 0.0, z: 0.0 }];
+        let way = vec![
+            Waypoint {
+                x: 300.0,
+                z: 80.0,
+                y: None,
+            },
+            Waypoint {
+                x: 0.0,
+                z: 0.0,
+                y: None,
+            },
+        ];
         let centre = Position {
             x: 0.0,
             y: 0.0,

@@ -25,6 +25,7 @@ pub mod behaviour;
 pub mod berserk;
 pub mod buffs;
 pub mod engine;
+pub mod gates;
 pub mod hunt;
 pub mod link;
 pub mod loot;
@@ -43,6 +44,7 @@ pub use behaviour::{Behaviour, Lane};
 pub use berserk::Berserk;
 pub use buffs::Buffs;
 pub use engine::{Bot, RunState, StepReport};
+pub use gates::{GateLink, GatePoint, Gates, Hop, Traveller};
 pub use hunt::Hunt;
 pub use link::{
     Action, ChatChannel, GameEvent, GameLink, LinkError, LinkKind, PartyLeave, PetItemState,

@@ -122,10 +122,56 @@ impl Pathfinder {
     }
 }
 
+impl Pathfinder {
+    /// The way's points, a leg longer than a walk the server takes cut in
+    /// parts, each with the height the walk from the one before reaches it
+    /// at.
+    fn on_the_ground(&mut self, frame: &str, from: Position, way: &[(f32, f32)]) -> Vec<Waypoint> {
+        let mut points = Vec::with_capacity(way.len());
+        let mut at = (from.x, from.z);
+        let mut height = Some(from.y);
+        for &(x, z) in way {
+            let length = (x - at.0).hypot(z - at.1);
+            let parts = (length / PART).ceil().max(1.0);
+            // At most a few hundred parts: a leg is never longer than the map.
+            let parts = parts.min(1000.0) as u32;
+            let start = at;
+            for k in 1..=parts {
+                let f = k as f32 / parts as f32;
+                let to = (start.0 + (x - start.0) * f, start.1 + (z - start.1) * f);
+                let end = self.walk(frame, at, height, to);
+                height = end.map(|e| e.y as f32).filter(|y| y.is_finite());
+                // Asked in whole units, as the wire carries it.
+                let asked = height.zip(Frame::parse(frame)).map(|(y, f)| {
+                    obot_nav::asked_height(
+                        &mut self.cache,
+                        f,
+                        f64::from(to.0),
+                        f64::from(to.1),
+                        f64::from(y),
+                    ) as f32
+                });
+                points.push(Waypoint {
+                    x: to.0,
+                    z: to.1,
+                    y: asked,
+                });
+                at = to;
+            }
+        }
+        points
+    }
+}
+
+/// The longest leg of a found way: under the longest walk a trip asks at
+/// once ([`obot_core::route::LONGEST_WALK`]), so each part is asked whole,
+/// at the height of its end.
+const PART: f32 = obot_core::route::LONGEST_WALK - 100.0;
+
 impl WayFinder for Pathfinder {
     fn way(&mut self, frame: &str, from: Position, to: Waypoint) -> Found {
         match self.find(frame, (from.x, from.z), Some(from.y), (to.x, to.z)) {
-            Ok(way) => Found::Way(way.into_iter().map(|(x, z)| Waypoint { x, z }).collect()),
+            Ok(way) => Found::Way(self.on_the_ground(frame, from, &way)),
             Err(_) => Found::NoWay,
         }
     }
@@ -291,6 +337,7 @@ mod tests {
                 Waypoint {
                     x: from.x,
                     z: from.z,
+                    y: None,
                 },
                 to,
             ])
@@ -312,8 +359,16 @@ mod tests {
     fn looks_on_a_thread_of_its_own() {
         let (go, gate) = mpsc::channel();
         let mut finder = Background::new(move || Gated(gate)).unwrap();
-        let to = Waypoint { x: 10.0, z: 0.0 };
-        let start = Waypoint { x: 0.0, z: 0.0 };
+        let to = Waypoint {
+            x: 10.0,
+            z: 0.0,
+            y: None,
+        };
+        let start = Waypoint {
+            x: 0.0,
+            z: 0.0,
+            y: None,
+        };
         assert_eq!(finder.way("1/2", here(0.0, 0.0), to), Found::Looking);
         thread::sleep(Duration::from_millis(50));
         assert_eq!(finder.way("1/2", here(0.0, 0.0), to), Found::Looking);
@@ -334,10 +389,21 @@ mod tests {
         let far = here(100.0, 0.0);
         assert_eq!(
             answer(&mut finder, far, to),
-            Found::Way(vec![Waypoint { x: 100.0, z: 0.0 }, to])
+            Found::Way(vec![
+                Waypoint {
+                    x: 100.0,
+                    z: 0.0,
+                    y: None
+                },
+                to
+            ])
         );
         // No way is told as none.
-        let nowhere = Waypoint { x: -5.0, z: 0.0 };
+        let nowhere = Waypoint {
+            x: -5.0,
+            z: 0.0,
+            y: None,
+        };
         go.send(()).unwrap();
         assert_eq!(answer(&mut finder, far, nowhere), Found::NoWay);
     }
@@ -354,7 +420,11 @@ mod tests {
     #[test]
     fn a_finder_that_broke_finds_nothing() {
         let mut finder = Background::new(|| Broken).unwrap();
-        let to = Waypoint { x: 10.0, z: 0.0 };
+        let to = Waypoint {
+            x: 10.0,
+            z: 0.0,
+            y: None,
+        };
         assert_eq!(finder.way("1/2", here(0.0, 0.0), to), Found::Looking);
         assert_eq!(answer(&mut finder, here(0.0, 0.0), to), Found::NoWay);
         assert_eq!(finder.way("1/2", here(0.0, 0.0), to), Found::NoWay);

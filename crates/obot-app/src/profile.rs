@@ -147,6 +147,9 @@ pub struct Profile {
     pub party: Option<PartyProfile>,
     /// Pets.
     pub pets: Option<PetsProfile>,
+    /// Going where the bot is told to.
+    #[serde(default)]
+    pub travel: TravelProfile,
     /// Plugins, in the order they are added to the bot.
     #[serde(default, rename = "plugin")]
     pub plugins: Vec<PluginProfile>,
@@ -406,6 +409,23 @@ pub struct ReviveProfile {
     /// Lie this many seconds before anything, for another player to
     /// revive the character.
     pub wait_seconds: Option<u32>,
+}
+
+/// Going where the bot is told to.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TravelProfile {
+    /// A town's gate, a ferry or an airship is taken when it is quicker
+    /// than walking; from level 21 the game charges its fee. On unless
+    /// set false.
+    #[serde(default = "yes")]
+    pub teleports: bool,
+}
+
+impl Default for TravelProfile {
+    fn default() -> Self {
+        TravelProfile { teleports: true }
+    }
 }
 
 /// A route to walk after the character was put somewhere.

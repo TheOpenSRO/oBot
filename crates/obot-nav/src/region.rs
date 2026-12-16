@@ -28,7 +28,7 @@ const PLANES: usize = 6;
 /// The footing of a walker on the ground itself.
 pub(crate) const ON_TERRAIN: i32 = -1;
 
-const SURFACE_REACH_UP: f64 = 12.0;
+pub(crate) const SURFACE_REACH_UP: f64 = 12.0;
 const BLOCKS_FROM_OUTSIDE: u8 = 0x01;
 const BLOCKS_FROM_INSIDE: u8 = 0x02;
 const IGNORED_FROM_OUTSIDE: u8 = 0x10;
@@ -1339,6 +1339,30 @@ pub(crate) fn platform_bytes() -> Vec<u8> {
             (1, 2, 0, NO_CELL, 3),
             (2, 3, 1, NO_CELL, 3),
             (3, 0, 1, NO_CELL, 0),
+        ],
+        &[(0, 2, 0, 1, 0)],
+        &[],
+    )
+}
+
+/// The same platform, its west side flagged to stop a walker leaving the
+/// object and not one stepping onto it: a walker gets on and cannot get
+/// off.
+#[cfg(test)]
+pub(crate) fn trap_bytes() -> Vec<u8> {
+    crate::mesh::mesh_bytes(
+        &[
+            [0.0, 5.0, 0.0],
+            [100.0, 5.0, 0.0],
+            [100.0, 5.0, 100.0],
+            [0.0, 5.0, 100.0],
+        ],
+        &[[0, 1, 2], [0, 2, 3]],
+        &[
+            (0, 1, 0, NO_CELL, 3),
+            (1, 2, 0, NO_CELL, 3),
+            (2, 3, 1, NO_CELL, 3),
+            (3, 0, 1, NO_CELL, BLOCKS_FROM_INSIDE),
         ],
         &[(0, 2, 0, 1, 0)],
         &[],
