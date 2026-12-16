@@ -59,6 +59,21 @@ pub const ENGAGED: Duration = Duration::from_secs(5);
 /// it. The time is this behaviour's own choice.
 pub const STRUCK_MEMORY: Duration = Duration::from_secs(10);
 
+/// How long a monster that no way leads to, or that the character could
+/// not reach, is left alone. oBot's own choice.
+pub const UNREACHABLE_MEMORY: Duration = Duration::from_secs(60);
+
+/// How long a target is fought for with no blow landing, while it does not
+/// strike the character, before it is taken to be out of reach: the
+/// character is walking into something, or the monster stands where no
+/// walk reaches. Counted from when the way to it was walked. oBot's own
+/// choice.
+pub const NO_BLOW_GIVE_UP: Duration = Duration::from_secs(20);
+
+/// How far a monster may move from the end of the way found to it before a
+/// way is looked for again.
+const REPLAN: f32 = 15.0;
+
 /// How long a monster seen in somebody else's fight is left to them after
 /// the last sign of it. The time is this behaviour's own choice.
 pub const TAKEN_MEMORY: Duration = Duration::from_secs(10);
@@ -207,6 +222,26 @@ pub struct Hunt {
     taken_now: Vec<EntityId>,
     /// The monsters in somebody else's fight, and when each was last told.
     taken: BTreeMap<EntityId, Duration>,
+    /// The monsters out of reach, and when that was found.
+    unreachable: BTreeMap<EntityId, Duration>,
+    /// The way to the target: where it ends, and the walk along it before
+    /// the last straight stretch (none: that stretch is all of it).
+    target_way: Option<(Waypoint, Option<Trip>)>,
+    /// Since when the way to the target is looked for.
+    target_looking: Option<Duration>,
+    /// Since when the target is fought for: from its choice, or from the
+    /// end of the walk to it.
+    target_since: Option<Duration>,
+}
+
+/// What the way to the target wants now.
+enum WayStep {
+    /// Ask this walk.
+    Go(Action),
+    /// Nothing now.
+    Stand,
+    /// No way leads there.
+    Out,
 }
 
 impl Hunt {
@@ -319,8 +354,9 @@ impl Hunt {
         self
     }
 
-    /// Walks back to the area by the ways this finder finds, and straight
-    /// only when it finds none.
+    /// Walks by the ways this finder finds: to the monster chosen, which is
+    /// left alone for [`UNREACHABLE_MEMORY`] when no way leads to it, and
+    /// back to the area, straight only when it finds none.
     pub fn finding(mut self, finder: Finder) -> Self {
         self.finder = Some(finder);
         self
@@ -413,6 +449,71 @@ impl Hunt {
         self.asked_at = None;
         self.landed = false;
         self.landed_at = None;
+        self.target_way = None;
+        self.target_looking = None;
+        self.target_since = None;
+    }
+
+    /// Leaves the target alone a while: no way leads to it.
+    fn out_of_reach(&mut self, id: EntityId, now: Duration) {
+        self.unreachable.insert(id, now);
+        self.forget_target();
+    }
+
+    /// The walk along the way found to the target, before its last straight
+    /// stretch; `None` when that stretch is all that is left, or when the
+    /// way is still looked for after [`WAY_PATIENCE`] (the walk is then
+    /// straight, as without a finder).
+    fn way_to_target(
+        &mut self,
+        world: &World,
+        finder: &Finder,
+        me: Position,
+        point: Position,
+        now: Duration,
+    ) -> Option<WayStep> {
+        let end = Waypoint {
+            x: point.x,
+            z: point.z,
+        };
+        // A way that the monster walked away from is looked for again,
+        // once its walk is over.
+        if let Some((was, None)) = &self.target_way {
+            if (was.x - end.x).hypot(was.z - end.z) > REPLAN {
+                self.target_way = None;
+            }
+        }
+        if self.target_way.is_none() {
+            match finder.way(world.frame(), me, end) {
+                Found::Way(points) => {
+                    self.target_looking = None;
+                    let trip = (points.len() > 1)
+                        .then(|| Trip::found(points[..points.len() - 1].to_vec()));
+                    self.target_way = Some((end, trip));
+                }
+                Found::NoWay => return Some(WayStep::Out),
+                Found::Looking => {
+                    let since = *self.target_looking.get_or_insert(now);
+                    return (now.saturating_sub(since) < WAY_PATIENCE).then_some(WayStep::Stand);
+                }
+            }
+        }
+        let leg = match self.target_way.as_mut() {
+            Some((_, Some(trip))) => trip.step(world, me, now),
+            _ => return None,
+        };
+        match leg {
+            Leg::Walk(action) => Some(WayStep::Go(action)),
+            Leg::Wait => Some(WayStep::Stand),
+            Leg::Done => {
+                if let Some((_, trip)) = self.target_way.as_mut() {
+                    *trip = None;
+                }
+                self.target_since = Some(now);
+                None
+            }
+            Leg::Stuck => Some(WayStep::Out),
+        }
     }
 
     fn wanted(&self, entity: &Entity) -> bool {
@@ -428,6 +529,7 @@ impl Hunt {
                 .rank
                 .is_none_or(|rank| !self.skip_ranks.contains(&rank))
             && !(self.leave_taken && self.taken.contains_key(&entity.id))
+            && !self.unreachable.contains_key(&entity.id)
     }
 
     /// The nearest living monster that struck the character of late,
@@ -565,6 +667,7 @@ impl Behaviour for Hunt {
                 self.struck.clear();
                 self.taken_now.clear();
                 self.taken.clear();
+                self.unreachable.clear();
                 self.arrived = true;
                 // Put somewhere else: a way home found before leads from
                 // where the character no longer is.
@@ -579,6 +682,7 @@ impl Behaviour for Hunt {
                 self.struck.clear();
                 self.taken_now.clear();
                 self.taken.clear();
+                self.unreachable.clear();
             }
             _ => {}
         }
@@ -610,6 +714,8 @@ impl Behaviour for Hunt {
         for id in std::mem::take(&mut self.taken_now) {
             self.taken.insert(id, now);
         }
+        self.unreachable
+            .retain(|_, at| now.saturating_sub(*at) < UNREACHABLE_MEMORY);
         self.taken.retain(|id, at| {
             now.saturating_sub(*at) < TAKEN_MEMORY && world.entity(*id).is_some_and(|e| e.alive)
         });
@@ -669,6 +775,27 @@ impl Behaviour for Hunt {
         let engaged = self
             .landed_at
             .is_some_and(|at| now.saturating_sub(at) < ENGAGED);
+        let since = *self.target_since.get_or_insert(now);
+        let strikes = self.struck.contains_key(&id);
+        // Fought for long with no blow landing and none from it: out of
+        // reach, whatever stands between.
+        if self.landed_at.is_none() && !strikes && now.saturating_sub(since) >= NO_BLOW_GIVE_UP {
+            self.out_of_reach(id, now);
+            return None;
+        }
+        if !engaged && !strikes {
+            if let Some(finder) = self.finder.clone() {
+                match self.way_to_target(world, &finder, me, point, now) {
+                    Some(WayStep::Go(action)) => return Some(action),
+                    Some(WayStep::Stand) => return None,
+                    Some(WayStep::Out) => {
+                        self.out_of_reach(id, now);
+                        return None;
+                    }
+                    None => {}
+                }
+            }
+        }
         // Through a client the attack is asked at once: the client walks
         // the character into reach, as it does for a player's click, and a
         // walk of the hunt's own first would end short of the monster's body
@@ -1639,6 +1766,105 @@ mod tests {
         hunt.on_event(&world, &entry);
         assert_eq!(hunt.target(), None);
         assert_eq!(hunt.decide(&world, secs(1.0)), None);
+    }
+
+    /// A finder whose way to anywhere goes by one point first, and that has
+    /// none to the places it is told; it counts its "no way" answers.
+    struct Around(Waypoint, Vec<Waypoint>, std::rc::Rc<std::cell::Cell<u32>>);
+
+    impl crate::route::WayFinder for Around {
+        fn way(&mut self, _frame: &str, _from: Position, to: Waypoint) -> Found {
+            if self.1.iter().any(|w| (w.x - to.x).hypot(w.z - to.z) < 1.0) {
+                self.2.set(self.2.get() + 1);
+                Found::NoWay
+            } else {
+                Found::Way(vec![self.0, to])
+            }
+        }
+    }
+
+    fn around(by: Waypoint, none_to: Vec<Waypoint>) -> (Finder, std::rc::Rc<std::cell::Cell<u32>>) {
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        (
+            Finder::new(Around(by, none_to, std::rc::Rc::clone(&count))),
+            count,
+        )
+    }
+
+    #[test]
+    fn walks_to_a_monster_around_what_stands_between_then_attacks() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 40.0, 0.0);
+        let (finder, _) = around(Waypoint { x: 20.0, z: 30.0 }, Vec::new());
+        let mut hunt = Hunt::any().finding(finder);
+        let walk = |x: f32, z: f32| Some(Action::MoveTo(Position { x, y: 7.0, z }));
+        assert_eq!(hunt.decide(&world, secs(0.0)), walk(20.0, 30.0));
+        assert_eq!(hunt.target(), Some(wolf));
+        let moved = GameEvent::SelfMoved {
+            position: Position {
+                x: 20.0,
+                y: 7.0,
+                z: 30.0,
+            },
+        };
+        world.apply(&moved);
+        // Past the way's bend, the last stretch is walked straight.
+        assert_eq!(hunt.decide(&world, secs(1.0)), walk(40.0, 0.0));
+    }
+
+    #[test]
+    fn leaves_a_monster_no_way_leads_to_for_a_while() {
+        let mut world = world_at(0.0, 0.0);
+        let near = monster(&mut world, 1, "Wolf", 10.0, 0.0);
+        let far = monster(&mut world, 2, "Wolf", 40.0, 0.0);
+        let (finder, none) = around(
+            Waypoint { x: 0.0, z: 5.0 },
+            vec![Waypoint { x: 10.0, z: 0.0 }],
+        );
+        let mut hunt = Hunt::any().finding(finder);
+        assert_eq!(hunt.decide(&world, secs(0.0)), None);
+        hunt.decide(&world, secs(0.1));
+        assert_eq!(hunt.target(), Some(far));
+        assert_eq!(none.get(), 1);
+        // With the far one gone, the near one is not asked about again
+        // until the memory is over.
+        world.apply(&GameEvent::EntityDied { id: far });
+        hunt.decide(&world, secs(1.0));
+        hunt.decide(&world, secs(59.0));
+        assert_eq!(none.get(), 1);
+        hunt.decide(&world, UNREACHABLE_MEMORY);
+        assert_eq!(none.get(), 2);
+        let _ = near;
+    }
+    #[test]
+    fn gives_up_a_monster_its_blows_never_reach() {
+        let mut world = world_at(0.0, 0.0);
+        let stuck = monster(&mut world, 1, "Wolf", 3.0, 0.0);
+        let other = monster(&mut world, 2, "Wolf", 30.0, 0.0);
+        let mut hunt = Hunt::any();
+        let mut t = 0.0;
+        while t < 19.5 {
+            hunt.decide(&world, secs(t));
+            assert_eq!(hunt.target(), Some(stuck), "at {t}");
+            t += 0.5;
+        }
+        hunt.decide(&world, secs(20.0));
+        hunt.decide(&world, secs(20.1));
+        assert_eq!(hunt.target(), Some(other));
+
+        // One that strikes the character is not given up.
+        let mut hunt = Hunt::any();
+        hunt.decide(&world, secs(0.0));
+        hunt.on_event(
+            &world,
+            &GameEvent::Struck {
+                by: stuck,
+                damage: 3,
+            },
+        );
+        hunt.decide(&world, secs(21.0));
+        hunt.decide(&world, secs(21.1));
+        assert_eq!(hunt.target(), Some(stuck));
     }
 
     /// A finder that gives the same way every time and counts the asks.

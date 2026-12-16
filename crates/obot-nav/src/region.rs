@@ -7,6 +7,7 @@
 //! server ends it. What is oBot's own is only how the edges and cells are
 //! sorted into squares to be found quickly, which changes no answer.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::geom::{
@@ -38,6 +39,12 @@ const CELL_EDGE_SLOTS: usize = 3;
 const MAX_CELL_STEPS: usize = 512;
 const LEVEL_REACH: f64 = 1.0;
 const TERRAIN_BLOCK_NUDGE: f64 = 0.2;
+/// How near a line an edge of the ground must lie to be taken to lie
+/// along it.
+const ON_LINE: f64 = 0.01;
+/// The least opening between two cells taken to let a walker through.
+/// oBot's choice.
+const LEAST_OPENING: f64 = 0.5;
 
 const MAGIC: &[u8; 12] = b"JMXVNVM 1000";
 
@@ -460,6 +467,14 @@ pub struct Region {
     terrain: Vec<(V2, V2)>,
     /// For each tile, the edges of `terrain` whose box touches it.
     terrain_tiles: Vec<Vec<u32>>,
+    /// For each cell, the openings into the cells next to it: the ends
+    /// of each, and the cell beyond.
+    openings: Vec<Vec<(V2, V2, usize)>>,
+    /// For each object a walker on it crosses the ground's edges on: the
+    /// ground cells under it. See [`Region::over`].
+    over: BTreeMap<usize, Vec<usize>>,
+    /// For each ground cell, the objects of `over` above it.
+    under: Vec<Vec<usize>>,
     /// The region's objects by their place in its list; `None` for one
     /// with no walkable mesh.
     objects: Vec<Option<Placed>>,
@@ -514,6 +529,128 @@ fn f64_at(b: &[u8], at: usize) -> f64 {
 fn tile_index(x: f64) -> Option<usize> {
     let t = (x / TILE).floor();
     (t >= 0.0 && t < TILES as f64).then_some(t as usize)
+}
+
+/// The parts of a segment along x or along z, from `a` to `b`, that no edge
+/// of `terrain` lying along it covers. A walker crosses the segment only
+/// there: the rule of a step looks at no other edge of the ground.
+fn open_parts(terrain: &[(V2, V2)], tiles: &[Vec<u32>], a: V2, b: V2) -> Vec<(V2, V2)> {
+    let along_x = (a.y - b.y).abs() < ON_LINE;
+    let line = if along_x { a.y } else { a.x };
+    let (low, high) = if along_x {
+        (a.x.min(b.x), a.x.max(b.x))
+    } else {
+        (a.y.min(b.y), a.y.max(b.y))
+    };
+    let mut covered = Vec::new();
+    for row in tile_clamped(a.y.min(b.y) - 1.0)..=tile_clamped(a.y.max(b.y) + 1.0) {
+        for col in tile_clamped(a.x.min(b.x) - 1.0)..=tile_clamped(a.x.max(b.x) + 1.0) {
+            for index in &tiles[row * TILES + col] {
+                let (p, q) = terrain[*index as usize];
+                let (on, from, to) = if along_x {
+                    (
+                        (p.y - line).abs() < ON_LINE && (q.y - line).abs() < ON_LINE,
+                        p.x,
+                        q.x,
+                    )
+                } else {
+                    (
+                        (p.x - line).abs() < ON_LINE && (q.x - line).abs() < ON_LINE,
+                        p.y,
+                        q.y,
+                    )
+                };
+                if on {
+                    covered.push((from.min(to).max(low), from.max(to).min(high)));
+                }
+            }
+        }
+    }
+    covered.retain(|(from, to)| to > from);
+    covered.sort_by(|p, q| p.0.total_cmp(&q.0));
+    let mut parts = Vec::new();
+    let mut at = low;
+    for (from, to) in covered {
+        if from > at + LEAST_OPENING {
+            parts.push((at, from));
+        }
+        at = at.max(to);
+    }
+    if high > at + LEAST_OPENING {
+        parts.push((at, high));
+    }
+    parts
+        .into_iter()
+        .map(|(from, to)| {
+            if along_x {
+                (v2(from, line), v2(to, line))
+            } else {
+                (v2(line, from), v2(line, to))
+            }
+        })
+        .collect()
+}
+
+/// Joins the parts that meet end to end, in order along their line.
+pub(crate) fn joined(mut parts: Vec<(V2, V2)>) -> Vec<(V2, V2)> {
+    parts.sort_by(|p, q| (p.0.x + p.0.y).total_cmp(&(q.0.x + q.0.y)));
+    let mut out: Vec<(V2, V2)> = Vec::new();
+    for (a, b) in parts {
+        match out.last_mut() {
+            Some(last) if last.1.dist(a) < ON_LINE => last.1 = b,
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// For each ground cell, its openings into the cells next to it: where a
+/// side of one of its tiles is a side of another cell's tile and no edge
+/// of the ground covers it. The cells are made of whole tiles.
+fn openings(
+    cells: &[GroundCell],
+    tile_cell: &[i32],
+    terrain: &[(V2, V2)],
+    tiles: &[Vec<u32>],
+) -> Vec<Vec<(V2, V2, usize)>> {
+    let cell = |row: usize, col: usize| {
+        usize::try_from(tile_cell[row * TILES + col])
+            .ok()
+            .filter(|c| *c < cells.len())
+    };
+    let mut between: BTreeMap<(usize, usize), Vec<(V2, V2)>> = BTreeMap::new();
+    for row in 0..TILES {
+        for col in 0..TILES {
+            let Some(here) = cell(row, col) else {
+                continue;
+            };
+            let (x, z) = (col as f64 * TILE, row as f64 * TILE);
+            for (next, a, b) in [
+                ((row, col + 1), v2(x + TILE, z), v2(x + TILE, z + TILE)),
+                ((row + 1, col), v2(x, z + TILE), v2(x + TILE, z + TILE)),
+            ] {
+                if next.0 >= TILES || next.1 >= TILES {
+                    continue;
+                }
+                let Some(there) = cell(next.0, next.1).filter(|c| *c != here) else {
+                    continue;
+                };
+                let key = (here.min(there), here.max(there));
+                between
+                    .entry(key)
+                    .or_default()
+                    .extend(open_parts(terrain, tiles, a, b));
+            }
+        }
+    }
+    let mut out = vec![Vec::new(); cells.len()];
+    for ((one, other), parts) in between {
+        for (a, b) in joined(parts) {
+            out[one].push((a, b, other));
+            out[other].push((a, b, one));
+        }
+    }
+    out
 }
 
 fn tile_clamped(x: f64) -> usize {
@@ -586,7 +723,7 @@ impl Region {
         let [mut terrain, global] = lists;
         terrain.extend(global);
         let tiles = c.take(TILES * TILES * 8, "the tile map")?;
-        let tile_cell = tiles
+        let tile_cell: Vec<i32> = tiles
             .chunks_exact(8)
             .map(|t| i32::from_le_bytes([t[0], t[1], t[2], t[3]]))
             .collect();
@@ -613,6 +750,41 @@ impl Region {
                 }
             }
         }
+        let openings = openings(&cells, &tile_cell, &terrain, &terrain_tiles);
+        let mut over = BTreeMap::new();
+        let mut under = vec![Vec::new(); cells.len()];
+        for (index, placed) in objects.iter().enumerate() {
+            let Some(p) = placed.as_ref().filter(|p| !p.terrain_collide) else {
+                continue;
+            };
+            let mut below: Vec<usize> = Vec::new();
+            for cell in 0..p.cells.len() {
+                let (a, b, c) = p.tri(cell);
+                let (low, high) = (
+                    v2(a.x.min(b.x).min(c.x), a.z.min(b.z).min(c.z)),
+                    v2(a.x.max(b.x).max(c.x), a.z.max(b.z).max(c.z)),
+                );
+                if high.x < 0.0 || high.y < 0.0 || low.x >= REGION_SPAN || low.y >= REGION_SPAN {
+                    continue;
+                }
+                for row in tile_clamped(low.y)..=tile_clamped(high.y) {
+                    for col in tile_clamped(low.x)..=tile_clamped(high.x) {
+                        let ground = usize::try_from(tile_cell[row * TILES + col])
+                            .ok()
+                            .filter(|g| *g < cells.len());
+                        if let Some(g) = ground.filter(|g| !below.contains(g)) {
+                            below.push(g);
+                        }
+                    }
+                }
+            }
+            for g in &below {
+                under[*g].push(index);
+            }
+            if !below.is_empty() {
+                over.insert(index, below);
+            }
+        }
         let mut object_tiles = vec![Vec::new(); TILES * TILES];
         for (index, placed) in objects.iter().enumerate() {
             let Some(p) = placed.as_ref().filter(|p| p.min.x <= p.max.x) else {
@@ -632,9 +804,51 @@ impl Region {
             plane_heights,
             terrain,
             terrain_tiles,
+            openings,
+            over,
+            under,
             objects,
             object_tiles,
         })
+    }
+
+    /// The ground cell at a point of the region.
+    pub(crate) fn cell_at(&self, x: f64, z: f64) -> Option<usize> {
+        self.cell_index_at(x, z)
+    }
+
+    /// The least and greatest corners of a ground cell.
+    pub(crate) fn cell_box(&self, cell: usize) -> (V2, V2) {
+        (self.cells[cell].min, self.cells[cell].max)
+    }
+
+    /// The openings from a ground cell into the cells next to it in the
+    /// region: the ends of each, and the cell beyond.
+    pub(crate) fn openings(&self, cell: usize) -> &[(V2, V2, usize)] {
+        self.openings.get(cell).map_or(&[], Vec::as_slice)
+    }
+
+    /// The ground cells under an object a walker on it crosses the
+    /// ground's edges on, as OpenSRO's rule of a step lets it: one whose
+    /// mesh does not collide with the ground, such as a bridge.
+    pub(crate) fn over(&self, object: usize) -> &[usize] {
+        self.over.get(&object).map_or(&[], Vec::as_slice)
+    }
+
+    /// The objects of [`Region::over`] above a ground cell.
+    pub(crate) fn under(&self, cell: usize) -> &[usize] {
+        self.under.get(cell).map_or(&[], Vec::as_slice)
+    }
+
+    /// The least and greatest corners of an object's box.
+    pub(crate) fn object_box(&self, object: usize) -> Option<(V2, V2)> {
+        self.objects.get(object)?.as_ref().map(|p| (p.min, p.max))
+    }
+
+    /// The parts of a segment along x or along z, from `a` to `b`, that no
+    /// edge of the ground stopping a walker covers.
+    pub(crate) fn open_parts(&self, a: V2, b: V2) -> Vec<(V2, V2)> {
+        open_parts(&self.terrain, &self.terrain_tiles, a, b)
     }
 
     /// How many edges of the region's ground stop a walker.
@@ -1038,6 +1252,9 @@ pub(crate) struct TestRegion {
     pub objects: Vec<(u32, [f32; 3], f32)>,
     /// The ground's edges inside the region: ends and flags.
     pub edges: Vec<([f32; 4], u8)>,
+    /// The ground's cells, each its least and greatest x and z, made of
+    /// whole tiles; none is one cell over the whole region.
+    pub cells: Vec<[f32; 4]>,
     /// The ground's height everywhere.
     pub height: f32,
 }
@@ -1060,14 +1277,21 @@ pub(crate) fn region_bytes(region: &TestRegion) -> Vec<u8> {
         out.extend_from_slice(&1u16.to_le_bytes());
         out.extend_from_slice(&[0u8; 6]);
     }
-    out.extend_from_slice(&1u32.to_le_bytes());
-    out.extend_from_slice(&1u32.to_le_bytes());
-    for n in [0.0f32, 0.0, 1920.0, 1920.0] {
-        out.extend_from_slice(&n.to_le_bytes());
-    }
-    out.push(region.objects.len() as u8);
-    for i in 0..region.objects.len() as u16 {
-        out.extend_from_slice(&i.to_le_bytes());
+    let cells = if region.cells.is_empty() {
+        vec![[0.0f32, 0.0, 1920.0, 1920.0]]
+    } else {
+        region.cells.clone()
+    };
+    out.extend_from_slice(&(cells.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(cells.len() as u32).to_le_bytes());
+    for cell in &cells {
+        for n in cell {
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+        out.push(region.objects.len() as u8);
+        for i in 0..region.objects.len() as u16 {
+            out.extend_from_slice(&i.to_le_bytes());
+        }
     }
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&(region.edges.len() as u32).to_le_bytes());
@@ -1079,7 +1303,17 @@ pub(crate) fn region_bytes(region: &TestRegion) -> Vec<u8> {
         edge[16] = *flags;
         out.extend_from_slice(&edge);
     }
-    out.extend(std::iter::repeat_n(0u8, TILES * TILES * 8));
+    for row in 0..TILES {
+        for col in 0..TILES {
+            let (x, z) = ((col as f32 + 0.5) * 20.0, (row as f32 + 0.5) * 20.0);
+            let cell = cells
+                .iter()
+                .position(|c| x >= c[0] && x < c[2] && z >= c[1] && z < c[3])
+                .map_or(-1, |i| i as i32);
+            out.extend_from_slice(&cell.to_le_bytes());
+            out.extend_from_slice(&[0u8; 4]);
+        }
+    }
     for _ in 0..HEIGHTS * HEIGHTS {
         out.extend_from_slice(&region.height.to_le_bytes());
     }
@@ -1139,6 +1373,7 @@ mod tests {
                 ([0.0, 7.0, 10.0, 7.0], 4),
             ],
             height: 2.0,
+            ..TestRegion::default()
         };
         let bytes = region_bytes(&spec);
         let read = region(&spec);

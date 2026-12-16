@@ -151,12 +151,13 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                 // The profile's check refuses it.
                 (None, None) => hunt,
             };
-            if let Some(finder) = &finder {
-                hunt = hunt.finding(finder.clone());
-                notes.push(
-                    "the way back to the hunting area is found over your game's own map".to_owned(),
-                );
-            }
+        }
+        if let Some(finder) = &finder {
+            hunt = hunt.finding(finder.clone());
+            notes.push(
+                "the ways to the monsters and back to the hunting area are found over your game's own map"
+                    .to_owned(),
+            );
         }
         out.push(Box::new(hunt));
         if wanted.berserk {

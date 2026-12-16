@@ -10,21 +10,26 @@
 //!
 //! [`find_path`] is oBot's own: a search over the middles of the 20-unit
 //! tiles, each step between two of them judged by [`walk`], and then the
-//! points that a straight walk can skip are dropped.
+//! points that a straight walk can skip are dropped. A way too far for
+//! that search follows a corridor: the ground cells from the start's to
+//! the goal's, found over the edges between cells that do not stop a
+//! walker (see `corridor`), and walked by [`walk`] from crossing to
+//! crossing.
 //!
 //! The crate does no I/O: the caller hands it the files' bytes through a
 //! [`Source`].
 
+mod corridor;
 mod geom;
 mod mesh;
 mod region;
 
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
-use geom::{v2, V3};
+use geom::{v2, V2, V3};
 use region::ON_TERRAIN;
 
 pub use mesh::{mesh_path, ObjectIndex, ObjectMesh};
@@ -36,6 +41,21 @@ pub const SEARCH_LIMIT: usize = 60_000;
 const MARGIN: i64 = 48;
 /// How near the end a search tries the straight walk to it.
 const END_NEAR: f64 = 60.0;
+/// From how far apart the two ends of a way are, the way follows a
+/// corridor first: half a region. oBot's choice.
+const FAR: f64 = 960.0;
+/// The most places the search over the tiles looks at on the way to one
+/// crossing of a corridor. oBot's choice.
+const LEG_LIMIT: usize = 6_000;
+/// How many times a corridor is looked for again with a crossing left
+/// out. oBot's choice.
+const REPLANS: usize = 48;
+/// How far apart the other points of an opening are that are tried when
+/// the one a corridor chose is not reached. oBot's choice.
+const ALONG: f64 = 8.0;
+/// How many of those the search over the tiles is tried to. oBot's
+/// choice.
+const ELSEWHERE_SEARCHES: usize = 3;
 /// Two heights at one place nearer than this are one place to the search.
 const LEVEL: f64 = 3.0;
 
@@ -96,6 +116,18 @@ impl Frame {
         }
         let id = ((rx as u16) << 8) | ry as u16;
         Some((id, x + half - ky * REGION_SPAN, kx * REGION_SPAN + half - z))
+    }
+
+    /// The point of the zone at a point of a region in the region's own
+    /// coordinates: the other way from [`Frame::locate`].
+    pub(crate) fn zone_of(self, id: u16, at: V2) -> V2 {
+        let half = REGION_SPAN / 2.0;
+        let ky = f64::from(id & 0xff) - f64::from(self.y);
+        let kx = f64::from(self.x) - f64::from(id >> 8);
+        v2(
+            at.x - half + ky * REGION_SPAN,
+            kx * REGION_SPAN + half - at.y,
+        )
     }
 }
 
@@ -326,6 +358,9 @@ struct Node {
 
 type Key = (i64, i64, i64);
 
+/// A place walked through: x, height, z.
+type Place = (f64, f64, f64);
+
 fn tile_of(x: f64) -> i64 {
     (x / TILE).floor() as i64
 }
@@ -354,40 +389,17 @@ fn walks<R: Regions>(
     })
 }
 
-/// Finds a way from `from` to `to`, both an x and a z in the coordinates
-/// of the zone whose frame is `frame`. `height` is the height the walker
-/// stands at, when it is known; without it the walker is taken to stand
-/// on the highest surface there. The way is the points to walk to in
-/// order, the last of them `to`; [`walk`] calls the walk from each to the
-/// next free.
-pub fn find_path<R: Regions>(
+/// The search over the middles of the tiles, in the box around the two
+/// ends and [`MARGIN`] tiles beyond, each step judged by [`walk`], looking
+/// at no more than `limit` places: the places walked through, from
+/// `start` to where the walk to `goal` ends.
+fn search<R: Regions>(
     regions: &mut R,
     frame: Frame,
-    from: (f32, f32),
-    height: Option<f32>,
-    to: (f32, f32),
-) -> Result<Vec<(f32, f32)>, NoPath> {
-    let goal = (f64::from(to.0), f64::from(to.1));
-    let mut known = |x: f64, z: f64| {
-        let (id, lx, lz) = frame.locate(x, z)?;
-        Some((regions.region(id)?, lx, lz))
-    };
-    let (sx, sz) = (f64::from(from.0), f64::from(from.1));
-    let (Some((region, lx, lz)), Some(_)) = (known(sx, sz), known(goal.0, goal.1)) else {
-        return Err(NoPath::UnknownRegion);
-    };
-    // The walker stands on the surface nearest the height it was told,
-    // which is where OpenSRO's server stands an arrival; a height told
-    // from elsewhere, such as a return point's, need not be a surface.
-    let stands = match height {
-        Some(told) => region.surface_at(lx, lz, f64::from(told)).0,
-        None => region.landing_height_at(lx, lz),
-    };
-    let start = (sx, stands, sz);
-    if walk(regions, frame, start, goal).free() {
-        return Ok(vec![to]);
-    }
-
+    start: Place,
+    goal: (f64, f64),
+    limit: usize,
+) -> Option<Vec<Place>> {
     let (first, last) = (
         (tile_of(start.0), tile_of(start.2)),
         (tile_of(goal.0), tile_of(goal.1)),
@@ -427,7 +439,7 @@ pub fn find_path<R: Regions>(
             }
         }
         looked += 1;
-        if looked > SEARCH_LIMIT {
+        if looked > limit {
             break;
         }
         let tile = (tile_of(pos.0), tile_of(pos.2));
@@ -483,9 +495,7 @@ pub fn find_path<R: Regions>(
             }
         }
     }
-    let Some((last_node, end)) = arrived else {
-        return Err(NoPath::NotFound);
-    };
+    let (last_node, end) = arrived?;
     let mut way = vec![(end.x, end.y, end.z)];
     let mut at = Some(last_node);
     while let Some(node) = at {
@@ -493,6 +503,168 @@ pub fn find_path<R: Regions>(
         at = nodes[node].before;
     }
     way.reverse();
+    Some(way)
+}
+
+/// The way along a corridor from `start` to `goal`: from each place, to
+/// the farthest of the next crossings a straight walk reaches, or by the
+/// search over the tiles to the next one, or to another point of its
+/// opening. When none is reached, a crossing is left out and the rest of
+/// the way is looked for again from where the walk is, [`REPLANS`] times
+/// at most: the crossing ahead is left out, or, when the walk is held
+/// where it was held before or nothing is ahead, the last one crossed, and
+/// the walk goes back to before it.
+fn route<R: Regions>(
+    regions: &mut R,
+    frame: Frame,
+    start: Place,
+    goal: (f64, f64),
+) -> Option<Vec<Place>> {
+    let mut left_out = HashSet::new();
+    let mut held_at: Option<Place> = None;
+    let mut way = vec![start];
+    // The crossings crossed, and how long the way was before each.
+    let mut crossed: Vec<(corridor::Edge, usize)> = Vec::new();
+    'plan: for _ in 0..REPLANS {
+        let from = *way.last()?;
+        let crossings = corridor::corridor(regions, frame, (from.0, from.2), goal, &left_out)?;
+        let n = crossings.len();
+        // The crossings, and after them the goal.
+        let target = |k: usize| if k < n { crossings[k].point } else { goal };
+        let mut at = from;
+        let mut next = 0;
+        while next <= n {
+            let mut reached = None;
+            let mut tried = usize::MAX;
+            for span in [32, 16, 8, 4, 2, 1] {
+                let j = (next + span - 1).min(n);
+                if j == tried {
+                    continue;
+                }
+                tried = j;
+                let end = walk(regions, frame, at, target(j));
+                if end.free() {
+                    reached = Some((j, vec![(end.x, end.y, end.z)]));
+                    break;
+                }
+            }
+            if reached.is_none() {
+                reached = search(regions, frame, at, target(next), LEG_LIMIT)
+                    .map(|leg| (next, leg[1..].to_vec()));
+            }
+            if reached.is_none() && next < n {
+                reached = elsewhere(regions, frame, at, &crossings[next]).map(|leg| (next, leg));
+            }
+            match reached {
+                Some((j, leg)) => {
+                    at = *leg.last().unwrap_or(&at);
+                    if j < n {
+                        crossed.push((crossings[j].edge, way.len()));
+                    }
+                    way.extend(leg);
+                    next = j + 1;
+                }
+                None => {
+                    let again = held_at.is_some_and(|h| (h.0 - at.0).hypot(h.2 - at.2) < 1.0);
+                    held_at = Some(at);
+                    if n > 0 && !again {
+                        left_out.insert(crossings[next.min(n - 1)].edge);
+                    } else {
+                        let (edge, before) = crossed.pop()?;
+                        left_out.insert(edge);
+                        way.truncate(before);
+                    }
+                    continue 'plan;
+                }
+            }
+        }
+        return Some(way);
+    }
+    None
+}
+
+/// The way from `at` to another point of a crossing's opening than the one
+/// the corridor chose: every [`ALONG`] of it, the nearest to that one
+/// first, by a straight walk, then by the search over the tiles to the
+/// nearest few.
+fn elsewhere<R: Regions>(
+    regions: &mut R,
+    frame: Frame,
+    at: Place,
+    crossing: &corridor::Crossing,
+) -> Option<Vec<Place>> {
+    let ((ax, az), (bx, bz)) = crossing.ends;
+    let length = (bx - ax).hypot(bz - az);
+    let steps = (length / ALONG).floor() as usize;
+    let mut points: Vec<(f64, f64)> = (1..steps)
+        .map(|k| {
+            let t = k as f64 / steps as f64;
+            (ax + (bx - ax) * t, az + (bz - az) * t)
+        })
+        .collect();
+    let chosen = crossing.point;
+    points.sort_by(|p, q| {
+        let d = |r: &(f64, f64)| (r.0 - chosen.0).hypot(r.1 - chosen.1);
+        d(p).total_cmp(&d(q))
+    });
+    for point in &points {
+        let end = walk(regions, frame, at, *point);
+        if end.free() {
+            return Some(vec![(end.x, end.y, end.z)]);
+        }
+    }
+    points.iter().take(ELSEWHERE_SEARCHES).find_map(|point| {
+        search(regions, frame, at, *point, LEG_LIMIT / 2).map(|leg| leg[1..].to_vec())
+    })
+}
+
+/// Finds a way from `from` to `to`, both an x and a z in the coordinates
+/// of the zone whose frame is `frame`. `height` is the height the walker
+/// stands at, when it is known; without it the walker is taken to stand
+/// on the highest surface there. The way is the points to walk to in
+/// order, the last of them `to`; [`walk`] calls the walk from each to the
+/// next free.
+pub fn find_path<R: Regions>(
+    regions: &mut R,
+    frame: Frame,
+    from: (f32, f32),
+    height: Option<f32>,
+    to: (f32, f32),
+) -> Result<Vec<(f32, f32)>, NoPath> {
+    let goal = (f64::from(to.0), f64::from(to.1));
+    let mut known = |x: f64, z: f64| {
+        let (id, lx, lz) = frame.locate(x, z)?;
+        Some((regions.region(id)?, lx, lz))
+    };
+    let (sx, sz) = (f64::from(from.0), f64::from(from.1));
+    let (Some((region, lx, lz)), Some(_)) = (known(sx, sz), known(goal.0, goal.1)) else {
+        return Err(NoPath::UnknownRegion);
+    };
+    // The walker stands on the surface nearest the height it was told,
+    // which is where OpenSRO's server stands an arrival; a height told
+    // from elsewhere, such as a return point's, need not be a surface.
+    let stands = match height {
+        Some(told) => region.surface_at(lx, lz, f64::from(told)).0,
+        None => region.landing_height_at(lx, lz),
+    };
+    let start = (sx, stands, sz);
+    if walk(regions, frame, start, goal).free() {
+        return Ok(vec![to]);
+    }
+
+    // Near, the search over the tiles finds the way; far, or when that
+    // search finds none in its box, the way follows a corridor.
+    let near = (start.0 - goal.0).hypot(start.2 - goal.1) <= FAR;
+    let way = if near {
+        search(regions, frame, start, goal, SEARCH_LIMIT)
+            .or_else(|| route(regions, frame, start, goal))
+    } else {
+        route(regions, frame, start, goal)
+            .or_else(|| search(regions, frame, start, goal, SEARCH_LIMIT))
+    };
+    let Some(way) = way else {
+        return Err(NoPath::NotFound);
+    };
     let point = |i: usize| {
         if i == way.len() - 1 {
             to
@@ -565,6 +737,77 @@ mod tests {
             bytes: region_bytes(spec),
             asked: Vec::new(),
         })
+    }
+
+    /// A wall across the region at its own x 960, with gaps, each from
+    /// one z of the region to another; on each side of it a cell.
+    fn walled(gaps: &[(f32, f32)], more: Vec<([f32; 4], u8)>) -> TestRegion {
+        let mut edges = more;
+        let mut from = 0.0;
+        for (a, b) in gaps {
+            edges.push(([960.0, from, 960.0, *a], 1));
+            from = *b;
+        }
+        edges.push(([960.0, from, 960.0, 1920.0], 1));
+        TestRegion {
+            cells: vec![[0.0, 0.0, 960.0, 1920.0], [960.0, 0.0, 1920.0, 1920.0]],
+            edges,
+            ..TestRegion::default()
+        }
+    }
+
+    #[test]
+    fn goes_through_a_narrow_gap_far_out_of_the_way() {
+        // From the region's own (400, 200) to its (1500, 200), through a
+        // gap 16 wide at its z 1800.
+        let mut cache = cache(&walled(&[(1800.0, 1816.0)], Vec::new()));
+        let way = find_path(&mut cache, FRAME, (-560.0, 760.0), None, (540.0, 760.0)).unwrap();
+        assert_eq!(way.last(), Some(&(540.0, 760.0)));
+        // The gap is the zone's x 0, z 960 - 1808.
+        assert!(
+            way.iter()
+                .any(|p| p.0.abs() < 1.0 && (p.1 + 848.0).abs() < 8.0),
+            "{way:?}"
+        );
+    }
+
+    #[test]
+    fn leaves_out_a_gap_it_cannot_walk_through_and_takes_another() {
+        // The nearer gap, at the region's own z 1800 to 1840, is shut on
+        // its far side; the other is at its z 100 to 140.
+        let shut = vec![
+            ([960.0, 1780.0, 1000.0, 1780.0], 1),
+            ([1000.0, 1780.0, 1000.0, 1860.0], 1),
+            ([1000.0, 1860.0, 960.0, 1860.0], 1),
+        ];
+        let mut cache = cache(&walled(&[(100.0, 140.0), (1800.0, 1840.0)], shut));
+        // From the region's own (400, 1700) to its (1500, 1700).
+        let way = find_path(&mut cache, FRAME, (-560.0, -740.0), None, (540.0, -740.0)).unwrap();
+        assert_eq!(way.last(), Some(&(540.0, -740.0)));
+        // Through the far gap: the zone's x 0, z 960 - 100 to 960 - 140.
+        assert!(
+            way.iter()
+                .any(|p| p.0.abs() < 1.0 && (820.0..=860.0).contains(&p.1)),
+            "{way:?}"
+        );
+    }
+
+    #[test]
+    fn turns_a_point_of_a_region_back_into_the_zones() {
+        for (x, z) in [
+            (0.0, 0.0),
+            (970.0, 0.0),
+            (0.0, 970.0),
+            (-100.0, -200.0),
+            (-5000.0, 3000.0),
+        ] {
+            let (id, lx, lz) = FRAME.locate(x, z).unwrap();
+            let back = FRAME.zone_of(id, v2(lx, lz));
+            assert!(
+                (back.x - x).abs() < 1e-6 && (back.y - z).abs() < 1e-6,
+                "{x} {z}"
+            );
+        }
     }
 
     #[test]
