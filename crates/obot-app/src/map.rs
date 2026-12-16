@@ -242,11 +242,32 @@ impl WayFinder for Pathfinder {
 /// again from there. oBot's own choice.
 pub const STALE: f32 = 30.0;
 
+/// How near two places asked a way to may be for one answer to do for
+/// both, in the map's units: the way found to one ends at the other. A
+/// monster looked ahead to walks meanwhile. oBot's own choice.
+pub const SAME_PLACE: f32 = 20.0;
+
+/// How many answers not yet asked for are kept, the oldest dropped first.
+/// oBot's own choice.
+const KEPT: usize = 8;
+
 /// One question to a way-finder: the frame and the place.
 #[derive(Debug, Clone, PartialEq)]
 struct Question {
     frame: String,
     to: Waypoint,
+}
+
+impl Question {
+    /// Whether one answer does for this question and `other`.
+    fn near(&self, other: &Question) -> bool {
+        self.frame == other.frame
+            && (self.to.x - other.to.x).hypot(self.to.z - other.to.z) <= SAME_PLACE
+    }
+}
+
+fn moved(a: Position, b: Position) -> f32 {
+    (a.x - b.x).hypot(a.z - b.z)
 }
 
 struct Ask {
@@ -315,8 +336,9 @@ impl Background {
     }
 }
 
-impl WayFinder for Background {
-    fn way(&mut self, frame: &str, from: Position, to: Waypoint) -> Found {
+impl Background {
+    /// Takes in the answers the thread gave.
+    fn take_answers(&mut self) {
         loop {
             match self.answers.try_recv() {
                 Ok(answer) => {
@@ -333,21 +355,14 @@ impl WayFinder for Background {
                 }
             }
         }
-        let question = Question {
-            frame: frame.to_owned(),
-            to,
-        };
-        if let Some(i) = self.answered.iter().position(|a| a.question == question) {
-            let answer = self.answered.swap_remove(i);
-            let moved =
-                ((answer.from.x - from.x).powi(2) + (answer.from.z - from.z).powi(2)).sqrt();
-            if moved <= STALE {
-                return answer.way.into();
-            }
+        if self.answered.len() > KEPT {
+            let over = self.answered.len() - KEPT;
+            self.answered.drain(..over);
         }
-        if self.looking.contains(&question) {
-            return Found::Looking;
-        }
+    }
+
+    /// Sends `question` to the thread; whether it went.
+    fn ask(&mut self, question: Question, from: Position) -> bool {
         let asked = self.asks.as_ref().is_some_and(|asks| {
             asks.send(Ask {
                 question: question.clone(),
@@ -355,11 +370,60 @@ impl WayFinder for Background {
             })
             .is_ok()
         });
-        if !asked {
-            return Found::NoWay;
+        if asked {
+            self.looking.push(question);
         }
-        self.looking.push(question);
-        Found::Looking
+        asked
+    }
+}
+
+impl WayFinder for Background {
+    fn way(&mut self, frame: &str, from: Position, to: Waypoint) -> Found {
+        self.take_answers();
+        let question = Question {
+            frame: frame.to_owned(),
+            to,
+        };
+        if let Some(i) = self
+            .answered
+            .iter()
+            .position(|a| a.question.near(&question))
+        {
+            let answer = self.answered.remove(i);
+            if moved(answer.from, from) <= STALE {
+                let mut way = answer.way;
+                // Found to a place near the one asked: it ends there.
+                if let Some(last) = way.as_mut().and_then(|w| w.last_mut()) {
+                    *last = to;
+                }
+                return way.into();
+            }
+        }
+        if self.looking.iter().any(|q| q.near(&question)) {
+            return Found::Looking;
+        }
+        if self.ask(question, from) {
+            Found::Looking
+        } else {
+            Found::NoWay
+        }
+    }
+
+    fn ahead(&mut self, frame: &str, from: Position, to: Waypoint) {
+        self.take_answers();
+        let question = Question {
+            frame: frame.to_owned(),
+            to,
+        };
+        // An answer from elsewhere would not be taken: it is looked for
+        // again from here.
+        self.answered
+            .retain(|a| !(a.question.near(&question) && moved(a.from, from) > STALE));
+        let known = self.answered.iter().any(|a| a.question.near(&question))
+            || self.looking.iter().any(|q| q.near(&question));
+        if !known {
+            self.ask(question, from);
+        }
     }
 }
 
@@ -502,6 +566,51 @@ mod tests {
         };
         go.send(()).unwrap();
         assert_eq!(answer(&mut finder, far, nowhere), Found::NoWay);
+    }
+
+    #[test]
+    fn a_way_looked_for_ahead_is_known_when_asked() {
+        let (go, gate) = mpsc::channel();
+        let mut finder = Background::new(move || Gated(gate)).unwrap();
+        let to = Waypoint {
+            x: 10.0,
+            z: 0.0,
+            y: None,
+        };
+        finder.ahead("1/2", here(0.0, 0.0), to);
+        go.send(()).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        // Asked from near where it was looked for from, to a place near the
+        // one told: the answer at once, ending at the place asked.
+        let near = Waypoint {
+            x: 12.0,
+            z: 5.0,
+            y: None,
+        };
+        assert_eq!(
+            finder.way("1/2", here(3.0, 0.0), near),
+            Found::Way(vec![
+                Waypoint {
+                    x: 0.0,
+                    z: 0.0,
+                    y: None
+                },
+                near
+            ])
+        );
+        // Told twice, looked for once: one pass lets one search through.
+        let other = Waypoint {
+            x: 50.0,
+            z: 0.0,
+            y: None,
+        };
+        finder.ahead("1/2", here(0.0, 0.0), other);
+        finder.ahead("1/2", here(0.0, 0.0), other);
+        go.send(()).unwrap();
+        assert!(matches!(
+            answer(&mut finder, here(0.0, 0.0), other),
+            Found::Way(_)
+        ));
     }
 
     /// Breaks on its first search.

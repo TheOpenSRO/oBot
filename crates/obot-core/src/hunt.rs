@@ -225,6 +225,8 @@ pub struct Hunt {
     struck: BTreeMap<EntityId, Duration>,
     /// What finds the way back, when there is a map.
     finder: Option<Finder>,
+    /// The monster whose way was told the finder ahead, during a fight.
+    ahead: Option<EntityId>,
     /// The found way back being walked, and when one was last looked for.
     home_trip: Option<Trip>,
     home_way_at: Option<Duration>,
@@ -506,6 +508,32 @@ impl Hunt {
         self.too_far_at = None;
     }
 
+    /// Tells the finder the way to the monster nearest after `fought`.
+    fn look_ahead(&mut self, world: &World, me: Position, fought: EntityId) {
+        let Some(finder) = &self.finder else {
+            return;
+        };
+        let Some(next) = self.nearest(world, me, Some(fought)) else {
+            return;
+        };
+        if self.ahead == Some(next) {
+            return;
+        }
+        if let Some(entity) = world.entity(next) {
+            let at = aim(entity);
+            finder.ahead(
+                world.frame(),
+                me,
+                Waypoint {
+                    x: at.x,
+                    z: at.z,
+                    y: None,
+                },
+            );
+            self.ahead = Some(next);
+        }
+    }
+
     /// Leaves the target alone a while: no way leads to it.
     fn out_of_reach(&mut self, id: EntityId, now: Duration) {
         self.unreachable.insert(id, now);
@@ -597,11 +625,12 @@ impl Hunt {
             .map(|e| e.id)
     }
 
-    fn nearest(&self, world: &World, from: Position) -> Option<EntityId> {
+    /// The monster to hunt next from `from`, other than `but`.
+    fn nearest(&self, world: &World, from: Position, but: Option<EntityId>) -> Option<EntityId> {
         let later = |e: &Entity| !self.prefer.is_empty() && !is_one_of(e, &self.prefer);
         world
             .entities()
-            .filter(|e| self.wanted(e))
+            .filter(|e| self.wanted(e) && Some(e.id) != but)
             .min_by(|a, b| {
                 later(a)
                     .cmp(&later(b))
@@ -816,7 +845,7 @@ impl Behaviour for Hunt {
             }
         }
         if self.target.is_none() {
-            match self.nearest(world, me) {
+            match self.nearest(world, me, None) {
                 Some(id) => {
                     self.target = Some(id);
                     self.home_asked_at = None;
@@ -840,6 +869,11 @@ impl Behaviour for Hunt {
         let engaged = self
             .landed_at
             .is_some_and(|at| now.saturating_sub(at) < ENGAGED);
+        // And it stands there: the way to the monster likely next is looked
+        // for now, to be known when this one falls.
+        if engaged {
+            self.look_ahead(world, me, id);
+        }
         let since = *self.target_since.get_or_insert(now);
         let strikes = self.struck.contains_key(&id);
         // Fought for long with no blow landing and none from it: out of
@@ -2057,6 +2091,45 @@ mod tests {
         hunt.decide(&world, secs(21.0));
         hunt.decide(&world, secs(21.1));
         assert_eq!(hunt.target(), Some(stuck));
+    }
+
+    /// A finder that tells where it was asked ahead to.
+    struct Told(std::rc::Rc<std::cell::RefCell<Vec<(f32, f32)>>>);
+
+    impl crate::route::WayFinder for Told {
+        fn way(&mut self, _frame: &str, _from: Position, to: Waypoint) -> Found {
+            Found::Way(vec![to])
+        }
+
+        fn ahead(&mut self, _frame: &str, _from: Position, to: Waypoint) {
+            self.0.borrow_mut().push((to.x, to.z));
+        }
+    }
+
+    #[test]
+    fn looks_for_the_way_to_the_next_monster_while_it_fights() {
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 3.0, 0.0);
+        monster(&mut world, 2, "Bear", 0.0, 40.0);
+        monster(&mut world, 3, "Boar", 0.0, 90.0);
+        let mut hunt = Hunt::any().finding(Finder::new(Told(told.clone())));
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(hunt.decide(&world, secs(0.1)), Some(Action::Attack(wolf)));
+        // Walking up, nothing is told ahead.
+        assert!(told.borrow().is_empty());
+        hunt.on_event(
+            &world,
+            &GameEvent::AttackLanded {
+                target: wolf,
+                damage: 5,
+                critical: false,
+            },
+        );
+        hunt.decide(&world, secs(1.0));
+        hunt.decide(&world, secs(1.5));
+        // Its blows landing: the way to the bear, the nearest after, once.
+        assert_eq!(*told.borrow(), vec![(0.0, 40.0)]);
     }
 
     /// A finder that gives the same way every time and counts the asks.

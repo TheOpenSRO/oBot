@@ -146,6 +146,11 @@ pub trait WayFinder {
     /// [`Found::Looking`] until it knows; the question is the frame and
     /// `to`, asked again from about the same place.
     fn way(&mut self, frame: &str, from: Position, to: Waypoint) -> Found;
+
+    /// The way from `from` to `to` will be asked for soon: a finder that
+    /// looks in the background may start now, so that the answer is known
+    /// when it is asked. Nothing by default.
+    fn ahead(&mut self, _frame: &str, _from: Position, _to: Waypoint) {}
 }
 
 /// A way-finder that several behaviours use.
@@ -161,6 +166,11 @@ impl Finder {
     /// Asks for a way. See [`WayFinder::way`].
     pub fn way(&self, frame: &str, from: Position, to: Waypoint) -> Found {
         self.0.borrow_mut().way(frame, from, to)
+    }
+
+    /// Tells a way that will be asked for soon. See [`WayFinder::ahead`].
+    pub fn ahead(&self, frame: &str, from: Position, to: Waypoint) {
+        self.0.borrow_mut().ahead(frame, from, to);
     }
 }
 
