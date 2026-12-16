@@ -34,6 +34,18 @@ pub const REACHED: f32 = 8.0;
 /// walk is free from the point itself, not from somewhere short of it.
 pub const FOUND_REACHED: f32 = 1.0;
 
+/// The longest walk asked at once; a longer one is asked in parts. The
+/// server takes a walk only to a point in the character's own region or
+/// one of the eight around it (OpenSRO's `server/internal/session/destmove.go`,
+/// `regionsAdjacent`, as the game's client checks it), and a region is
+/// 1920 units wide: a walk shorter than that crosses at most one region's
+/// edge on either axis. The margin under 1920 is oBot's own.
+pub const LONGEST_WALK: f32 = 1500.0;
+
+/// How near the end of a part of a long walk the next part is asked, so
+/// that the character does not stop between them. oBot's own.
+const NEXT_PART_WITHIN: f32 = 150.0;
+
 /// How long to wait before asking a walk again that the world does not
 /// show.
 const WALK_RETRY: Duration = Duration::from_secs(5);
@@ -152,6 +164,14 @@ pub(crate) struct Trip {
     asked_at: Option<Duration>,
     /// The nearest the character came to the point, and when.
     best: Option<(f32, Duration)>,
+    /// The walk asked last: the point it leads to, its end (short of the
+    /// point when the walk there is longer than [`LONGEST_WALK`]) and the
+    /// height it was first asked with. The server keeps an asked
+    /// destination's height as the client's own there and bounds the next
+    /// one from it (OpenSRO's `server/internal/world/mover.go` and
+    /// `claim.go`, `HeightAllows`): asked again, the walk is asked with the
+    /// same height, or it is refused.
+    part: Option<(usize, Waypoint, f32)>,
 }
 
 impl Trip {
@@ -169,6 +189,7 @@ impl Trip {
             patience,
             asked_at: None,
             best: None,
+            part: None,
         }
     }
 
@@ -187,6 +208,7 @@ impl Trip {
                 self.next += 1;
                 self.asked_at = None;
                 self.best = None;
+                self.part = None;
                 continue;
             }
             match self.best {
@@ -197,20 +219,46 @@ impl Trip {
                 }
                 _ => self.best = Some((distance, now)),
             }
+            // The walk to ask: the point, or the part of the way there the
+            // server takes, kept until the character nears its end.
+            let part = match self.part {
+                Some((i, end, _))
+                    if i == self.next && flat_distance(me, end) > NEXT_PART_WITHIN =>
+                {
+                    end
+                }
+                _ if distance > LONGEST_WALK => {
+                    let k = LONGEST_WALK / distance;
+                    Waypoint {
+                        x: me.x + (point.x - me.x) * k,
+                        z: me.z + (point.z - me.z) * k,
+                    }
+                }
+                _ => point,
+            };
+            let height = match self.part {
+                Some((i, end, y)) if i == self.next && end == part => y,
+                _ => me.y,
+            };
+            let new_part = self
+                .part
+                .is_none_or(|(i, end, _)| i != self.next || end != part);
+            self.part = Some((self.next, part, height));
             let shown = world
                 .destination()
-                .is_some_and(|d| flat_distance(d, point) <= 1.0);
-            let due = self
-                .asked_at
-                .is_none_or(|at| !shown && now.saturating_sub(at) >= WALK_RETRY);
+                .is_some_and(|d| flat_distance(d, part) <= 1.0);
+            let due = new_part
+                || self
+                    .asked_at
+                    .is_none_or(|at| !shown && now.saturating_sub(at) >= WALK_RETRY);
             if !due {
                 return Leg::Wait;
             }
             self.asked_at = Some(now);
             return Leg::Walk(Action::MoveTo(Position {
-                x: point.x,
-                y: me.y,
-                z: point.z,
+                x: part.x,
+                y: height,
+                z: part.z,
             }));
         }
     }
@@ -557,6 +605,64 @@ mod tests {
         tell(&mut world, &mut route, dead);
         assert_eq!(route.decide(&world, secs(0.0)), None);
         assert!(!route.holds_lane());
+    }
+
+    #[test]
+    fn asks_a_long_walk_in_parts_the_server_takes() {
+        let mut world = World::new();
+        world.apply(&GameEvent::Connected);
+        world.apply(&entered(0.0, 0.0));
+        let mut trip = Trip::found(vec![Waypoint { x: 4000.0, z: 0.0 }]);
+        let mut step = |world: &World, s: f32| trip.step(world, world.position().unwrap(), secs(s));
+        // The first part: as far as the longest walk.
+        assert_eq!(
+            step(&world, 0.0),
+            Leg::Walk(Action::MoveTo(at(LONGEST_WALK, 0.0)))
+        );
+        // On the way nothing more is asked.
+        world.apply(&GameEvent::SelfMoved {
+            position: at(800.0, 0.0),
+        });
+        assert_eq!(step(&world, 1.0), Leg::Wait);
+        // Near its end, the next part, from where the character is.
+        world.apply(&GameEvent::SelfMoved {
+            position: at(1400.0, 0.0),
+        });
+        assert_eq!(
+            step(&world, 2.0),
+            Leg::Walk(Action::MoveTo(at(2900.0, 0.0)))
+        );
+        // The rest is short enough to ask whole.
+        world.apply(&GameEvent::SelfMoved {
+            position: at(2800.0, 0.0),
+        });
+        assert_eq!(
+            step(&world, 3.0),
+            Leg::Walk(Action::MoveTo(at(4000.0, 0.0)))
+        );
+        world.apply(&GameEvent::SelfMoved {
+            position: at(4000.0, 0.0),
+        });
+        assert_eq!(step(&world, 4.0), Leg::Done);
+    }
+
+    #[test]
+    fn a_walk_asked_again_keeps_the_height_it_was_first_asked_with() {
+        let mut world = World::new();
+        world.apply(&GameEvent::Connected);
+        world.apply(&entered(0.0, 0.0));
+        let mut trip = Trip::found(vec![Waypoint { x: 1000.0, z: 0.0 }]);
+        let first = trip.step(&world, world.position().unwrap(), secs(0.0));
+        assert_eq!(first, Leg::Walk(Action::MoveTo(at(1000.0, 0.0))));
+        // Uphill, and the world never shows the walk: asked again, as before.
+        let higher = Position {
+            x: 300.0,
+            y: 250.0,
+            z: 0.0,
+        };
+        world.apply(&GameEvent::SelfMoved { position: higher });
+        let again = trip.step(&world, higher, secs(0.0) + WALK_RETRY);
+        assert_eq!(again, first);
     }
 
     #[test]
