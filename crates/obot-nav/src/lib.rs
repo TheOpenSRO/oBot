@@ -44,18 +44,12 @@ const END_NEAR: f64 = 60.0;
 /// From how far apart the two ends of a way are, the way follows a
 /// corridor first: half a region. oBot's choice.
 const FAR: f64 = 960.0;
-/// The most places the search over the tiles looks at on the way to one
+/// The most places the search over the tiles looks at on the way over one
 /// crossing of a corridor. oBot's choice.
 const LEG_LIMIT: usize = 6_000;
 /// How many times a corridor is looked for again with a crossing left
 /// out. oBot's choice.
 const REPLANS: usize = 48;
-/// How far apart the other points of an opening are that are tried when
-/// the one a corridor chose is not reached. oBot's choice.
-const ALONG: f64 = 8.0;
-/// How many of those the search over the tiles is tried to. oBot's
-/// choice.
-const ELSEWHERE_SEARCHES: usize = 3;
 /// Two heights at one place nearer than this are one place to the search.
 const LEVEL: f64 = 3.0;
 /// How near the goal a place the search reached may be, to be the end of
@@ -365,6 +359,11 @@ struct Node {
 
 type Key = (i64, i64, i64);
 
+/// The walks of the searches of one way, from the middle of a tile at a
+/// level to the middle of a tile next to it, and where each ended: the
+/// searches of the legs of a corridor go over the same tiles again.
+type Steps = HashMap<(Key, (i64, i64)), WalkEnd>;
+
 /// A place walked through: x, height, z.
 type Place = (f64, f64, f64);
 
@@ -607,13 +606,89 @@ fn search<R: Regions>(
     goal: (f64, f64),
     limit: usize,
 ) -> Result<Vec<Place>, Option<Vec<Place>>> {
-    let (first, last) = (
-        (tile_of(start.0), tile_of(start.2)),
-        (tile_of(goal.0), tile_of(goal.1)),
+    search_to(
+        regions,
+        frame,
+        start,
+        Aim::Point(goal),
+        limit,
+        &mut Steps::new(),
+    )
+}
+
+/// Where a search over the tiles goes.
+#[derive(Clone, Copy)]
+enum Aim {
+    /// To a point.
+    Point((f64, f64)),
+    /// Over an opening between two cells of a corridor, its two ends: the
+    /// search ends at the first step that crosses it, anywhere along it.
+    Across((f64, f64), (f64, f64)),
+}
+
+impl Aim {
+    /// How far `p` is from where the search goes.
+    fn off(self, p: (f64, f64)) -> f64 {
+        match self {
+            Aim::Point(goal) => (p.0 - goal.0).hypot(p.1 - goal.1),
+            Aim::Across(a, b) => to_segment(p, a, b),
+        }
+    }
+
+    /// The tiles at the two ends of where the search goes.
+    fn tiles(self) -> ((i64, i64), (i64, i64)) {
+        match self {
+            Aim::Point(goal) => (
+                (tile_of(goal.0), tile_of(goal.1)),
+                (tile_of(goal.0), tile_of(goal.1)),
+            ),
+            Aim::Across(a, b) => ((tile_of(a.0), tile_of(a.1)), (tile_of(b.0), tile_of(b.1))),
+        }
+    }
+}
+
+/// How far `p` is from the segment from `a` to `b`.
+fn to_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dz) = (b.0 - a.0, b.1 - a.1);
+    let length2 = dx * dx + dz * dz;
+    let t = if length2 <= f64::EPSILON {
+        0.0
+    } else {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dz) / length2).clamp(0.0, 1.0)
+    };
+    (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dz))
+}
+
+/// Whether the segment from `p` to `q` crosses the one from `a` to `b`.
+fn crosses(p: (f64, f64), q: (f64, f64), a: (f64, f64), b: (f64, f64)) -> bool {
+    let side = |o: (f64, f64), s: (f64, f64), t: (f64, f64)| {
+        (s.0 - o.0) * (t.1 - o.1) - (s.1 - o.1) * (t.0 - o.0)
+    };
+    let (d1, d2) = (side(a, b, p), side(a, b, q));
+    let (d3, d4) = (side(p, q, a), side(p, q, b));
+    d1 * d2 < 0.0 && d3 * d4 <= 0.0
+}
+
+/// The search over the tiles of [`search`], to where `aim` says.
+fn search_to<R: Regions>(
+    regions: &mut R,
+    frame: Frame,
+    start: Place,
+    aim: Aim,
+    limit: usize,
+    steps: &mut Steps,
+) -> Result<Vec<Place>, Option<Vec<Place>>> {
+    let first = (tile_of(start.0), tile_of(start.2));
+    let (one, other) = aim.tiles();
+    let low = (
+        first.0.min(one.0).min(other.0) - MARGIN,
+        first.1.min(one.1).min(other.1) - MARGIN,
     );
-    let low = (first.0.min(last.0) - MARGIN, first.1.min(last.1) - MARGIN);
-    let high = (first.0.max(last.0) + MARGIN, first.1.max(last.1) + MARGIN);
-    let to_goal = |p: (f64, f64, f64)| (p.0 - goal.0).hypot(p.2 - goal.1);
+    let high = (
+        first.0.max(one.0).max(other.0) + MARGIN,
+        first.1.max(one.1).max(other.1) + MARGIN,
+    );
+    let to_goal = |p: (f64, f64, f64)| aim.off((p.0, p.2));
 
     let mut nodes: Vec<Node> = Vec::new();
     let mut index: HashMap<Key, usize> = HashMap::new();
@@ -634,6 +709,9 @@ fn search<R: Regions>(
     let mut arrived: Option<(usize, WalkEnd)> = None;
     let mut nearest: Option<(f64, usize)> = None;
     while let Some(Open { f, node: here }) = open.pop() {
+        if arrived.is_some() {
+            break;
+        }
         if nodes[here].done || f > nodes[here].cost + to_goal(nodes[here].pos) + 1e-6 {
             continue;
         }
@@ -643,11 +721,13 @@ fn search<R: Regions>(
         if off <= NEAR_GOAL && nearest.is_none_or(|(best, _)| off < best) {
             nearest = Some((off, here));
         }
-        if to_goal(pos) <= END_NEAR {
-            let end = walk(regions, frame, pos, goal);
-            if end.free() {
-                arrived = Some((here, end));
-                break;
+        if let Aim::Point(goal) = aim {
+            if off <= END_NEAR {
+                let end = walk(regions, frame, pos, goal);
+                if end.free() {
+                    arrived = Some((here, end));
+                    break;
+                }
             }
         }
         looked += 1;
@@ -655,7 +735,7 @@ fn search<R: Regions>(
             break;
         }
         let tile = (tile_of(pos.0), tile_of(pos.2));
-        for dx in -1..=1 {
+        'expand: for dx in -1..=1 {
             for dz in -1..=1 {
                 let next = (tile.0 + dx, tile.1 + dz);
                 // Only from the walker's own place is the middle of the
@@ -672,9 +752,21 @@ fn search<R: Regions>(
                     continue;
                 }
                 let reached = so_far + length;
-                let end = walk(regions, frame, pos, target);
+                let end = if (pos.0, pos.2) == centre(tile) {
+                    *steps
+                        .entry(((tile.0, tile.1, level(pos.1)), next))
+                        .or_insert_with(|| walk(regions, frame, pos, target))
+                } else {
+                    walk(regions, frame, pos, target)
+                };
                 if !end.free() {
                     continue;
+                }
+                if let Aim::Across(a, b) = aim {
+                    if crosses((pos.0, pos.2), (end.x, end.z), a, b) {
+                        arrived = Some((here, end));
+                        break 'expand;
+                    }
                 }
                 let key = (next.0, next.1, level(end.y));
                 let at = (end.x, end.y, end.z);
@@ -724,8 +816,10 @@ fn search<R: Regions>(
 
 /// The way along a corridor from `start` to `goal`: from each place, to
 /// the farthest of the next crossings a straight walk reaches, or by the
-/// search over the tiles to the next one, or to another point of its
-/// opening. When none is reached, a crossing is left out and the rest of
+/// search over the tiles over the next one's opening, anywhere along it:
+/// its middle may be in an object the opening's sides are not. The
+/// searches share the walks between tiles they make ([`Steps`]). When
+/// none is reached, a crossing is left out and the rest of
 /// the way is looked for again from where the walk is, [`REPLANS`] times
 /// at most: the crossing ahead is left out, or, when the walk is held
 /// where it was held before or nothing is ahead, the last one crossed, and
@@ -737,6 +831,7 @@ fn route<R: Regions>(
     goal: (f64, f64),
 ) -> Option<Vec<Place>> {
     let mut left_out = HashSet::new();
+    let mut steps = Steps::new();
     let mut held_at: Option<Place> = None;
     let mut way = vec![start];
     // The crossings crossed, and how long the way was before each.
@@ -765,12 +860,14 @@ fn route<R: Regions>(
                 }
             }
             if reached.is_none() {
-                reached = search(regions, frame, at, target(next), LEG_LIMIT)
+                let aim = if next < n {
+                    Aim::Across(crossings[next].ends.0, crossings[next].ends.1)
+                } else {
+                    Aim::Point(goal)
+                };
+                reached = search_to(regions, frame, at, aim, LEG_LIMIT, &mut steps)
                     .ok()
                     .map(|leg| (next, leg[1..].to_vec()));
-            }
-            if reached.is_none() && next < n {
-                reached = elsewhere(regions, frame, at, &crossings[next]).map(|leg| (next, leg));
             }
             match reached {
                 Some((j, leg)) => {
@@ -802,43 +899,6 @@ fn route<R: Regions>(
         return Some(way);
     }
     None
-}
-
-/// The way from `at` to another point of a crossing's opening than the one
-/// the corridor chose: every [`ALONG`] of it, the nearest to that one
-/// first, by a straight walk, then by the search over the tiles to the
-/// nearest few.
-fn elsewhere<R: Regions>(
-    regions: &mut R,
-    frame: Frame,
-    at: Place,
-    crossing: &corridor::Crossing,
-) -> Option<Vec<Place>> {
-    let ((ax, az), (bx, bz)) = crossing.ends;
-    let length = (bx - ax).hypot(bz - az);
-    let steps = (length / ALONG).floor() as usize;
-    let mut points: Vec<(f64, f64)> = (1..steps)
-        .map(|k| {
-            let t = k as f64 / steps as f64;
-            (ax + (bx - ax) * t, az + (bz - az) * t)
-        })
-        .collect();
-    let chosen = crossing.point;
-    points.sort_by(|p, q| {
-        let d = |r: &(f64, f64)| (r.0 - chosen.0).hypot(r.1 - chosen.1);
-        d(p).total_cmp(&d(q))
-    });
-    for point in &points {
-        let end = walk(regions, frame, at, *point);
-        if end.free() {
-            return Some(vec![(end.x, end.y, end.z)]);
-        }
-    }
-    points.iter().take(ELSEWHERE_SEARCHES).find_map(|point| {
-        search(regions, frame, at, *point, LEG_LIMIT / 2)
-            .ok()
-            .map(|leg| leg[1..].to_vec())
-    })
 }
 
 /// How near a later point of a way must come to an earlier one for the
@@ -996,6 +1056,21 @@ pub fn find_path<R: Regions>(
 mod tests {
     use super::*;
     use region::{platform_bytes, region_bytes, TestRegion};
+
+    #[test]
+    fn tells_a_step_over_an_opening_and_how_far_a_place_is_from_it() {
+        let (a, b) = ((0.0, 0.0), (0.0, 100.0));
+        // Over it, anywhere along it.
+        assert!(crosses((-10.0, 50.0), (10.0, 50.0), a, b));
+        assert!(crosses((-10.0, 95.0), (10.0, 90.0), a, b));
+        // Beside it, short of it, or only up to it.
+        assert!(!crosses((-10.0, 150.0), (10.0, 150.0), a, b));
+        assert!(!crosses((-20.0, 50.0), (-10.0, 50.0), a, b));
+        assert!(!crosses((-10.0, 50.0), (0.0, 50.0), a, b));
+        assert_eq!(to_segment((30.0, 50.0), a, b), 30.0);
+        assert_eq!(to_segment((0.0, 140.0), a, b), 40.0);
+        assert_eq!(to_segment((-3.0, -4.0), a, b), 5.0);
+    }
 
     #[test]
     fn cuts_a_way_out_into_a_dead_end_and_back() {
