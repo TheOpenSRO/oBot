@@ -2109,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "obot-api"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "obot-core",
  "prost",
@@ -2122,7 +2122,7 @@ dependencies = [
 
 [[package]]
 name = "obot-app"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "getrandom 0.2.17",
  "obot-core",
@@ -2138,7 +2138,7 @@ dependencies = [
 
 [[package]]
 name = "obot-cli"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "obot-api",
  "obot-app",
@@ -2151,18 +2151,18 @@ dependencies = [
 
 [[package]]
 name = "obot-core"
-version = "0.2.4"
+version = "0.2.5"
 
 [[package]]
 name = "obot-data"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "opensro_native",
 ]
 
 [[package]]
 name = "obot-godot"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "godot",
  "obot-app",
@@ -2174,7 +2174,7 @@ dependencies = [
 
 [[package]]
 name = "obot-gui"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "eframe",
  "obot-api",
@@ -2184,7 +2184,7 @@ dependencies = [
 
 [[package]]
 name = "obot-link-clientless"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "obot-core",
  "obot-wire",
@@ -2193,11 +2193,11 @@ dependencies = [
 
 [[package]]
 name = "obot-nav"
-version = "0.2.4"
+version = "0.2.5"
 
 [[package]]
 name = "obot-plugin"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "obot-api",
  "prost",
@@ -2205,14 +2205,14 @@ dependencies = [
 
 [[package]]
 name = "obot-plugin-example"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "obot-plugin",
 ]
 
 [[package]]
 name = "obot-plugin-host"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "obot-api",
  "obot-core",
@@ -2223,7 +2223,7 @@ dependencies = [
 
 [[package]]
 name = "obot-wire"
-version = "0.2.4"
+version = "0.2.5"
 
 [[package]]
 name = "once_cell"
