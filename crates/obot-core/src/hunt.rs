@@ -388,6 +388,13 @@ impl Hunt {
     /// scroll, gives the trip back to the desk, which goes by the whole
     /// map's ways and by teleports.
     pub fn following(mut self, orders: Orders) -> Self {
+        // The sample profile's 30 minimap units when hunting without a circle.
+        let radius = self
+            .game_area
+            .map(|(_, _, r)| r)
+            .or_else(|| self.area.map(|(_, r)| r / place::GAME_UNIT))
+            .unwrap_or(30.0);
+        orders.hunt_at_places(radius);
         self.orders = Some(orders);
         self
     }

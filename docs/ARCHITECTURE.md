@@ -193,7 +193,11 @@ BUILT, in `obot-nav`, which does no I/O:
 - `find_path` is oBot's own: a search over the middles of the 20-unit
   tiles, a place being a tile and a height, each step judged by `walk`;
   then the points a straight walk can skip are dropped, and the whole way
-  is walked once more before it is given.
+  is walked once more before it is given. For trips longer than a region
+  a bounded search tries a 40-unit grid first, weighting distance to the
+  goal three times as much as distance walked. It uses the same walk and
+  final checks. A miss falls through to the ground-cell corridor and
+  full tile search.
 
 The engine has no map. It is handed a `WayFinder`, as it is handed a link;
 `obot-app` makes one over the player's files. The hunt uses it to come
@@ -209,7 +213,10 @@ Teleports (`obot-core/src/gates.rs`): the game's teleport tables, read by
 graph on top. `Travel` plans over it by an estimate of seconds, walks to
 the first gate of the quickest plan, asks it, and plans again from where it
 arrives; a link refused or not taken within 30 s is left out of that
-order. Not built: dungeons, which the server does not walk either.
+order. Each successful crossing rules out returning to either end for the
+rest of the order. An onward connection at the arrival point is allowed.
+If walking fails, the next jump must land closer to the goal.
+Not built: dungeons, which the server does not walk either.
 
 The community's Silkroad-NavLink waypoint file is AGPL. It is not vendored,
 embedded or ported here. If it is used at all it would be as optional data

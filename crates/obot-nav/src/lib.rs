@@ -35,7 +35,7 @@ use region::ON_TERRAIN;
 pub use mesh::{mesh_path, ObjectIndex, ObjectMesh};
 pub use region::{Region, REGION_SPAN, TILE};
 
-/// The most places a search looks at before it gives up. oBot's choice.
+/// The most places the full tile search looks at before it gives up. oBot's choice.
 pub const SEARCH_LIMIT: usize = 60_000;
 /// How far beyond the box around the two ends a search may go, in tiles.
 const MARGIN: i64 = 48;
@@ -367,12 +367,42 @@ type Steps = HashMap<(Key, (i64, i64)), WalkEnd>;
 /// A place walked through: x, height, z.
 type Place = (f64, f64, f64);
 
-fn tile_of(x: f64) -> i64 {
-    (x / TILE).floor() as i64
+/// A quick pass for long trips. A corridor can lead into a dead end,
+/// and searching every tile from the start may never get that far.
+/// Try every second tile with a bias toward the goal first. These are
+/// search choices only: each step still has to pass the full walk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Grid {
+    Fine,
+    Coarse,
 }
 
-fn centre(tile: (i64, i64)) -> (f64, f64) {
-    ((tile.0 as f64 + 0.5) * TILE, (tile.1 as f64 + 0.5) * TILE)
+impl Grid {
+    // A step across a cliff can be free on the map but too high to ask
+    // for. Match obot_core::route::height_allows (100 minus 2 for rounding)
+    // on the coarse pass. The fine search still permits split climbs.
+    fn allows(self, from: Place, end: &WalkEnd) -> bool {
+        end.free()
+            && (self == Grid::Fine
+                || (end.y - from.1).abs() <= 98.0 + (end.x - from.0).hypot(end.z - from.2))
+    }
+
+    fn spacing(self) -> f64 {
+        match self {
+            Self::Fine => TILE,
+            Self::Coarse => TILE * 2.0,
+        }
+    }
+
+    fn tile(self, (x, z): (f64, f64)) -> (i64, i64) {
+        let size = self.spacing();
+        ((x / size).floor() as i64, (z / size).floor() as i64)
+    }
+
+    fn centre(self, tile: (i64, i64)) -> (f64, f64) {
+        let size = self.spacing();
+        ((tile.0 as f64 + 0.5) * size, (tile.1 as f64 + 0.5) * size)
+    }
 }
 
 fn level(y: f64) -> i64 {
@@ -611,6 +641,7 @@ fn search<R: Regions>(
         frame,
         start,
         Aim::Point(goal),
+        Grid::Fine,
         limit,
         &mut Steps::new(),
     )
@@ -636,13 +667,10 @@ impl Aim {
     }
 
     /// The tiles at the two ends of where the search goes.
-    fn tiles(self) -> ((i64, i64), (i64, i64)) {
+    fn tiles(self, grid: Grid) -> ((i64, i64), (i64, i64)) {
         match self {
-            Aim::Point(goal) => (
-                (tile_of(goal.0), tile_of(goal.1)),
-                (tile_of(goal.0), tile_of(goal.1)),
-            ),
-            Aim::Across(a, b) => ((tile_of(a.0), tile_of(a.1)), (tile_of(b.0), tile_of(b.1))),
+            Aim::Point(goal) => (grid.tile(goal), grid.tile(goal)),
+            Aim::Across(a, b) => (grid.tile(a), grid.tile(b)),
         }
     }
 }
@@ -675,11 +703,13 @@ fn search_to<R: Regions>(
     frame: Frame,
     start: Place,
     aim: Aim,
+    grid: Grid,
     limit: usize,
     steps: &mut Steps,
 ) -> Result<Vec<Place>, Option<Vec<Place>>> {
-    let first = (tile_of(start.0), tile_of(start.2));
-    let (one, other) = aim.tiles();
+    let first = grid.tile((start.0, start.2));
+    let weight = if grid == Grid::Coarse { 3.0 } else { 1.0 };
+    let (one, other) = aim.tiles(grid);
     let low = (
         first.0.min(one.0).min(other.0) - MARGIN,
         first.1.min(one.1).min(other.1) - MARGIN,
@@ -702,7 +732,7 @@ fn search_to<R: Regions>(
         done: false,
     });
     open.push(Open {
-        f: to_goal(start),
+        f: weight * to_goal(start),
         node: 0,
     });
     let mut looked = 0usize;
@@ -712,7 +742,7 @@ fn search_to<R: Regions>(
         if arrived.is_some() {
             break;
         }
-        if nodes[here].done || f > nodes[here].cost + to_goal(nodes[here].pos) + 1e-6 {
+        if nodes[here].done || f > nodes[here].cost + weight * to_goal(nodes[here].pos) + 1e-6 {
             continue;
         }
         nodes[here].done = true;
@@ -724,7 +754,7 @@ fn search_to<R: Regions>(
         if let Aim::Point(goal) = aim {
             if off <= END_NEAR {
                 let end = walk(regions, frame, pos, goal);
-                if end.free() {
+                if grid.allows(pos, &end) {
                     arrived = Some((here, end));
                     break;
                 }
@@ -734,7 +764,7 @@ fn search_to<R: Regions>(
         if looked > limit {
             break;
         }
-        let tile = (tile_of(pos.0), tile_of(pos.2));
+        let tile = grid.tile((pos.0, pos.2));
         'expand: for dx in -1..=1 {
             for dz in -1..=1 {
                 let next = (tile.0 + dx, tile.1 + dz);
@@ -746,20 +776,20 @@ fn search_to<R: Regions>(
                 if next.0 < low.0 || next.1 < low.1 || next.0 > high.0 || next.1 > high.1 {
                     continue;
                 }
-                let target = centre(next);
+                let target = grid.centre(next);
                 let length = (target.0 - pos.0).hypot(target.1 - pos.2);
                 if length <= 1e-5 {
                     continue;
                 }
                 let reached = so_far + length;
-                let end = if (pos.0, pos.2) == centre(tile) {
+                let end = if grid == Grid::Fine && (pos.0, pos.2) == grid.centre(tile) {
                     *steps
                         .entry(((tile.0, tile.1, level(pos.1)), next))
                         .or_insert_with(|| walk(regions, frame, pos, target))
                 } else {
                     walk(regions, frame, pos, target)
                 };
-                if !end.free() {
+                if !grid.allows(pos, &end) {
                     continue;
                 }
                 if let Aim::Across(a, b) = aim {
@@ -772,7 +802,11 @@ fn search_to<R: Regions>(
                 let at = (end.x, end.y, end.z);
                 let node = match index.get(&key) {
                     Some(known) => {
-                        if nodes[*known].cost <= reached {
+                        // A weighted search can keep reopening the same
+                        // places. Save that work for the full search.
+                        if (grid == Grid::Coarse && nodes[*known].done)
+                            || nodes[*known].cost <= reached
+                        {
                             continue;
                         }
                         nodes[*known].pos = at;
@@ -793,7 +827,7 @@ fn search_to<R: Regions>(
                     }
                 };
                 open.push(Open {
-                    f: reached + to_goal(at),
+                    f: reached + weight * to_goal(at),
                     node,
                 });
             }
@@ -865,7 +899,7 @@ fn route<R: Regions>(
                 } else {
                     Aim::Point(goal)
                 };
-                reached = search_to(regions, frame, at, aim, LEG_LIMIT, &mut steps)
+                reached = search_to(regions, frame, at, aim, Grid::Fine, LEG_LIMIT, &mut steps)
                     .ok()
                     .map(|leg| (next, leg[1..].to_vec()));
             }
@@ -960,7 +994,25 @@ pub fn find_path<R: Regions>(
 
     // Near, the search over the tiles finds the way; far, or when that
     // search finds none in its box, the way follows a corridor.
-    let near = (start.0 - goal.0).hypot(start.2 - goal.1) <= FAR;
+    let distance = (start.0 - goal.0).hypot(start.2 - goal.1);
+    if distance > REGION_SPAN {
+        // Budget one corridor leg. Ignore a near miss: the finer search
+        // may find a narrow passage or a better approach to the goal.
+        if let Ok(way) = search_to(
+            regions,
+            frame,
+            start,
+            Aim::Point(goal),
+            Grid::Coarse,
+            LEG_LIMIT,
+            &mut Steps::new(),
+        ) {
+            if let Ok(path) = finish(regions, frame, start, way, to, true) {
+                return Ok(path);
+            }
+        }
+    }
+    let near = distance <= FAR;
     let mut nearest = None;
     let way = if near {
         match search(regions, frame, start, goal, SEARCH_LIMIT) {
@@ -986,7 +1038,18 @@ pub fn find_path<R: Regions>(
         (None, Some(short)) => (short, false),
         (None, None) => return Err(NoPath::NotFound),
     };
-    let mut way = way;
+    finish(regions, frame, start, way, to, exact)
+}
+
+/// Shorten and verify a candidate from either grid or the corridor.
+fn finish<R: Regions>(
+    regions: &mut R,
+    frame: Frame,
+    start: Place,
+    mut way: Vec<Place>,
+    to: (f32, f32),
+    exact: bool,
+) -> Result<Vec<(f32, f32)>, NoPath> {
     cut_loops(&mut way, |a, b| {
         let end = walk(regions, frame, a, (b.0, b.2));
         end.free() && (end.y - b.1).abs() <= LOOP
@@ -1155,6 +1218,56 @@ mod tests {
             edges,
             ..TestRegion::default()
         }
+    }
+
+    #[test]
+    fn a_long_trip_can_use_a_wide_gap_or_fall_back_for_a_narrow_one() {
+        struct Pair(TestRegion);
+        impl Source for Pair {
+            fn region(&mut self, id: u16) -> Option<Vec<u8>> {
+                if id == HOME {
+                    Some(region_bytes(&self.0))
+                } else if id == HOME + 1 {
+                    Some(region_bytes(&TestRegion::default()))
+                } else {
+                    None
+                }
+            }
+            fn mesh(&mut self, _: u32) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        let start = (-700.0, 0.0, 0.0);
+        let goal = (1600.0, 0.0);
+        for (gap, quick) in [((400.0, 600.0), true), ((402.0, 408.0), false)] {
+            let mut regions = Cache::new(Pair(walled(&[gap], Vec::new())));
+            let fast = search_to(
+                &mut regions,
+                FRAME,
+                start,
+                Aim::Point(goal),
+                Grid::Coarse,
+                LEG_LIMIT,
+                &mut Steps::new(),
+            );
+            assert_eq!(fast.is_ok(), quick);
+            let way = find_path(&mut regions, FRAME, (-700.0, 0.0), None, (1600.0, 0.0)).unwrap();
+            assert_eq!(way.last(), Some(&(1600.0, 0.0)));
+            assert!(walks(&mut regions, FRAME, start, &way));
+        }
+    }
+
+    #[test]
+    fn the_coarse_search_rejects_a_step_up_a_cliff() {
+        let end = WalkEnd {
+            x: 40.0,
+            z: 0.0,
+            y: 200.0,
+            checked: true,
+            blocked: false,
+        };
+        assert!(!Grid::Coarse.allows((0.0, 0.0, 0.0), &end));
+        assert!(Grid::Coarse.allows((0.0, 100.0, 0.0), &end));
     }
 
     #[test]

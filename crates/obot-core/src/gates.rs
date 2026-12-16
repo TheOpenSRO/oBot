@@ -14,10 +14,8 @@
 //! [`MIN_SAVING`] or more. These are oBot's own estimates, not the game's.
 //!
 //! A plan never comes back to a point it left: such a round trip goes
-//! nowhere. And where no walk leads to the goal, a plan is only one whose
-//! last teleport arrives no more than [`ACROSS_FARTHER`] times as far from
-//! the goal as the character stands, or within [`ACROSS_NEAR`] of it: a
-//! character a short walk from its goal is not sent across the world.
+//! nowhere. With no walk to the goal, the next teleport must land
+//! closer to the goal. Only that hop is taken before planning again.
 //!
 //! Which links a character may use follows OpenSRO's server
 //! (`server/internal/teleport/rules.go`): a level range is checked; below
@@ -42,16 +40,6 @@ pub const TELEPORT_SECONDS: f32 = 20.0;
 /// How much quicker a plan with a teleport must be than walking. oBot's
 /// own choice.
 pub const MIN_SAVING: f32 = 30.0;
-
-/// How many times as far from the goal as the character stands the last
-/// teleport of a plan may arrive, where no walk leads to the goal. oBot's
-/// own choice.
-pub const ACROSS_FARTHER: f32 = 3.0;
-
-/// How far from the goal the last teleport of such a plan may arrive
-/// whatever the character's distance, in the minimap's units. oBot's own
-/// choice.
-pub const ACROSS_NEAR: f32 = 500.0;
 
 /// How many plans that come back to a point they left are thrown away for
 /// the next best before none is planned. oBot's own choice.
@@ -130,12 +118,10 @@ enum There {
     NoWalk,
 }
 
-/// A plan: its first teleport, the links it takes in order, and where
-/// the last arrives.
+/// A plan: its first teleport and the links it takes in order.
 struct Planned {
     hop: Hop,
     chain: Vec<(u16, u16)>,
-    lands: (f32, f32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -172,6 +158,16 @@ impl Gates {
             .filter(|l| known(l.from) && known(l.to) && l.from != l.to)
             .collect();
         Gates(Rc::new(Network { points, links }))
+    }
+
+    /// After a successful jump neither end can be visited again.
+    /// A connecting departure at the arrival point is still possible.
+    pub(crate) fn exclude_visited(&self, hop: Hop, excluded: &mut Vec<(u16, u16)>) {
+        for link in &self.0.links {
+            if link.from == hop.gate || link.to == hop.gate || link.to == hop.to {
+                excluded.push((link.from, link.to));
+            }
+        }
     }
 
     /// Whether the network has no link.
@@ -273,12 +269,6 @@ impl Gates {
                 out.push(*link);
                 continue;
             }
-            if there == There::NoWalk {
-                let far = (distance(from, to) * ACROSS_FARTHER).max(ACROSS_NEAR);
-                if distance(plan.lands, to) > far {
-                    return None;
-                }
-            }
             return Some(plan.hop);
         }
         None
@@ -374,9 +364,18 @@ impl Gates {
             }
             let after = (layer + 1).min(layers - 1) * n;
             for (s, d, k) in &jumps {
-                if *s == place && !done[after + d] {
-                    relax(after + d, TELEPORT_SECONDS, Some(*k), &mut open);
+                if *s != place || done[after + d] {
+                    continue;
                 }
+                // Exclude the first jump here, before choosing the cheapest
+                // plan: a later hop must not disguise a detour on this one.
+                if there == There::NoWalk
+                    && layer == 0
+                    && distance(places[*d], to) >= distance(from, to)
+                {
+                    continue;
+                }
+                relax(after + d, TELEPORT_SECONDS, Some(*k), &mut open);
             }
         }
         let goal = (0..layers)
@@ -391,9 +390,7 @@ impl Gates {
         if !cost[goal].is_finite() || (walk_there && (saves.is_nan() || saves < MIN_SAVING)) {
             return None;
         }
-        // The teleports on the way, back from the goal, and where the walk
-        // to the goal starts: where the last of them arrives.
-        let lands = places[before[goal]?.0 % n];
+        // The teleports on the way, back from the goal.
         let mut chain = Vec::new();
         let mut at = goal;
         while let Some((prev, link)) = before[at] {
@@ -413,7 +410,6 @@ impl Gates {
                 saves,
             },
             chain,
-            lands,
         })
     }
 }
@@ -570,7 +566,12 @@ mod tests {
         let gates = ferry();
         // By the distance walking over is quicker; with no walk there, the
         // ferry.
-        let over = ((900.0, 0.0), (1100.0, 0.0));
+        let over = ((700.0, 0.0), (1100.0, 0.0));
+        // From nearer the river even this ferry would land farther away.
+        assert_eq!(
+            gates.plan_across((900.0, 0.0), over.1, &who(30, 0), &[]),
+            None
+        );
         assert_eq!(gates.plan(over.0, over.1, &who(30, 0), &[]), None);
         let hop = gates.plan_across(over.0, over.1, &who(30, 0), &[]).unwrap();
         assert_eq!((hop.gate, hop.to), (1, 2));
@@ -579,6 +580,43 @@ mod tests {
             gates.plan_across(over.0, over.1, &who(30, 0), &[(1, 2), (2, 1)]),
             None
         );
+    }
+
+    #[test]
+    fn a_later_connection_cannot_disguise_a_jump_away_from_the_goal() {
+        let point = |id, x| GatePoint {
+            id,
+            stand: (x, 0.0),
+            arrive: (x, 0.0),
+        };
+        let link = |from, to| GateLink {
+            from,
+            to,
+            fee: 0,
+            levels: None,
+        };
+        let gates = Gates::new(
+            vec![
+                point(1, 0.0),
+                point(2, -1000.0),
+                point(3, 1500.0),
+                point(4, 800.0),
+            ],
+            vec![link(1, 2), link(2, 3), link(1, 4), link(4, 1)],
+        );
+        // The two jumps would arrive right at the goal. Only the first
+        // would actually be taken, and that would take us farther away.
+        let who = who(30, 0);
+        let hop = gates
+            .plan_across((0.0, 0.0), (1500.0, 0.0), &who, &[])
+            .unwrap();
+        assert_eq!((hop.gate, hop.to), (1, 4));
+        let mut excluded = Vec::new();
+        gates.exclude_visited(hop, &mut excluded);
+        // Even a plan with a known long walk cannot return to point 1.
+        assert!(excluded.contains(&(4, 1)));
+        assert!(excluded.contains(&(1, 2)));
+        assert!(!excluded.contains(&(2, 3)));
     }
 
     #[test]

@@ -43,7 +43,7 @@ out: OpenSRO supports the bot directly.
 
 ## Training
 
-- [ ] Named training areas: centre, radius, separate pick radius; polygon areas (**Built:** named circles in the profile, `hunt.areas`, gone to and hunted in by name; going to a place with a radius makes it the hunting area once there. Not built: a separate pick radius, polygons)
+- [ ] Named training areas: centre, radius, separate pick radius; polygon areas (**Built:** named circles in the profile, `hunt.areas`, gone to and hunted in by name; with hunting enabled, reaching a place sets the hunting area even without an explicit radius. Not built: a separate pick radius, polygons)
 - [x] Switch training area by character level (`levels` of `hunt.areas`: at the start and when the level moves into another area's range, the character goes there across the map; far from its area, as after a death, the hunt sends it back by the travel's ways and teleports)
 - [ ] Choose a level-appropriate monster area automatically
 - [ ] Walk script from town to the area; record a script by walking it

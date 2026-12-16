@@ -61,14 +61,19 @@ stopped as near it as a way goes, within 80 units), `no way leads there`,
 `stopped on every way there`, `none of that kind at any of its places` or
 `stopped`. The order ends when the character dies.
 
-A place may be sent with `hunt_radius`, in the minimap's units: once the
-character is there, or as near as the ground lets, the hunting area becomes
-that circle around the place, in place of the profile's `hunt.area`. Or
-`area`, one of the profile's `hunt.areas` by name, which goes there to hunt
-in it. `obot ctl goto 6811 1197 hunt 40`, `obot ctl goto area Mangyangs`.
-The hunting area set so stays until another is, and when the character is
-far from it, as after a death or a return scroll, the hunt sends it back
-by the same way, the whole map's ways and teleports.
+With `[hunt]` enabled, reaching a Go-to place moves the hunting circle to
+the requested X and Y for this session, even if the character can only get
+near it. The radius comes from `hunt.area`, converted to minimap units, or
+defaults to 30. A monster-name order leaves the circle alone.
+
+To choose a different radius, send `hunt_radius` in minimap units
+(`obot ctl goto 6811 1197 hunt 40`). To use a named circle, send `area`
+(`obot ctl goto area Mangyangs`). After a death or return scroll the hunt
+uses the current circle. The profile on disk stays unchanged.
+
+Without a hunt, the character stays at the destination. If no way leads
+there, it stays where it ran out of options. Stop the travel order to let
+other movement resume, or give a new order.
 
 ## Pets
 

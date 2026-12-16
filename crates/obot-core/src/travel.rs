@@ -88,7 +88,7 @@ enum GateStep {
     Walk(Waypoint),
     /// Ask this.
     Act(Action),
-    /// Nothing: the teleport was asked.
+    /// No further action this step.
     Wait,
 }
 
@@ -163,6 +163,8 @@ struct Desk {
     /// The order under way hunts where it arrives, within this radius in
     /// the minimap's units.
     hunt_radius: Option<f32>,
+    /// Set only when a hunt follows this desk. Plain place orders inherit it.
+    place_radius: Option<f32>,
     /// The area to hunt in, the game's X and Y and a radius in the
     /// minimap's units, when one was set here.
     area: Option<(f32, f32, f32)>,
@@ -179,13 +181,21 @@ impl Orders {
         Orders::default()
     }
 
-    /// Go there, in place of any order under way.
+    pub(crate) fn hunt_at_places(&self, radius: f32) {
+        self.0.borrow_mut().place_radius = Some(radius);
+    }
+
+    /// Go there, in place of any order under way. A hunt following this
+    /// desk moves its circle on arrival at a place, not a monster.
     pub fn go(&self, goal: Goal) {
         let mut desk = self.0.borrow_mut();
         desk.asked = Some(Some(goal.clone()));
+        desk.hunt_radius = match goal {
+            Goal::Place { .. } => desk.place_radius,
+            Goal::Monster { .. } => None,
+        };
         desk.goal = Some(goal);
         desk.journey = Journey::Going;
-        desk.hunt_radius = None;
     }
 
     /// Go there and hunt there: arrived, or as near as the ground lets, the
@@ -246,6 +256,9 @@ pub struct Travel {
     orders: Orders,
     finder: Option<Finder>,
     goal: Option<Goal>,
+    /// Keep lower priority movement (including a trip home) from
+    /// undoing an order until the player stops it or gives another.
+    staying: bool,
     trip: Option<Trip>,
     /// Where the way being walked leads.
     trip_to: Option<Waypoint>,
@@ -259,8 +272,7 @@ pub struct Travel {
     gates: Option<Gates>,
     /// The teleport the order goes by now.
     via: Option<Via>,
-    /// The links taken, refused or not reached in this order: not planned
-    /// again.
+    /// Links ruled out by visited points, a refusal or an unreachable gate.
     used: Vec<(u16, u16)>,
     /// Where the character stood at the last decision, the game's X and Y.
     here: Option<(f32, f32)>,
@@ -283,6 +295,7 @@ impl Travel {
             orders,
             finder: None,
             goal: None,
+            staying: false,
             trip: None,
             trip_to: None,
             looking: false,
@@ -437,6 +450,13 @@ impl Travel {
     ) -> GateStep {
         if self.via.is_none() && self.trip.is_none() && !self.looking {
             self.via = self.plan_hop(world, me, target).map(Via::by);
+            if self.walk_failed && self.via.is_none() {
+                // The finder already answered. Do not repeat the same
+                // search after running out of gates.
+                self.walk_failed = false;
+                self.leave(Journey::NoWay);
+                return GateStep::Wait;
+            }
         }
         if std::mem::take(&mut self.refused) {
             // Refused: asked again in a while, and left out only when it
@@ -501,6 +521,7 @@ impl Travel {
 
     /// Forgets the order under way, and leaves the desk as it is.
     fn drop_order(&mut self) {
+        self.staying = false;
         self.goal = None;
         self.via = None;
         self.used.clear();
@@ -518,7 +539,10 @@ impl Travel {
         let goal = self.goal.clone();
         self.drop_order();
         let mut desk = self.orders.0.borrow_mut();
-        if matches!(journey, Journey::Arrived | Journey::Near) {
+        let arrived = matches!(journey, Journey::Arrived | Journey::Near);
+        self.staying = journey == Journey::NoWay
+            || (arrived && matches!(goal, Some(Goal::Place { .. })) && desk.place_radius.is_none());
+        if arrived {
             if let Some(radius) = desk.hunt_radius {
                 let centre = match goal {
                     Some(Goal::Place { x, y }) => Some((x, y)),
@@ -647,11 +671,12 @@ impl Behaviour for Travel {
     fn on_event(&mut self, _world: &World, event: &GameEvent) {
         match event {
             GameEvent::EnteredWorld { .. } => {
-                // Put somewhere else, by the teleport or otherwise: the way
-                // is looked for again from there. A link taken is not
-                // planned again in this order.
-                if self.via.is_some_and(|v| v.asked.is_some()) {
-                    self.give_up_gate();
+                // A refusal only rules out a link after retries. An arrival
+                // rules out both points for this order, across replans.
+                if let (Some(gates), Some(via)) = (&self.gates, self.via) {
+                    if via.asked.is_some() && !self.refused {
+                        gates.exclude_visited(via.hop, &mut self.used);
+                    }
                 }
                 self.via = None;
                 self.walk_failed = false;
@@ -668,7 +693,7 @@ impl Behaviour for Travel {
     }
 
     fn holds_lane(&self) -> bool {
-        self.goal.is_some()
+        self.goal.is_some() || self.staying
     }
 
     fn decide(&mut self, world: &World, now: Duration) -> Option<Action> {
@@ -914,7 +939,7 @@ mod tests {
         );
         world.apply(&GameEvent::Speed(50.0));
         assert_eq!(travel.decide(&world, secs(30.0)), walk(31_100.0, 0.0));
-        assert_eq!(travel.used, vec![(1, 2)]);
+        assert_eq!(travel.used, vec![(1, 2), (2, 1)]);
     }
 
     /// A river at the frame's x 300: no way leads over it.
@@ -927,6 +952,130 @@ mod tests {
             } else {
                 Found::Way(vec![to])
             }
+        }
+    }
+
+    #[test]
+    fn no_way_does_not_tour_the_towns() {
+        use crate::gates::{GateLink, GatePoint};
+        struct Islands;
+        impl crate::route::WayFinder for Islands {
+            fn way(&mut self, _: &str, _: Position, _: Waypoint) -> Found {
+                Found::NoWay
+            }
+        }
+        let points = (1..=3)
+            .map(|id| {
+                let stand = game(f32::from(id - 1) * 10_000.0, 0.0);
+                GatePoint {
+                    id,
+                    stand,
+                    arrive: stand,
+                }
+            })
+            .collect();
+        let links = [(1, 2), (2, 1), (2, 3), (3, 2), (3, 1)]
+            .into_iter()
+            .map(|(from, to)| GateLink {
+                from,
+                to,
+                fee: 0,
+                levels: None,
+            })
+            .collect();
+        let orders = Orders::new();
+        let mut travel = Travel::new(orders.clone())
+            .finding(Finder::new(Islands))
+            .with_gates(Gates::new(points, links));
+        let mut world = world_at(0.0, 0.0);
+        world.apply(&GameEvent::Speed(50.0));
+        let (x, y) = game(30_000.0, -50_000.0);
+        orders.go(Goal::Place { x, y });
+        let mut visited = vec![1];
+        for tick in 0..20 {
+            if let Some(action) = travel.decide(&world, secs(tick as f32)) {
+                let Action::Teleport { gate, to } = action else {
+                    panic!("unexpected {action:?}")
+                };
+                assert_eq!(visited.last(), Some(&gate));
+                assert!(!visited.contains(&to), "revisited {to} after {visited:?}");
+                visited.push(to);
+                let arrival = GameEvent::EnteredWorld {
+                    zone: "field".into(),
+                    frame: FRAME.into(),
+                    position: Position {
+                        x: f32::from(to - 1) * 10_000.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                };
+                world.apply(&arrival);
+                travel.on_event(&world, &arrival);
+                world.apply(&GameEvent::Speed(50.0));
+            }
+        }
+        assert_eq!(visited, [1, 2, 3]);
+        assert_eq!(orders.journey(), Journey::NoWay);
+        // A fresh order can use the same gates.
+        let (x, y) = game(0.0, 0.0);
+        orders.go(Goal::Place { x, y });
+        assert_eq!(
+            travel.decide(&world, secs(21.0)),
+            Some(Action::Teleport { gate: 3, to: 1 })
+        );
+    }
+
+    #[test]
+    fn plain_place_orders_move_an_enabled_hunt_only_on_arrival() {
+        let orders = Orders::new();
+        let mut hunt = crate::Hunt::any()
+            .within_game(10.0, 20.0, 35.0)
+            .following(orders.clone());
+        let mut travel = Travel::new(orders.clone());
+        let world = world_at(100.0, 0.0);
+        let (x, y) = game(100.0, 0.0);
+        orders.go(Goal::Place { x, y });
+        assert_eq!(orders.hunt_area(), None);
+        travel.decide(&world, secs(1.0));
+        assert_eq!(orders.hunt_area(), Some((x, y, 35.0)));
+        assert!(!travel.holds_lane());
+        assert_eq!(hunt.decide(&world, secs(2.0)), None);
+        assert_eq!(orders.journey(), Journey::Arrived);
+    }
+
+    #[test]
+    fn place_radius_uses_minimap_units_and_an_explicit_order_wins() {
+        let world = world_at(100.0, 0.0);
+        let (x, y) = game(100.0, 0.0);
+        let goal = Goal::Place { x, y };
+        for (hunt, radius) in [
+            (crate::Hunt::any(), 30.0),
+            (
+                crate::Hunt::any().within(
+                    Position {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    170.0,
+                ),
+                17.0,
+            ),
+        ] {
+            let orders = Orders::new();
+            let _hunt = hunt.following(orders.clone());
+            let mut travel = Travel::new(orders.clone());
+            orders.go(goal.clone());
+            travel.decide(&world, secs(1.0));
+            assert_eq!(orders.hunt_area(), Some((x, y, radius)));
+            orders.go_and_hunt(goal.clone(), 12.0);
+            travel.decide(&world, secs(2.0));
+            assert_eq!(orders.hunt_area(), Some((x, y, 12.0)));
+            orders.go(Goal::Place { x: x + 100.0, y });
+            travel.decide(&world, secs(3.0));
+            orders.stop();
+            travel.decide(&world, secs(4.0));
+            assert_eq!(orders.hunt_area(), Some((x, y, 12.0)));
         }
     }
 
@@ -1219,7 +1368,7 @@ mod tests {
         assert_eq!(travel.decide(&world, secs(1.0)), None);
         assert_eq!(orders.journey(), Journey::Near);
         assert_eq!(orders.journey().words(), "as near as the ground lets");
-        assert!(!travel.holds_lane());
+        assert!(travel.holds_lane());
     }
 
     /// A finder whose way anywhere goes by one point first; none to the
@@ -1263,6 +1412,11 @@ mod tests {
         travel.decide(&world, secs(3.1));
         assert_eq!(orders.journey(), Journey::Arrived);
         assert_eq!(orders.goal(), None);
+        assert_eq!(orders.hunt_area(), None);
+        // With no hunt a lower-priority route must not take us away.
+        assert!(travel.holds_lane());
+        orders.stop();
+        travel.decide(&world, secs(4.0));
         assert!(!travel.holds_lane());
     }
 
@@ -1286,7 +1440,7 @@ mod tests {
         orders.go(Goal::Place { x, y });
         assert_eq!(travel.decide(&world, secs(0.0)), None);
         assert_eq!(orders.journey(), Journey::NoWay);
-        assert!(!travel.holds_lane());
+        assert!(travel.holds_lane());
     }
 
     #[test]
