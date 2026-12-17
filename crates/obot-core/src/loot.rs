@@ -114,8 +114,9 @@ impl Loot {
     }
 
     /// Whether the character may pick this up, as far as the world says.
-    fn wanted(&self, entity: &Entity, me: Option<EntityId>) -> bool {
+    fn wanted(&self, entity: &Entity, me: Option<EntityId>, here: Position) -> bool {
         entity.kind == EntityKind::GroundItem
+            && in_view(here, entity.position)
             && !self.left.contains(&entity.id)
             && entity.item.is_some_and(|item| {
                 let mine = match item.owner {
@@ -126,6 +127,16 @@ impl Loot {
                 mine && chosen
             })
     }
+}
+
+// The ground list covers a whole zone (OpenSRO GroundItemHandler),
+// sometimes several towns. Holding the body lane for one remote drop
+// starves Hunt. Use the same 3 x 3 view as monster selection (OpenSRO
+// combat.CellOf, world.InView and GameCursor.in_view_window). Check again
+// every step so walking away relinquishes the lane without blacklisting.
+fn in_view(here: Position, item: Position) -> bool {
+    let block = |v: f32| ((v + 960.0) / 320.0).floor();
+    (block(here.x) - block(item.x)).abs() <= 1.0 && (block(here.z) - block(item.z)).abs() <= 1.0
 }
 
 fn flat_distance(a: Position, b: Position) -> f32 {
@@ -180,7 +191,7 @@ impl Behaviour for Loot {
             return None;
         }
         if let Some(id) = self.target {
-            if !world.entity(id).is_some_and(|e| self.wanted(e, me)) {
+            if !world.entity(id).is_some_and(|e| self.wanted(e, me, here)) {
                 self.forget_target();
             } else if self
                 .since
@@ -192,7 +203,7 @@ impl Behaviour for Loot {
         if self.target.is_none() {
             let nearest = world
                 .entities()
-                .filter(|e| self.wanted(e, me))
+                .filter(|e| self.wanted(e, me, here))
                 .min_by(|a, b| {
                     flat_distance(here, a.position).total_cmp(&flat_distance(here, b.position))
                 })?;
@@ -291,6 +302,57 @@ mod tests {
 
     fn secs(s: f32) -> Duration {
         Duration::from_secs_f32(s)
+    }
+
+    #[test]
+    fn remote_drops_do_not_hold_the_lane_against_nearby_monsters() {
+        let mut world = world_at(-68000.0, -7200.0);
+        world.set_link(LinkKind::Embedded);
+        drop_item(&mut world, 1, 120.0, 900.0, Some(42));
+        drop_item(&mut world, 2, 140.0, 880.0, None);
+        let mob = EntityId::monster(7);
+        world.apply(&GameEvent::EntityAppeared {
+            id: mob,
+            kind: EntityKind::Monster,
+            position: Position {
+                x: -67990.0,
+                y: 7.0,
+                z: -7200.0,
+            },
+        });
+        let mut loot = Loot::new();
+        assert_eq!(loot.decide(&world, Duration::ZERO), None);
+        assert!(!loot.holds_lane());
+        assert_eq!(
+            crate::Hunt::any().decide(&world, Duration::ZERO),
+            Some(Action::Attack(mob))
+        );
+    }
+
+    #[test]
+    fn walking_out_of_view_releases_the_lane_and_returning_reconsiders_the_drop() {
+        let mut world = world_at(-1.0, 0.0);
+        world.set_link(LinkKind::Embedded);
+        let item = drop_item(&mut world, 1, -321.0, 319.0, None);
+        let mut loot = Loot::new();
+        assert_eq!(loot.decide(&world, secs(0.0)), Some(Action::PickUp(item)));
+        world.apply(&GameEvent::SelfMoved {
+            position: Position {
+                x: 0.0,
+                y: 7.0,
+                z: 0.0,
+            },
+        });
+        assert_eq!(loot.decide(&world, secs(0.1)), None);
+        assert!(!loot.holds_lane());
+        world.apply(&GameEvent::SelfMoved {
+            position: Position {
+                x: -321.0,
+                y: 7.0,
+                z: 320.0,
+            },
+        });
+        assert_eq!(loot.decide(&world, secs(0.2)), Some(Action::PickUp(item)));
     }
 
     #[test]
