@@ -204,8 +204,10 @@ pub struct Hunt {
     landed: bool,
     /// When the last blow on the target was noticed.
     landed_at: Option<Duration>,
-    /// The skills to use, most wanted first.
+    /// One cooldown and refusal state per skill, even if several lists use it.
     skills: Vec<SkillSlot>,
+    general: Vec<usize>,
+    by_rank: BTreeMap<u8, Vec<usize>>,
     /// The skill last asked for and not heard about since.
     asked_skill: Option<i64>,
     /// When the last walk was asked.
@@ -329,16 +331,34 @@ impl Hunt {
 
     /// Adds a skill to use on the monster, after the ones already added.
     /// `reuse` is the skill's reuse time, when the caller knows it.
-    pub fn with_skill(mut self, id: i64, reuse: Option<Duration>) -> Self {
-        self.skills.push(SkillSlot {
-            id,
-            reuse,
-            ready_at: Duration::ZERO,
-            set_aside: false,
-            news: None,
-            mana: None,
-            higher: Vec::new(),
-        });
+    pub fn with_skill(self, id: i64, reuse: Option<Duration>) -> Self {
+        self.with_ranked_skill(id, reuse, &[])
+    }
+
+    /// Append to each selected rank's priority list, or the general list
+    /// when no ranks are given. A rank without a list uses the general one.
+    pub fn with_ranked_skill(mut self, id: i64, reuse: Option<Duration>, ranks: &[u8]) -> Self {
+        let index = match self.skills.iter().position(|slot| slot.id == id) {
+            Some(index) => index,
+            None => {
+                self.skills.push(SkillSlot {
+                    id,
+                    reuse,
+                    ready_at: Duration::ZERO,
+                    set_aside: false,
+                    news: None,
+                    mana: None,
+                    higher: Vec::new(),
+                });
+                self.skills.len() - 1
+            }
+        };
+        if ranks.is_empty() {
+            self.general.push(index);
+        }
+        for &rank in ranks {
+            self.by_rank.entry(rank).or_default().push(index);
+        }
         self
     }
 
@@ -423,7 +443,7 @@ impl Hunt {
                 if due && orders.journey() != Journey::Going {
                     self.far_asked_at = Some(now);
                     self.home_trip = None;
-                    orders.go_and_hunt(Goal::Place { x, y }, radius);
+                    orders.go_to_area(Goal::Place { x, y }, radius, orders.pick_radius());
                 }
                 return None;
             }
@@ -982,7 +1002,13 @@ impl Behaviour for Hunt {
         if reaches && !engaged && self.asked_at.is_some() && walking {
             return None;
         }
-        if let Some(slot) = self.skills.iter_mut().find(|s| {
+        let order = world
+            .entity(id)?
+            .rank
+            .and_then(|rank| self.by_rank.get(&rank))
+            .unwrap_or(&self.general);
+        if let Some(index) = order.iter().copied().find(|&i| {
+            let s = &self.skills[i];
             !s.set_aside
                 && now >= s.ready_at
                 && world.knows_skill(s.id)
@@ -991,6 +1017,7 @@ impl Behaviour for Hunt {
                     .is_none_or(|cost| world.mana().is_none_or(|m| m.current >= cost))
         }) {
             // Until the server answers, the skill is not asked again.
+            let slot = &mut self.skills[index];
             slot.ready_at = now + RETRY;
             self.asked_at = Some(now);
             self.asked_skill = Some(slot.id);
@@ -1237,6 +1264,40 @@ mod tests {
         );
         assert_eq!(reusing_for("skill on cooldown"), None);
         assert_eq!(reusing_for("the skill is re-using for soon ms"), None);
+    }
+
+    #[test]
+    fn rank_lists_share_cooldowns_and_unconfigured_ranks_use_general() {
+        let mut world = world_at(0.0, 0.0);
+        world.set_link(LinkKind::Embedded);
+        let target = monster(&mut world, 1, "Wolf", 3.0, 0.0);
+        knowing(&mut world, &[3, 4, 5]);
+        let mut hunt = Hunt::any()
+            .with_skill(3, Some(secs(5.0)))
+            .with_skill(4, None)
+            .with_ranked_skill(5, None, &[3, 8])
+            .with_ranked_skill(3, Some(secs(5.0)), &[3, 8]);
+        let used = |skill| Some(Action::UseSkill { skill, target });
+        assert_eq!(hunt.decide(&world, secs(0.0)), used(3));
+        hunt.on_event(&world, &GameEvent::SkillUsed { skill: 3 });
+        let rank = |rank| GameEvent::EntityRank {
+            id: target,
+            rank,
+            level: 1,
+        };
+        world.apply(&rank(8));
+        assert_eq!(hunt.decide(&world, secs(1.1)), used(5));
+        hunt.on_event(
+            &world,
+            &GameEvent::SkillRefused {
+                skill: 5,
+                reason: "the skill is re-using for 4000 ms".to_owned(),
+            },
+        );
+        world.apply(&rank(3));
+        assert_eq!(hunt.decide(&world, secs(2.2)), Some(Action::Attack(target)));
+        world.apply(&rank(4));
+        assert_eq!(hunt.decide(&world, secs(3.3)), used(4));
     }
 
     #[test]

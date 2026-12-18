@@ -117,6 +117,11 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                     .copied(),
             );
         for skill in &wanted.skills {
+            let ranks = skill
+                .rank
+                .as_deref()
+                .and_then(crate::profile::rank_numbers)
+                .unwrap_or_default();
             let (ids, tell) = match (skill.id, &skill.name) {
                 (Some(id), _) => (vec![id], true),
                 (None, Some(name)) => (skill_ids(tables, name, &mut notes), false),
@@ -129,7 +134,7 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                     .reuse_seconds
                     .map(Duration::from_secs_f32)
                     .or(known.and_then(|k| k.0));
-                hunt = hunt.with_skill(id, reuse);
+                hunt = hunt.with_ranked_skill(id, reuse, ranks);
                 if let Some((_, mana)) = known {
                     hunt = hunt.skill_mana(id, mana);
                 }
@@ -215,8 +220,18 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
         }
         None => Vec::new(),
     };
+    let pick_radius = profile
+        .loot
+        .as_ref()
+        .and_then(|loot| loot.radius)
+        .map(|radius| radius * obot_core::place::GAME_UNIT);
     if let Some(wanted) = &profile.loot {
-        let mut loot = Loot::new().skipping(left.iter().copied());
+        let mut loot = Loot::new()
+            .following(travel.clone())
+            .skipping(left.iter().copied());
+        if let Some(radius) = pick_radius {
+            loot = loot.within(radius);
+        }
         if wanted.gold_only {
             loot = loot.gold_only();
         }
@@ -326,7 +341,9 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
         out.push(Box::new(Route::new(points)));
     }
     if let Some(wanted) = &profile.pets {
-        let mut pets = Pets::new().calling(wanted.call.iter().copied());
+        let mut pets = Pets::new()
+            .following(travel.clone())
+            .calling(wanted.call.iter().copied());
         if wanted.attack {
             pets = pets.attacking();
         }
@@ -336,6 +353,9 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                 Some(loot) => pets.fetching(loot.gold_only, left.iter().copied()),
                 None => pets.fetching(false, []),
             };
+            if let Some(radius) = pick_radius {
+                pets = pets.fetch_within(radius);
+            }
         }
         if profile.game.media.is_none() {
             notes.push(
@@ -421,6 +441,7 @@ fn named_areas(profile: &Profile) -> Vec<obot_core::NamedArea> {
             x: a.x,
             y: a.y,
             radius: a.radius,
+            pick_radius: a.pick_radius,
             levels: a.levels.map(|[low, high]| (low, high)),
         })
         .collect()
@@ -669,6 +690,74 @@ fn attach(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pick_radius_is_measured_in_minimap_units_for_both_pickers() {
+        use obot_core::world::{Pet, PetKind};
+        use obot_core::{Action, EntityId, EntityKind, GameEvent, GroundItem, LinkKind, World};
+
+        let profile = Profile::parse_embedded(
+            "[loot]\nradius = 2.5\n[pets]\nfetch = true\n",
+            "Bo",
+            Some("m.pk2"),
+            None,
+        )
+        .unwrap();
+        let mut setup = behaviours(&profile, None, None);
+        let mut world = World::new();
+        world.set_link(LinkKind::Embedded);
+        let pet = EntityId::object(2);
+        let item = EntityId::ground_item(3);
+        let at = |x| Position { x, y: 0.0, z: 0.0 };
+        for event in [
+            GameEvent::Connected,
+            GameEvent::EnteredWorld {
+                zone: "field".to_owned(),
+                frame: "1/1".to_owned(),
+                position: at(0.0),
+            },
+            GameEvent::SelfId(EntityId::object(1)),
+            GameEvent::PetOut(Pet {
+                id: pet,
+                kind: PetKind::Picker,
+                name: None,
+                health: 100,
+                max_health: None,
+                hunger: None,
+                level: None,
+                item_slot: None,
+            }),
+            GameEvent::EntityAppeared {
+                id: item,
+                kind: EntityKind::GroundItem,
+                position: at(26.0),
+            },
+            GameEvent::EntityItem {
+                id: item,
+                item: GroundItem {
+                    item_id: 1,
+                    quantity: 1,
+                    gold: true,
+                    owner: None,
+                },
+            },
+        ] {
+            world.apply(&event);
+        }
+        let mut actions = |world: &World| {
+            setup
+                .behaviours
+                .iter_mut()
+                .filter_map(|b| b.decide(world, Duration::ZERO))
+                .collect::<Vec<_>>()
+        };
+        assert!(actions(&world).is_empty());
+        world.apply(&GameEvent::SelfMoved { position: at(1.0) });
+        assert_eq!(
+            actions(&world),
+            [Action::PickUp(item), Action::PetPick { pet, item }]
+        );
+    }
 
     #[test]
     fn builds_the_behaviours_a_profile_asks_for() {

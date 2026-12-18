@@ -61,6 +61,9 @@ pub struct Loot {
     left: BTreeSet<EntityId>,
     /// Take gold and nothing else.
     gold_only: bool,
+    /// Maximum ground distance from the character, in world units.
+    radius: Option<f32>,
+    orders: Option<crate::Orders>,
     /// The ids, in the game's item table, of items to leave lying.
     skip: BTreeSet<i64>,
     /// Leave the picking to the character's picking pet while it is out.
@@ -68,9 +71,22 @@ pub struct Loot {
 }
 
 impl Loot {
+    /// Apply the active named area's pickup circle as well as the personal limit.
+    pub fn following(mut self, orders: crate::Orders) -> Self {
+        self.orders = Some(orders);
+        self
+    }
+
     /// Picks up everything the character may pick, nearest first.
     pub fn new() -> Self {
         Loot::default()
+    }
+
+    /// Only consider drops within this many world units of the character
+    /// on the ground. The usual view limit still applies.
+    pub fn within(mut self, radius: f32) -> Self {
+        self.radius = Some(radius);
+        self
     }
 
     /// Takes gold and leaves every item.
@@ -114,10 +130,17 @@ impl Loot {
     }
 
     /// Whether the character may pick this up, as far as the world says.
-    fn wanted(&self, entity: &Entity, me: Option<EntityId>, here: Position) -> bool {
+    fn wanted(
+        &self,
+        entity: &Entity,
+        me: Option<EntityId>,
+        here: Position,
+        area: &PickArea,
+    ) -> bool {
         entity.kind == EntityKind::GroundItem
             && in_view(here, entity.position)
             && !self.left.contains(&entity.id)
+            && area.permits(here, entity.position, self.radius)
             && entity.item.is_some_and(|item| {
                 let mine = match item.owner {
                     None => true,
@@ -137,6 +160,38 @@ impl Loot {
 fn in_view(here: Position, item: Position) -> bool {
     let block = |v: f32| ((v + 960.0) / 320.0).floor();
     (block(here.x) - block(item.x)).abs() <= 1.0 && (block(here.z) - block(item.z)).abs() <= 1.0
+}
+
+/// Resolve the centre once per decision. A configured limit cannot be
+/// checked in an unknown frame, so neither picker issues new orders there.
+pub(crate) enum PickArea {
+    Anywhere,
+    UnknownFrame,
+    Circle(Position, f32),
+}
+
+impl PickArea {
+    pub(crate) fn active(world: &World, orders: Option<&crate::Orders>) -> Self {
+        let Some(((x, y, _), radius)) = orders.and_then(|o| o.hunt_area().zip(o.pick_radius()))
+        else {
+            return Self::Anywhere;
+        };
+        match crate::place::from_game(world.frame(), x, y) {
+            Some((x, z)) => {
+                Self::Circle(Position { x, y: 0.0, z }, radius * crate::place::GAME_UNIT)
+            }
+            None => Self::UnknownFrame,
+        }
+    }
+
+    pub(crate) fn permits(&self, here: Position, item: Position, radius: Option<f32>) -> bool {
+        radius.is_none_or(|r| flat_distance(here, item) <= r)
+            && match self {
+                Self::Anywhere => true,
+                Self::UnknownFrame => false,
+                Self::Circle(centre, limit) => flat_distance(*centre, item) <= *limit,
+            }
+    }
 }
 
 fn flat_distance(a: Position, b: Position) -> f32 {
@@ -190,8 +245,12 @@ impl Behaviour for Loot {
             self.forget_target();
             return None;
         }
+        let area = PickArea::active(world, self.orders.as_ref());
         if let Some(id) = self.target {
-            if !world.entity(id).is_some_and(|e| self.wanted(e, me, here)) {
+            if !world
+                .entity(id)
+                .is_some_and(|e| self.wanted(e, me, here, &area))
+            {
                 self.forget_target();
             } else if self
                 .since
@@ -203,7 +262,7 @@ impl Behaviour for Loot {
         if self.target.is_none() {
             let nearest = world
                 .entities()
-                .filter(|e| self.wanted(e, me, here))
+                .filter(|e| self.wanted(e, me, here, &area))
                 .min_by(|a, b| {
                     flat_distance(here, a.position).total_cmp(&flat_distance(here, b.position))
                 })?;
@@ -327,6 +386,24 @@ mod tests {
             crate::Hunt::any().decide(&world, Duration::ZERO),
             Some(Action::Attack(mob))
         );
+    }
+
+    #[test]
+    fn crossing_the_pick_radius_releases_the_lane_without_abandoning_the_drop() {
+        let mut world = world_at(0.0, 0.0);
+        let item = drop_item(&mut world, 1, 30.0, 40.0, None);
+        let mut loot = Loot::new().within(50.0);
+        // Exactly on the circle, even though the ground slopes.
+        assert_eq!(loot.decide(&world, secs(0.0)), walk_to(30.0, 40.0));
+        let moved = |x| GameEvent::SelfMoved {
+            position: Position { x, y: 7.0, z: 0.0 },
+        };
+        world.apply(&moved(-1.0));
+        assert_eq!(loot.decide(&world, secs(1.0)), None);
+        assert!(!loot.holds_lane());
+        world.apply(&moved(1.0));
+        assert_eq!(loot.decide(&world, secs(2.0)), walk_to(30.0, 40.0));
+        assert_eq!(loot.target(), Some(item));
     }
 
     #[test]

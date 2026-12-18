@@ -26,6 +26,8 @@ pub struct NamedArea {
     pub y: f32,
     /// Its radius, in the minimap's units.
     pub radius: f32,
+    /// Optional pickup radius from the centre in minimap units.
+    pub pick_radius: Option<f32>,
     /// The levels it is for, lowest and highest; `None` for an area chosen
     /// only by name.
     pub levels: Option<(u32, u32)>,
@@ -34,12 +36,13 @@ pub struct NamedArea {
 impl NamedArea {
     /// The order to go there and hunt there, on `orders`.
     pub fn go(&self, orders: &Orders) {
-        orders.go_and_hunt(
+        orders.go_to_area(
             Goal::Place {
                 x: self.x,
                 y: self.y,
             },
             self.radius,
+            self.pick_radius,
         );
     }
 }
@@ -98,7 +101,9 @@ impl Behaviour for Areas {
             return None;
         }
         self.chosen = Some(i);
-        if self.orders.hunt_area() != Some((area.x, area.y, area.radius)) {
+        if self.orders.hunt_area() != Some((area.x, area.y, area.radius))
+            || self.orders.pick_radius() != area.pick_radius
+        {
             area.go(&self.orders);
         }
         None
@@ -117,6 +122,7 @@ mod tests {
             x,
             y: 1000.0,
             radius: 30.0,
+            pick_radius: None,
             levels,
         }
     }

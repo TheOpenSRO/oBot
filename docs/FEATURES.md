@@ -43,7 +43,7 @@ out: OpenSRO supports the bot directly.
 
 ## Training
 
-- [ ] Named training areas: centre, radius, separate pick radius; polygon areas (**Built:** named circles in the profile, `hunt.areas`, gone to and hunted in by name; with hunting enabled, reaching a place sets the hunting area even without an explicit radius. Not built: a separate pick radius, polygons)
+- [ ] Named training areas: centre, radius, separate pick radius; polygon areas (**Built:** named circles in the profile, `hunt.areas`, gone to and hunted in by name; with hunting enabled, reaching a place sets the hunting area even without an explicit radius. each named area can also set a pickup radius from its centre. Polygons remain open)
 - [x] Switch training area by character level (`levels` of `hunt.areas`: at the start and when the level moves into another area's range, the character goes there across the map; far from its area, as after a death, the hunt sends it back by the travel's ways and teleports)
 - [ ] Choose a level-appropriate monster area automatically
 - [ ] Walk script from town to the area; record a script by walking it
@@ -57,7 +57,7 @@ out: OpenSRO supports the bot directly.
 
 ## Attack and skills
 
-- [ ] Skill list per monster type, in order; imbue
+- [ ] Skill list per monster type, in order, and imbue (**Built** ordered attack lists by monster rank, with a shared cooldown and a general fallback. Imbue remains open.)
 - [ ] Monster preferences by type and by name; attack weaker first; avoid chosen monsters
 - [x] Kill-steal switch: `hunt.leave_taken`, on by default, leaves a monster another player is fighting (it struck them, or they used a skill on it); live with two characters on a lane server
 - [ ] Protect party members
@@ -129,7 +129,7 @@ out: OpenSRO supports the bot directly.
 
 ## Map and statistics
 
-- [ ] World and cave map with the character, monsters, players, drops and the training area (the desktop app draws the character and the bodies in view as points, with click-to-walk, against a running server; there is no map picture, no cave map and no training area on it)
+- [ ] World and cave map with the character, monsters, players, drops and the training area (the desktop app draws the character and the bodies in view as points, with click-to-walk against a running server. It previews training and pickup circles from an open profile. Map pictures and cave maps remain open)
 - [ ] Set the training area, record a polygon, open storage or a teleporter from the map
 - [ ] Statistics: experience, skill points and gold per hour, kills, drops by item (**Built:** in the game's Macro window, the time run, kills, experience and gold with their rates an hour, what was picked up and used, deaths, the levels gained and the most worn item's durability. Not built: skill points, which the game tells only with the skill list; drops by item)
 

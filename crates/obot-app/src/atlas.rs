@@ -295,6 +295,7 @@ mod tests {
                 x: 6811.0,
                 y: 1197.0,
                 radius: 40.0,
+                pick_radius: None,
                 levels: None,
             }],
         };

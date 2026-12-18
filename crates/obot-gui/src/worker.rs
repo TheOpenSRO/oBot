@@ -31,6 +31,8 @@ pub enum Command {
     Stop,
     /// Have the character do one thing.
     Act(pb::ActRequest),
+    /// Ask the bot's path finder to travel or cancel a journey.
+    Travel(pb::TravelRequest),
 }
 
 /// The window's end of the worker.
@@ -115,7 +117,7 @@ async fn run(mut commands: UnboundedReceiver<Command>, news: Sender<Update>, wak
                         session = None;
                         let _ = news.send(Update::Link(Link::Idle));
                     }
-                    Command::Start | Command::Stop | Command::Act(_) => {
+                    Command::Start | Command::Stop | Command::Act(_) | Command::Travel(_) => {
                         let Some(open) = session.as_mut() else { continue };
                         let answer = match command {
                             Command::Start => open
@@ -129,6 +131,10 @@ async fn run(mut commands: UnboundedReceiver<Command>, news: Sender<Update>, wak
                                 .await
                                 .map(|status| Some(status.into_inner())),
                             Command::Act(request) => open.client.act(request).await.map(|_| None),
+                            Command::Travel(request) => open.client.travel(request).await.map(|reply| {
+                                let _ = news.send(Update::Note(reply.into_inner().said));
+                                None
+                            }),
                             Command::Connect { .. } | Command::Disconnect => Ok(None),
                         };
                         match answer {

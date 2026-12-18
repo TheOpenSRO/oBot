@@ -256,6 +256,9 @@ pub struct NamedAreaProfile {
     pub y: f32,
     /// Its radius, in the minimap's units.
     pub radius: f32,
+    /// Optional extra pickup circle about the centre, in minimap units.
+    #[serde(default)]
+    pub pick_radius: Option<f32>,
     /// The levels it is for, lowest and highest.
     #[serde(default)]
     pub levels: Option<[u32; 2]>,
@@ -284,6 +287,8 @@ pub struct Area {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillUse {
+    /// One monster rank, or absent for the general list.
+    pub rank: Option<String>,
     /// The skill's id in the game's skill table.
     pub id: Option<i64>,
     /// Or its name, as the game shows it or as its code name: every level
@@ -316,6 +321,8 @@ pub struct BuffsProfile {
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct LootProfile {
+    /// Maximum ground distance from the character in minimap units.
+    pub radius: Option<f32>,
     /// Take gold and leave every item.
     #[serde(default)]
     pub gold_only: bool,
@@ -739,6 +746,15 @@ impl Profile {
                         "the profile: the area '{name}' needs an X, a Y and a radius above 0"
                     ));
                 }
+                if area
+                    .pick_radius
+                    .is_some_and(|r| r <= 0.0 || !(r * obot_core::place::GAME_UNIT).is_finite())
+                {
+                    return Err(
+                        "the profile: hunt.areas pick_radius must be finite and positive"
+                            .to_owned(),
+                    );
+                }
                 if area.levels.is_some_and(|[low, high]| low > high) {
                     return Err(format!(
                         "the profile: the area '{name}' has its levels the wrong way round"
@@ -746,6 +762,13 @@ impl Profile {
                 }
             }
             for skill in &hunt.skills {
+                if skill
+                    .rank
+                    .as_deref()
+                    .is_some_and(|name| rank_numbers(name).is_none())
+                {
+                    return Err("the profile: hunt.skills rank must be champion, giant, unique, titan or elite".to_owned());
+                }
                 match (skill.id, &skill.name) {
                     (Some(skill_id), None) => id("hunt.skills", skill_id)?,
                     (None, Some(name)) => named("a name in hunt.skills", name)?,
@@ -790,6 +813,11 @@ impl Profile {
             );
         }
         if let Some(loot) = &self.loot {
+            if let Some(radius) = loot.radius {
+                if radius <= 0.0 || !(radius * obot_core::place::GAME_UNIT).is_finite() {
+                    return Err("the profile: loot.radius must be finite and positive".to_owned());
+                }
+            }
             for item in &loot.skip {
                 id("loot.skip", *item)?;
             }
@@ -987,13 +1015,14 @@ mod tests {
         // taken away by null, a section added.
         let edited = serde_json::json!({
             "hunt": {"monsters": "Mangyang", "area": {"x": 6811.0, "y": 1197.0, "radius": 40.0}, "skills": null},
-            "loot": {"skip": [4.0, 9.0], "degree_at_least": 8.0},
+            "loot": {"skip": [4.0, 9.0], "degree_at_least": 8.0, "radius": 12.5},
             "potions": {"health_below": 60.0},
             "plugin": [{"wasm": "p.wasm"}]
         });
         let text = Profile::text_of(&edited).unwrap();
         let profile = Profile::parse_embedded(&text, "Bo", Some("m.pk2"), None).unwrap();
         let loot = profile.loot.unwrap();
+        assert_eq!(loot.radius, Some(12.5));
         assert_eq!((loot.skip, loot.degree_at_least), (vec![4, 9], Some(8)));
         assert_eq!(profile.potions.unwrap().health_below, Some(60));
         assert_eq!(profile.hunt.unwrap().area.unwrap().radius, 40.0);
@@ -1060,11 +1089,13 @@ mod tests {
             hunt.skills,
             [
                 SkillUse {
+                    rank: None,
                     id: Some(3),
                     name: None,
                     reuse_seconds: None
                 },
                 SkillUse {
+                    rank: None,
                     id: Some(41),
                     name: None,
                     reuse_seconds: Some(4.5)
@@ -1073,6 +1104,7 @@ mod tests {
         );
         assert_eq!(profile.buffs.skills, [SkillRef::Id(113)]);
         let loot = profile.loot.unwrap();
+        assert_eq!(loot.radius, None);
         assert_eq!((loot.gold_only, loot.skip), (false, vec![4]));
         assert_eq!(
             (
@@ -1330,6 +1362,7 @@ mod tests {
         let base = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n";
         for more in [
             "[hunt]\nskills = [{ id = 0 }]\n",
+            "[hunt]\nskills = [{ id = 4, rank = \"other\" }]\n",
             "[hunt]\nskills = [{ id = 3, name = \"X\" }]\n",
             "[hunt]\nskills = [{ reuse_seconds = 2.0 }]\n",
             "[hunt]\nskills = [{ name = \"X\" }]\n",
@@ -1346,6 +1379,11 @@ mod tests {
             "[hunt]\nskip = [\"\"]\n",
             "[hunt]\nskip_ranks = [\"boss\"]\n",
             "[buffs]\nskills = [-1]\n",
+            "[loot]\nradius = 0\n",
+            "[loot]\nradius = -1.0\n",
+            "[loot]\nradius = nan\n",
+            "[loot]\nradius = inf\n",
+            "[loot]\nradius = 1e38\n",
             "[loot]\nskip = [0]\n",
             "[loot]\nleave = [\"gold\"]\n",
             "[loot]\nby = \"pet\"\n",

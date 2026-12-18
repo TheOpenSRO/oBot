@@ -163,6 +163,9 @@ struct Desk {
     /// The order under way hunts where it arrives, within this radius in
     /// the minimap's units.
     hunt_radius: Option<f32>,
+    /// A new pickup limit takes effect with its hunting area on arrival.
+    pending_pick_radius: Option<f32>,
+    pick_radius: Option<f32>,
     /// Set only when a hunt follows this desk. Plain place orders inherit it.
     place_radius: Option<f32>,
     /// The area to hunt in, the game's X and Y and a radius in the
@@ -190,6 +193,7 @@ impl Orders {
     pub fn go(&self, goal: Goal) {
         let mut desk = self.0.borrow_mut();
         desk.asked = Some(Some(goal.clone()));
+        desk.pending_pick_radius = None;
         desk.hunt_radius = match goal {
             Goal::Place { .. } => desk.place_radius,
             Goal::Monster { .. } => None,
@@ -207,6 +211,15 @@ impl Orders {
         self.0.borrow_mut().hunt_radius = Some(radius);
     }
 
+    pub(crate) fn go_to_area(&self, goal: Goal, radius: f32, pick_radius: Option<f32>) {
+        self.go_and_hunt(goal, radius);
+        self.0.borrow_mut().pending_pick_radius = pick_radius;
+    }
+
+    pub(crate) fn pick_radius(&self) -> Option<f32> {
+        self.0.borrow().pick_radius
+    }
+
     /// The hunting area set here: the game's X and Y of its centre, and its
     /// radius in the minimap's units. A hunt that follows the desk
     /// ([`crate::Hunt::following`]) keeps to it in place of its own.
@@ -216,7 +229,9 @@ impl Orders {
 
     /// Sets the hunting area at once, without going there.
     pub fn set_hunt_area(&self, x: f32, y: f32, radius: f32) {
-        self.0.borrow_mut().area = Some((x, y, radius));
+        let mut desk = self.0.borrow_mut();
+        desk.area = Some((x, y, radius));
+        desk.pick_radius = None;
     }
 
     /// Stop going. It is told at once, whether or not the behaviours act.
@@ -550,10 +565,12 @@ impl Travel {
                 };
                 if let Some((x, y)) = centre {
                     desk.area = Some((x, y, radius));
+                    desk.pick_radius = desk.pending_pick_radius;
                 }
             }
         }
         desk.hunt_radius = None;
+        desk.pending_pick_radius = None;
         desk.goal = None;
         desk.journey = journey;
     }
@@ -864,6 +881,44 @@ mod tests {
                 },
             ],
         )
+    }
+
+    #[test]
+    fn pickup_circle_changes_on_arrival_and_only_with_the_hunting_area() {
+        let orders = Orders::new();
+        let mut travel = Travel::new(orders.clone());
+        let mut world = world_at(0.0, 0.0);
+        let (x, y) = game(100.0, 0.0);
+        let mut area = crate::NamedArea {
+            name: "A".into(),
+            x,
+            y,
+            radius: 30.0,
+            levels: None,
+            pick_radius: Some(2.5),
+        };
+        area.go(&orders);
+        travel.decide(&world, secs(0.0));
+        assert_eq!(orders.pick_radius(), None);
+        moved(&mut world, 95.0, 0.0);
+        travel.decide(&world, secs(5.0));
+        assert_eq!(orders.pick_radius(), Some(2.5));
+        let active = crate::loot::PickArea::active(&world, Some(&orders));
+        let at = |x| Position { x, y: 7.0, z: 0.0 };
+        assert!(active.permits(at(95.0), at(125.0), Some(30.0)));
+        assert!(!active.permits(at(95.0), at(125.0), Some(29.0)));
+        assert!(!active.permits(at(130.0), at(126.0), None));
+        let unknown = crate::loot::PickArea::active(&World::new(), Some(&orders));
+        assert!(!unknown.permits(at(100.0), at(100.0), None));
+        area.x += 100.0;
+        area.pick_radius = Some(12.0);
+        area.go(&orders);
+        orders.stop();
+        travel.decide(&world, secs(6.0));
+        assert_eq!(orders.pick_radius(), Some(2.5));
+        orders.go_and_hunt(Goal::Place { x, y }, 15.0);
+        travel.decide(&world, secs(7.0));
+        assert_eq!(orders.pick_radius(), None);
     }
 
     #[test]

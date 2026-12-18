@@ -15,8 +15,13 @@ monsters = "any"
 # lists the character's). A name uses the highest level the character
 # knows. Without any, the plain attack.
 #skills = [{ name = "Strike Smash" }, { id = 41, reuse_seconds = 4.0 }]
+# To use a separate attack list for giants, include entries like
+# { id = 41, rank = "giant" } in the same skills array.
 
 [loot]
+# Limit oBot's pickup orders for you and your pet to this many minimap units.
+# The game's own pet auto-pickup runs separately.
+#radius = 15.0
 # true: pick up gold and leave every item.
 gold_only = false
 # Item ids to leave lying.

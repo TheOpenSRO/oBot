@@ -123,8 +123,10 @@ breaking changes, and settings over the API.
 
 BUILT, in `obot-gui` ([GUI.md](GUI.md)): the window, with the character,
 a map of the bodies in view, a list of them, the bag and a log, and the
-actions the API offers. It is an API client and nothing more. What follows
-is the design; of it, the system integration below is not built.
+actions the API offers. The local editor validates profiles with `obot-app`
+and saves edits to disk. It can read names from a local game archive on a
+background thread. Neither paths nor profile contents cross the API.
+The system integration below remains planned.
 
 Rust, one static binary, no web view, builds on all six targets. It fits a
 dense tool: tables, tabs, a map canvas with pan and zoom.

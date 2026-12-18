@@ -11,6 +11,15 @@ OBOT_API_TOKEN=... obot-gui
 
 `--api ADDR` names another address than the default, `127.0.0.1:15780`.
 
+To open the editor directly, run
+`obot-gui --profile my.toml --media /path/to/Media.pk2`. Both arguments are
+optional. You can also drop a TOML profile or a game archive on the window.
+Close the current profile before dropping another one. The archive supplies
+skill names and levels on Attack and item names in the bag, on the map and
+in Around. The app falls back to code names or IDs when a name is missing.
+Loading an archive here only changes labels. Configure the host's own
+`game.media` to use names in a profile.
+
 ## The token
 
 With `OBOT_API_TOKEN` set, the app connects at once. Without it, the window
@@ -41,7 +50,7 @@ printed, not drawn and not stored, so it is asked for again the next time.
   forms one that shares experience.
 - **Pets**, in the character's panel: the pets and transports that are
   out, each with a button to put it away.
-- **The chat line**, above the log: pick the channel (all, party, guild or
+- **The chat line**, above the log: pick the channel (all, party, guild, union, academy or
   whisper, which asks for a name), type and press Enter.
 - **The log at the bottom**: what happened, in the words `obot ctl watch`
   uses, the last 400 lines.
@@ -49,11 +58,41 @@ printed, not drawn and not stored, so it is asked for again the next time.
 An action asked for while the bot is running competes with the bot's own:
 stop the bot first to drive the character by hand.
 
+## Configuring a profile
+
+Choose a section in the left column. Open a local TOML file by path. Both
+desktop and in-game profiles use the same settings. The desktop editor
+checks the profile before saving, leaves unrelated sections alone and
+refuses to overwrite a file changed since it was opened. Revert discards
+your edits. Close the profile before opening another one.
+
+Save writes the local file. Restart `obot serve` with that file to apply
+changes. For the built-in bot, stop and start it in the game. The GUI
+does not send the file or credentials to the bot.
+
+- **Training Area** uses minimap coordinates. Get Position fills in the
+  current point. You can also right-click on the map. Set a hunting
+  radius, add named areas and select level ranges. Select an area by
+  name to edit its coordinates and optional pickup radius. Blue circles
+  preview hunting ranges. Gold circles preview pickup limits around you
+  and around each named area.
+- **Use host area** sends the name of the selected area. The bot uses the
+  definition it loaded at startup. Save and restart the host first if you
+  have changed that definition.
+- **Walk**, **Hunt here**, **Find monster** and **Stop travel** send
+  immediate orders to the connected bot. See [travel](API.md#going-somewhere)
+  for their effects on a running hunt.
+- **Attack** orders known skills or entries you add by name or ID. Set
+  the general order first, then choose individual ranks for their own
+  lists. Buffs are shared. Target preferences and exclusions are below.
+- **Protection**, **Pet**, **Pick Filter**, **Town**, **Party** and
+  **Notifications** edit the corresponding [profile settings](PROFILE.md).
+  The game's independent pet pickup can still collect items outside the
+  requested radius.
+
 ## What it does not do yet
 
-Settings are not edited here (the API does not carry them: they are in the
-profile). There is no map picture under the bodies, no names for items and
-skills, no tray icon, no notifications and no list of several bots. The
+Settings are local to the selected file. There is no map picture under the bodies, tray icon, desktop notification or list of several bots. The
 connection is plain HTTP/2 to the address given, as the API serves it: keep
 it on the loopback address.
 

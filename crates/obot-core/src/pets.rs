@@ -44,6 +44,8 @@ pub struct Pets {
     call: BTreeSet<i64>,
     attack: bool,
     fetch: bool,
+    fetch_radius: Option<f32>,
+    orders: Option<crate::Orders>,
     gold_only: bool,
     skip: BTreeSet<i64>,
     arrived_at: Option<Duration>,
@@ -60,6 +62,12 @@ pub struct Pets {
 }
 
 impl Pets {
+    /// Respect the active named area's pickup circle for new fetches.
+    pub fn following(mut self, orders: crate::Orders) -> Self {
+        self.orders = Some(orders);
+        self
+    }
+
     /// A behaviour that does nothing yet.
     pub fn new() -> Self {
         Pets::default()
@@ -83,6 +91,13 @@ impl Pets {
         self.fetch = true;
         self.gold_only = gold_only;
         self.skip = skip.into_iter().collect();
+        self
+    }
+
+    /// Limit new fetch orders to this ground distance from the character
+    /// in world units. This cannot extend the pet's normal reach.
+    pub fn fetch_within(mut self, radius: f32) -> Self {
+        self.fetch_radius = Some(radius);
         self
     }
 
@@ -160,6 +175,7 @@ impl Pets {
         self.refused.retain(|item| world.entity(*item).is_some());
         let me = world.me().map(|id| id.raw);
         let here = world.position()?;
+        let area = crate::loot::PickArea::active(world, self.orders.as_ref());
         let item = world
             .entities()
             .filter(|e| e.kind == EntityKind::GroundItem && !self.refused.contains(&e.id))
@@ -169,6 +185,7 @@ impl Pets {
                         && (item.gold || (!self.gold_only && !self.skip.contains(&item.item_id)))
                 })
             })
+            .filter(|e| area.permits(here, e.position, self.fetch_radius))
             .map(|e| (here.distance(e.position), e.id))
             .filter(|(distance, _)| *distance <= FETCH_REACH)
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -478,6 +495,45 @@ mod tests {
                 target: next
             })
         );
+    }
+
+    #[test]
+    fn fetches_only_inside_the_active_named_area_pick_circle() {
+        let mut w = world();
+        let orders = crate::Orders::new();
+        let (x, y) = crate::place::to_game(w.frame(), 0.0, 0.0).unwrap();
+        orders.go_to_area(crate::Goal::Place { x, y }, 25.0, Some(2.5));
+        crate::Travel::new(orders.clone()).decide(&w, Duration::ZERO);
+        w.apply(&pet(RABBIT, PetKind::Picker, Some(4)));
+        w.apply(&GameEvent::SelfMoved { position: at(27.0) });
+        drop_at(&mut w, 1, 26.0, gold(5));
+        let mut pets = Pets::new().fetching(false, []).following(orders);
+        assert_eq!(pets.decide(&w, Duration::from_secs(1)), None);
+        let item = drop_at(&mut w, 2, 25.0, gold(5));
+        assert_eq!(
+            pets.decide(&w, Duration::from_secs(2)),
+            Some(Action::PetPick { pet: RABBIT, item })
+        );
+    }
+
+    #[test]
+    fn a_pick_radius_can_shorten_but_never_extend_pet_reach() {
+        let mut w = world();
+        w.apply(&pet(RABBIT, PetKind::Picker, Some(4)));
+        let item = drop_at(&mut w, 1, 50.0, gold(5));
+        let pick = |radius| {
+            Pets::new()
+                .fetching(false, [])
+                .fetch_within(radius)
+                .decide(&w, Duration::ZERO)
+        };
+        assert_eq!(pick(49.0), None);
+        assert_eq!(pick(50.0), Some(Action::PetPick { pet: RABBIT, item }));
+
+        w.apply(&GameEvent::EntityGone { id: item });
+        drop_at(&mut w, 2, FETCH_REACH + 1.0, gold(5));
+        let mut pets = Pets::new().fetching(false, []).fetch_within(1000.0);
+        assert_eq!(pets.decide(&w, Duration::ZERO), None);
     }
 
     #[test]

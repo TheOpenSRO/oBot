@@ -8,11 +8,15 @@ use obot_api::pb::act_request::Action as A;
 use obot_api::words;
 
 use crate::model::{Link, Model};
+use crate::names::Names;
+use crate::settings::{Editor, Section};
 use crate::worker::Command;
 
 /// The pages of the middle of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Page {
+    /// Full character and party details in narrow windows.
+    Character,
     /// The bodies around the character, from above.
     #[default]
     Map,
@@ -20,11 +24,14 @@ pub enum Page {
     Around,
     /// The bag.
     Bag,
+    /// Settings for one part of the local profile.
+    Settings(Section),
 }
 
 /// What the window itself remembers: what is typed and what is shown.
-#[derive(Debug)]
 pub struct View {
+    editor: Editor,
+    pub names: Names,
     /// The API's address, as typed.
     pub addr: String,
     /// The API's token, as typed. It is shown as dots and kept nowhere
@@ -44,9 +51,16 @@ pub struct View {
 }
 
 impl View {
+    pub fn open_profile(&mut self, path: String) {
+        self.editor.open_path(path);
+        self.page = Page::Settings(Section::Training);
+    }
+
     /// A view that will connect to `addr`.
     pub fn new(addr: String, token: String) -> Self {
         View {
+            editor: Editor::default(),
+            names: Names::default(),
             addr,
             token,
             page: Page::default(),
@@ -83,11 +97,11 @@ fn act(action: A) -> Command {
 }
 
 /// A body's name, or its id when it has none.
-fn label_of(e: &pb::Entity) -> String {
+fn label_of(e: &pb::Entity, names: &Names) -> String {
     match (&e.name, &e.item) {
         (Some(name), _) => name.clone(),
         (None, Some(item)) if item.gold => format!("{} gold", item.quantity),
-        (None, Some(item)) => format!("{} of item {}", item.quantity, item.item_id),
+        (None, Some(item)) => format!("{} of item {}", item.quantity, names.item(item.item_id)),
         (None, None) => words::id_words(&e.id),
     }
 }
@@ -123,7 +137,7 @@ fn bar(ui: &mut egui::Ui, what: &str, gauge: &Option<pb::Gauge>, colour: Color32
 }
 
 fn top(ui: &mut egui::Ui, model: &Model, view: &mut View, out: &mut Vec<Command>) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.heading("oBot");
         ui.separator();
         match &model.link {
@@ -170,7 +184,7 @@ fn top(ui: &mut egui::Ui, model: &Model, view: &mut View, out: &mut Vec<Command>
     });
 }
 
-fn character(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
+fn character(ui: &mut egui::Ui, model: &Model, names: &Names, out: &mut Vec<Command>) {
     ui.heading("Character");
     let Some(status) = &model.status else {
         ui.label("Nothing is known yet.");
@@ -224,7 +238,7 @@ fn character(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
         let by = invitation.by.as_ref().map(|id| (id.space, id.raw));
         let who = by
             .and_then(|key| model.entities.get(&key))
-            .map_or_else(|| words::id_words(&invitation.by), label_of);
+            .map_or_else(|| words::id_words(&invitation.by), |e| label_of(e, names));
         ui.label(format!(
             "{who} invites the character to {}.",
             if invitation.join {
@@ -301,6 +315,8 @@ fn chat_line(ui: &mut egui::Ui, view: &mut View, out: &mut Vec<Command>) {
                     pb::ChatChannel::All,
                     pb::ChatChannel::Party,
                     pb::ChatChannel::Guild,
+                    pb::ChatChannel::Union,
+                    pb::ChatChannel::Academy,
                     pb::ChatChannel::Whisper,
                 ] {
                     ui.selectable_value(
@@ -348,10 +364,10 @@ fn log(ui: &mut egui::Ui, model: &Model) {
 }
 
 fn map(ui: &mut egui::Ui, model: &Model, view: &mut View, out: &mut Vec<Command>) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("Shows");
         ui.add(egui::Slider::new(&mut view.reach, 50.0..=2000.0).logarithmic(true));
-        ui.label("units around the character. Click to walk there.");
+        ui.label("units. Click to walk or right-click to set a training area.");
     });
     let size = ui.available_size().max(Vec2::splat(80.0));
     let (response, painter) = ui.allocate_painter(size, Sense::click());
@@ -369,6 +385,7 @@ fn map(ui: &mut egui::Ui, model: &Model, view: &mut View, out: &mut Vec<Command>
     };
     let middle = rect.center();
     let scale = rect.width().min(rect.height()) / 2.0 / view.reach.max(1.0);
+    view.editor.circles(model, &painter, middle, scale);
     let faint = ui.visuals().weak_text_color();
     // A ring at half the reach and one at the reach, for the eye.
     for part in [0.5, 1.0] {
@@ -394,13 +411,23 @@ fn map(ui: &mut egui::Ui, model: &Model, view: &mut View, out: &mut Vec<Command>
             painter.text(
                 point + Vec2::new(6.0, 0.0),
                 egui::Align2::LEFT_CENTER,
-                label_of(e),
+                label_of(e, &view.names),
                 egui::FontId::proportional(11.0),
                 faint,
             );
         }
     }
     painter.circle_filled(middle, 5.0, ui.visuals().strong_text_color());
+    if response.secondary_clicked() && model.link == Link::Connected {
+        if let Some(at) = response.interact_pointer_pos() {
+            if view
+                .editor
+                .set_point(model, map_point(me, middle, scale, at))
+            {
+                view.page = Page::Settings(Section::Training);
+            }
+        }
+    }
     if response.clicked() {
         if let Some(at) = response.interact_pointer_pos() {
             out.push(act(A::MoveTo(map_point(me, middle, scale, at))));
@@ -408,7 +435,7 @@ fn map(ui: &mut egui::Ui, model: &Model, view: &mut View, out: &mut Vec<Command>
     }
 }
 
-fn around(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
+fn around(ui: &mut egui::Ui, model: &Model, names: &Names, out: &mut Vec<Command>) {
     let bodies = model.around();
     if bodies.is_empty() {
         ui.label("Nothing is in view.");
@@ -433,7 +460,7 @@ fn around(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
                     ui.end_row();
                     for (distance, e) in bodies {
                         ui.colored_label(kind_colour(e.kind), words::kind_words(e.kind));
-                        ui.label(label_of(e));
+                        ui.label(label_of(e, names));
                         ui.label(distance.map_or(String::new(), |d| format!("{d:.0}")));
                         ui.label(if e.health.is_some() {
                             words::gauge(&e.health)
@@ -486,7 +513,7 @@ fn around(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
         });
 }
 
-fn bag(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
+fn bag(ui: &mut egui::Ui, model: &Model, names: &Names, out: &mut Vec<Command>) {
     if model.inventory.is_empty() {
         ui.label("The bag is empty, or was not told yet.");
         return;
@@ -504,7 +531,7 @@ fn bag(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
                     ui.end_row();
                     for stack in &model.inventory {
                         ui.label(stack.slot.to_string());
-                        ui.label(stack.item_id.to_string());
+                        ui.label(names.item(stack.item_id));
                         ui.label(stack.quantity.to_string());
                         if ui.button("Use").clicked() {
                             out.push(act(A::UseItem(pb::UseItem { slot: stack.slot })));
@@ -518,10 +545,52 @@ fn bag(ui: &mut egui::Ui, model: &Model, out: &mut Vec<Command>) {
 /// Draws the window and returns what the person asked for.
 pub fn draw(ui: &mut egui::Ui, model: &Model, view: &mut View) -> Vec<Command> {
     let mut out = Vec::new();
+    let narrow = ui.available_width() < 820.0;
+    if !narrow && view.page == Page::Character {
+        view.page = Page::Map;
+    }
     egui::Panel::top("top").show(ui, |ui| top(ui, model, view, &mut out));
-    egui::Panel::left("character")
-        .default_size(250.0)
-        .show(ui, |ui| character(ui, model, &mut out));
+    egui::Panel::left("navigation")
+        .default_size(142.0)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.set_min_width(123.0);
+                ui.strong("Session");
+                if narrow {
+                    ui.selectable_value(&mut view.page, Page::Character, "Character");
+                }
+                ui.selectable_value(&mut view.page, Page::Map, "Map");
+                ui.selectable_value(
+                    &mut view.page,
+                    Page::Around,
+                    format!("Around ({})", model.entities.len()),
+                );
+                ui.selectable_value(
+                    &mut view.page,
+                    Page::Bag,
+                    format!("Bag ({})", model.inventory.len()),
+                );
+                ui.separator();
+                ui.strong("Configuration");
+                for &(section, title) in Section::ALL {
+                    ui.selectable_value(&mut view.page, Page::Settings(section), title);
+                }
+                ui.separator();
+                ui.small("Drop a profile (.toml) or Media.pk2 here");
+                if !view.names.note().is_empty() {
+                    ui.label(view.names.note());
+                }
+            });
+        });
+    if !narrow {
+        egui::Panel::right("character")
+            .default_size(240.0)
+            .resizable(true)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .show(ui, |ui| character(ui, model, &view.names, &mut out));
+            });
+    }
     egui::Panel::bottom("log")
         .resizable(true)
         .default_size(150.0)
@@ -531,25 +600,15 @@ pub fn draw(ui: &mut egui::Ui, model: &Model, view: &mut View) -> Vec<Command> {
             }
             log(ui, model);
         });
-    egui::CentralPanel::default().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut view.page, Page::Map, "Map");
-            ui.selectable_value(
-                &mut view.page,
-                Page::Around,
-                format!("Around ({})", model.entities.len()),
-            );
-            ui.selectable_value(
-                &mut view.page,
-                Page::Bag,
-                format!("Bag ({})", model.inventory.len()),
-            );
-        });
-        ui.separator();
-        match view.page {
-            Page::Map => map(ui, model, view, &mut out),
-            Page::Around => around(ui, model, &mut out),
-            Page::Bag => bag(ui, model, &mut out),
+    egui::CentralPanel::default().show(ui, |ui| match view.page {
+        Page::Character => {
+            egui::ScrollArea::vertical().show(ui, |ui| character(ui, model, &view.names, &mut out));
+        }
+        Page::Map => map(ui, model, view, &mut out),
+        Page::Around => around(ui, model, &view.names, &mut out),
+        Page::Bag => bag(ui, model, &view.names, &mut out),
+        Page::Settings(section) => {
+            view.editor.draw(ui, section, model, &view.names, &mut out);
         }
     });
     out
@@ -751,6 +810,19 @@ mod tests {
         let texts = drawn(&model, &mut view);
         assert!(has(&texts, "Use"), "{texts:?}");
         assert!(has(&texts, "Quantity"));
+    }
+
+    #[test]
+    fn every_settings_page_renders_without_revealing_credentials() {
+        let mut view = View::new("127.0.0.1:15780".to_owned(), "secret-value".to_owned());
+        let model = connected();
+        for &(section, title) in Section::ALL {
+            view.page = Page::Settings(section);
+            let texts = drawn(&model, &mut view);
+            assert!(has(&texts, title), "{texts:?}");
+            assert!(has(&texts, "Open"), "{texts:?}");
+            assert!(!has(&texts, "secret-value"));
+        }
     }
 
     #[test]
