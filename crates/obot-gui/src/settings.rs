@@ -1303,15 +1303,25 @@ mod tests {
 
     #[test]
     fn dropping_a_second_profile_preserves_unsaved_work() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), "[loot]\nradius=5\n").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.toml");
+        let other = dir.path().join("other.toml");
+        std::fs::write(&first, "[loot]\nradius=5\n").unwrap();
+        std::fs::write(&other, "[loot]\nradius=7\n").unwrap();
         let mut editor = Editor::default();
-        editor.open_path(file.path().to_string_lossy().into_owned());
+        editor.open_path(first.to_string_lossy().into_owned());
+        assert_eq!(Path::new(&editor.path), first.canonicalize().unwrap());
         editor.fields["loot"]["radius"] = json!(9);
-        editor.open_path("other.toml".to_owned());
+        editor.open_path(other.to_string_lossy().into_owned());
         assert_eq!(editor.fields["loot"]["radius"], 9);
         assert!(editor.note.contains("Close"));
-        assert_eq!(editor.path, file.path().to_string_lossy());
+        editor.write(true).unwrap();
+        let saved = read(&std::fs::read_to_string(first).unwrap()).unwrap();
+        assert_eq!(saved["loot"]["radius"], 9);
+        assert_eq!(
+            std::fs::read_to_string(other).unwrap(),
+            "[loot]\nradius=7\n"
+        );
     }
 
     #[test]
