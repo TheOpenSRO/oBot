@@ -166,12 +166,15 @@ fn in_view(here: Position, item: Position) -> bool {
 /// checked in an unknown frame, so neither picker issues new orders there.
 pub(crate) enum PickArea {
     Anywhere,
-    UnknownFrame,
+    Unavailable,
     Circle(Position, f32),
 }
 
 impl PickArea {
     pub(crate) fn active(world: &World, orders: Option<&crate::Orders>) -> Self {
+        if orders.is_some_and(crate::Orders::awaiting_level) {
+            return Self::Unavailable;
+        }
         let Some(((x, y, _), radius)) = orders.and_then(|o| o.hunt_area().zip(o.pick_radius()))
         else {
             return Self::Anywhere;
@@ -180,7 +183,7 @@ impl PickArea {
             Some((x, z)) => {
                 Self::Circle(Position { x, y: 0.0, z }, radius * crate::place::GAME_UNIT)
             }
-            None => Self::UnknownFrame,
+            None => Self::Unavailable,
         }
     }
 
@@ -188,7 +191,7 @@ impl PickArea {
         radius.is_none_or(|r| flat_distance(here, item) <= r)
             && match self {
                 Self::Anywhere => true,
-                Self::UnknownFrame => false,
+                Self::Unavailable => false,
                 Self::Circle(centre, limit) => flat_distance(*centre, item) <= *limit,
             }
     }
@@ -386,6 +389,35 @@ mod tests {
             crate::Hunt::any().decide(&world, Duration::ZERO),
             Some(Action::Attack(mob))
         );
+    }
+
+    #[test]
+    fn pending_area_selection_pauses_both_pickers_until_the_level_arrives() {
+        let mut world = world_at(0., 0.);
+        let orders = crate::Orders::new();
+        let mut areas = crate::Areas::new(
+            vec![crate::NamedArea {
+                name: "Camp".into(),
+                x: 1.,
+                y: 2.,
+                radius: 3.,
+                pick_radius: Some(2.),
+                levels: Some((4, 5)),
+                polygon: None,
+            }],
+            orders.clone(),
+        );
+        let item = drop_item(&mut world, 1, 1., 0., None);
+        let mut loot = Loot::new().following(orders.clone());
+        assert_eq!(loot.decide(&world, Duration::ZERO), None);
+        assert!(matches!(
+            PickArea::active(&world, Some(&orders)),
+            PickArea::Unavailable
+        ));
+        world.apply(&GameEvent::Level(1));
+        areas.decide(&world, secs(1.0));
+        loot.decide(&world, secs(1.0));
+        assert_eq!(loot.target(), Some(item));
     }
 
     #[test]

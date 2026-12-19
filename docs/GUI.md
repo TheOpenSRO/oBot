@@ -90,6 +90,22 @@ does not send the file or credentials to the bot.
   The game's independent pet pickup can still collect items outside the
   requested radius.
 
+## Draw a training boundary
+
+1. Open a profile, choose **Training Area** and add or select a named area.
+   Use **Here** to set its return point. Set the radius for circle mode.
+2. Choose **Draw on map** and click each corner in order. Map clicks add
+   points while drawing. **Undo point** removes the last one. **Done**
+   returns to the editor. You can also walk the boundary and use **Add here**.
+3. Open **Boundary points** to edit coordinates, copy the outline, or
+   paste pairs such as `10,-5 18,-8 17,-13 12,-14 9,-10` and press **Set points**.
+   The in-game Macro window uses the same format under **Attack boundary**.
+4. Keep **Use polygon** checked to target monsters inside the blue outline.
+   Turn it off to switch back to the circle and keep your points.
+   Gold pickup circles stay centred on the named area or the character.
+5. **Check** and **Save** the profile. Restart the host and use **Use host area**
+   to select it by name, or set its level range for automatic selection.
+
 ## What it does not do yet
 
 Settings are local to the selected file. There is no map picture under the bodies, tray icon, desktop notification or list of several bots. The

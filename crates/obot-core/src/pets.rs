@@ -502,7 +502,7 @@ mod tests {
         let mut w = world();
         let orders = crate::Orders::new();
         let (x, y) = crate::place::to_game(w.frame(), 0.0, 0.0).unwrap();
-        orders.go_to_area(crate::Goal::Place { x, y }, 25.0, Some(2.5));
+        orders.go_to_area(crate::Goal::Place { x, y }, 25.0, Some(2.5), None);
         crate::Travel::new(orders.clone()).decide(&w, Duration::ZERO);
         w.apply(&pet(RABBIT, PetKind::Picker, Some(4)));
         w.apply(&GameEvent::SelfMoved { position: at(27.0) });

@@ -442,6 +442,11 @@ fn named_areas(profile: &Profile) -> Vec<obot_core::NamedArea> {
             y: a.y,
             radius: a.radius,
             pick_radius: a.pick_radius,
+            polygon: a
+                .polygon
+                .as_deref()
+                .filter(|_| a.use_polygon.unwrap_or(true))
+                .map(Into::into),
             levels: a.levels.map(|[low, high]| (low, high)),
         })
         .collect()
@@ -757,6 +762,31 @@ mod tests {
             actions(&world),
             [Action::PickUp(item), Action::PetPick { pet, item }]
         );
+    }
+
+    #[test]
+    fn polygon_settings_keep_the_circle_and_pick_radius_independent() {
+        let base="[server]\nuser='ann'\ncharacter='Bo'\n[hunt]\n[[hunt.areas]]\nname='Camp'\nx=1\ny=2\nradius=3\npick_radius=4\n";
+        let valid = "polygon=[[0,0],[-1.25,0],[1,2]]\n";
+        for (flag, active) in [
+            ("", true),
+            ("use_polygon=true", true),
+            ("use_polygon=false", false),
+        ] {
+            let profile = Profile::parse(&format!("{base}{valid}{flag}")).unwrap();
+            let a = &behaviours(&profile, None, None).areas[0];
+            assert_eq!(a.polygon.is_some(), active);
+            assert_eq!(a.pick_radius, Some(4.0));
+            assert_eq!(a.radius, 3.0);
+        }
+        for bad in [
+            "use_polygon=true",
+            "polygon=[]",
+            "polygon=[[1,2],[3,4]]",
+            "polygon=[[0,0],[2,2],[0,2],[2,0]]",
+        ] {
+            assert!(Profile::parse(&format!("{base}{bad}")).is_err());
+        }
     }
 
     #[test]

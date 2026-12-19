@@ -34,6 +34,7 @@ pub mod loot;
 pub mod party;
 pub mod pets;
 pub mod place;
+pub mod polygon;
 pub mod protect;
 pub mod revive;
 pub mod route;

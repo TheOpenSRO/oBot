@@ -259,6 +259,10 @@ pub struct NamedAreaProfile {
     /// Optional extra pickup circle about the centre, in minimap units.
     #[serde(default)]
     pub pick_radius: Option<f32>,
+    /// Optional attack boundary made of minimap X/Y pairs in order.
+    pub polygon: Option<Vec<[f32; 2]>>,
+    /// False keeps the points while using the circular attack area.
+    pub use_polygon: Option<bool>,
     /// The levels it is for, lowest and highest.
     #[serde(default)]
     pub levels: Option<[u32; 2]>,
@@ -754,6 +758,15 @@ impl Profile {
                         "the profile: hunt.areas pick_radius must be finite and positive"
                             .to_owned(),
                     );
+                }
+                if let Some(points) = &area.polygon {
+                    obot_core::polygon::validate(points).map_err(|why| {
+                        format!("the profile: hunt.areas polygon for '{name}': {why}")
+                    })?;
+                } else if area.use_polygon == Some(true) {
+                    return Err(format!(
+                        "the profile: hunt.areas polygon for '{name}' needs points"
+                    ));
                 }
                 if area.levels.is_some_and(|[low, high]| low > high) {
                     return Err(format!(

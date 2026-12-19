@@ -237,6 +237,9 @@ pub struct Hunt {
     /// The area as the game's minimap shows it, its centre's X and Y and
     /// its radius, placed in the character's frame at each decision.
     game_area: Option<(f32, f32, f32)>,
+    /// Active minimap polygon and its projection in the current frame.
+    polygon: Option<crate::polygon::Polygon>,
+    projected: Vec<[f32; 2]>,
     /// The travel's desk, whose hunting area is kept to when it has one,
     /// and which is given the trip back when the area is far.
     orders: Option<Orders>,
@@ -443,7 +446,12 @@ impl Hunt {
                 if due && orders.journey() != Journey::Going {
                     self.far_asked_at = Some(now);
                     self.home_trip = None;
-                    orders.go_to_area(Goal::Place { x, y }, radius, orders.pick_radius());
+                    orders.go_to_area(
+                        Goal::Place { x, y },
+                        radius,
+                        orders.pick_radius(),
+                        orders.polygon(),
+                    );
                 }
                 return None;
             }
@@ -624,13 +632,19 @@ impl Hunt {
         }
     }
 
+    fn in_bounds(&self, position: Position) -> bool {
+        if self.polygon.is_some() {
+            return crate::polygon::contains(&self.projected, [position.x, position.z]);
+        }
+        self.area
+            .is_none_or(|(centre, radius)| flat_distance(centre, position) <= radius)
+    }
+
     fn wanted(&self, entity: &Entity) -> bool {
         entity.kind == EntityKind::Monster
             && entity.alive
             && (self.game_area.is_none() || self.area.is_some())
-            && self
-                .area
-                .is_none_or(|(centre, radius)| flat_distance(centre, entity.position) <= radius)
+            && self.in_bounds(entity.position)
             && (self.names.is_empty() || is_one_of(entity, &self.names))
             && !is_one_of(entity, &self.skip)
             && entity
@@ -803,16 +817,32 @@ impl Behaviour for Hunt {
     }
 
     fn decide(&mut self, world: &World, now: Duration) -> Option<Action> {
+        if self.orders.as_ref().is_some_and(Orders::awaiting_level) {
+            return None;
+        }
         if let Some(set) = self.orders.as_ref().and_then(Orders::hunt_area) {
-            if self.game_area != Some(set) {
+            let polygon = self.orders.as_ref().and_then(Orders::polygon);
+            if self.game_area != Some(set) || self.polygon != polygon {
                 self.game_area = Some(set);
+                self.polygon = polygon;
+                self.area = None;
+                self.projected.clear();
                 self.home_trip = None;
                 self.forget_target();
             }
         }
         if let Some((x, y, radius)) = self.game_area {
-            self.area = place::from_game(world.frame(), x, y)
+            let next = place::from_game(world.frame(), x, y)
                 .map(|(x, z)| (Position { x, y: 0.0, z }, radius * place::GAME_UNIT));
+            if next != self.area {
+                self.area = next;
+                self.projected.clear();
+                if let Some(points) = &self.polygon {
+                    self.projected.extend(points.iter().filter_map(|&[x, y]| {
+                        place::from_game(world.frame(), x, y).map(|(x, z)| [x, z])
+                    }));
+                }
+            }
         }
         if std::mem::take(&mut self.arrived) {
             self.guard_until = Some(now + ARRIVAL_GUARD);
@@ -861,6 +891,18 @@ impl Behaviour for Hunt {
             || self
                 .landed_at
                 .is_some_and(|at| now.saturating_sub(at) < ENGAGED);
+        // Drop a chase when the monster leaves the polygon. Finish a fight
+        // already underway and keep defending against attackers.
+        if self.polygon.is_some()
+            && !engaged
+            && !fighting_back
+            && self
+                .target
+                .and_then(|id| world.entity(id))
+                .is_some_and(|e| !self.in_bounds(e.position))
+        {
+            self.forget_target();
+        }
         if !fighting_back && !(self.target.is_some() && engaged) {
             if let Some(id) = self.nearest_striker(world, me) {
                 self.forget_target();
@@ -1597,6 +1639,97 @@ mod tests {
             Hunt::any().decide(&world, secs(0.0)),
             Some(Action::MoveTo(_))
         ));
+    }
+
+    #[test]
+    fn no_chase_before_the_initial_level_selects_an_area() {
+        let mut world = world_at(0.0, 0.0);
+        monster(&mut world, 1, "Wolf", 6.0, 0.0);
+        let orders = Orders::new();
+        let area = crate::NamedArea {
+            name: "Camp".into(),
+            x: 0.,
+            y: 0.,
+            radius: 1.,
+            pick_radius: None,
+            polygon: None,
+            levels: Some((5, 9)),
+        };
+        let mut areas = crate::Areas::new(vec![area], orders.clone());
+        let mut hunt = Hunt::any().following(orders.clone());
+        areas.decide(&world, secs(0.0));
+        assert!(hunt.decide(&world, secs(0.0)).is_none());
+        assert!(hunt.target().is_none());
+        world.apply(&GameEvent::Level(1));
+        areas.decide(&world, secs(1.0));
+        assert_eq!(
+            hunt.decide(&world, secs(1.0)),
+            Some(Action::MoveTo(Position {
+                x: 6.,
+                y: 7.,
+                z: 0.
+            })),
+            "a level without a matching area still uses the default hunt"
+        );
+    }
+
+    #[test]
+    fn an_area_polygon_replaces_the_radius_and_drops_a_chase_at_the_edge() {
+        let mut world = world_at(0.0, 0.0);
+        world.apply(&GameEvent::EnteredWorld {
+            zone: "field".into(),
+            frame: "97/168".into(),
+            position: at(0.0, 0.0),
+        });
+        let (x, y) = place::to_game(world.frame(), 0.0, 0.0).unwrap();
+        let orders = Orders::new();
+        let mut travel = crate::Travel::new(orders.clone());
+        let mut hunt = Hunt::any().following(orders.clone());
+        let near = monster(&mut world, 1, "Wolf", 4.0, 0.0);
+        let far = monster(&mut world, 2, "Wolf", 30.0, 0.0);
+        let boundary = Some(
+            [
+                [x + 2., y - 1.],
+                [x + 3., y - 1.],
+                [x + 3., y + 1.],
+                [x + 2., y + 1.],
+            ]
+            .into(),
+        );
+        orders.go_to_area(Goal::Place { x, y }, 1.0, None, boundary.clone());
+        travel.decide(&world, secs(0.0));
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(
+            hunt.target(),
+            Some(far),
+            "edge is included even beyond the radius"
+        );
+        world.apply(&GameEvent::EntityMoved {
+            id: far,
+            position: at(31.0, 0.0),
+        });
+        hunt.decide(&world, secs(0.5));
+        assert_eq!(hunt.target(), None);
+        orders.set_hunt_area(x, y, 1.0);
+        hunt.decide(&world, secs(1.0));
+        assert_eq!(hunt.target(), Some(near));
+        orders.go_to_area(Goal::Place { x, y }, 1.0, None, boundary);
+        travel.decide(&world, secs(2.0));
+        hunt.decide(&world, secs(2.0));
+        assert_eq!(
+            hunt.target(),
+            None,
+            "same centre and radius but different shape"
+        );
+        hunt.on_event(
+            &world,
+            &GameEvent::Struck {
+                by: near,
+                damage: 1,
+            },
+        );
+        hunt.decide(&world, secs(3.0));
+        assert_eq!(hunt.target(), Some(near), "self-defence still works");
     }
 
     #[test]

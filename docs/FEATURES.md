@@ -43,7 +43,7 @@ out: OpenSRO supports the bot directly.
 
 ## Training
 
-- [ ] Named training areas: centre, radius, separate pick radius; polygon areas (**Built:** named circles in the profile, `hunt.areas`, gone to and hunted in by name; with hunting enabled, reaching a place sets the hunting area even without an explicit radius. each named area can also set a pickup radius from its centre. Polygons remain open)
+- [x] Named training areas with a centre, radius, separate pickup radius and optional attack polygon. On a running server the same character selected a different target after switching from a polygon to a circle.
 - [x] Switch training area by character level (`levels` of `hunt.areas`: at the start and when the level moves into another area's range, the character goes there across the map; far from its area, as after a death, the hunt sends it back by the travel's ways and teleports)
 - [ ] Choose a level-appropriate monster area automatically
 - [ ] Walk script from town to the area; record a script by walking it
@@ -130,7 +130,7 @@ out: OpenSRO supports the bot directly.
 ## Map and statistics
 
 - [ ] World and cave map with the character, monsters, players, drops and the training area (the desktop app draws the character and the bodies in view as points, with click-to-walk against a running server. It previews training and pickup circles from an open profile. Map pictures and cave maps remain open)
-- [ ] Set the training area, record a polygon, open storage or a teleporter from the map
+- [ ] Map actions. Set a training circle or draw a polygon for a named area. Opening storage or a teleporter from the map remains open.
 - [ ] Statistics: experience, skill points and gold per hour, kills, drops by item (**Built:** in the game's Macro window, the time run, kills, experience and gold with their rates an hour, what was picked up and used, deaths, the levels gained and the most worn item's durability. Not built: skill points, which the game tells only with the skill list; drops by item)
 
 ## Dungeons and events

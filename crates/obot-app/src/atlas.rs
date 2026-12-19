@@ -296,6 +296,7 @@ mod tests {
                 y: 1197.0,
                 radius: 40.0,
                 pick_radius: None,
+                polygon: None,
                 levels: None,
             }],
         };

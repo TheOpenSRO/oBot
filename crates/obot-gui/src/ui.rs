@@ -367,8 +367,27 @@ fn map(ui: &mut egui::Ui, model: &Model, view: &mut View, out: &mut Vec<Command>
     ui.horizontal_wrapped(|ui| {
         ui.label("Shows");
         ui.add(egui::Slider::new(&mut view.reach, 50.0..=2000.0).logarithmic(true));
-        ui.label("units. Click to walk or right-click to set a training area.");
+        if !view.editor.drawing {
+            ui.label("units. Click to walk or right-click to set a training area.");
+        }
     });
+    if view.editor.drawing && view.editor.polygon_bar(ui) {
+        view.editor.drawing = false;
+        view.page = Page::Settings(Section::Training);
+        return;
+    }
+    if view.editor.drawing
+        && (model.link != Link::Connected
+            || model
+                .status
+                .as_ref()
+                .and_then(|s| obot_core::place::to_game(&s.frame, 0.0, 0.0))
+                .is_none())
+    {
+        ui.label("Drawing needs a connected character with minimap coordinates.");
+        return;
+    }
+    ui.add_space(2.0);
     let size = ui.available_size().max(Vec2::splat(80.0));
     let (response, painter) = ui.allocate_painter(size, Sense::click());
     let rect: Rect = response.rect;
@@ -418,6 +437,15 @@ fn map(ui: &mut egui::Ui, model: &Model, view: &mut View, out: &mut Vec<Command>
         }
     }
     painter.circle_filled(middle, 5.0, ui.visuals().strong_text_color());
+    if view.editor.drawing {
+        if response.clicked() {
+            if let Some(at) = response.interact_pointer_pos() {
+                view.editor
+                    .add_vertex(model, map_point(me, middle, scale, at));
+            }
+        }
+        return;
+    }
     if response.secondary_clicked() && model.link == Link::Connected {
         if let Some(at) = response.interact_pointer_pos() {
             if view
@@ -600,6 +628,9 @@ pub fn draw(ui: &mut egui::Ui, model: &Model, view: &mut View) -> Vec<Command> {
             }
             log(ui, model);
         });
+    if view.page != Page::Map {
+        view.editor.drawing = false;
+    }
     egui::CentralPanel::default().show(ui, |ui| match view.page {
         Page::Character => {
             egui::ScrollArea::vertical().show(ui, |ui| character(ui, model, &view.names, &mut out));
@@ -609,6 +640,9 @@ pub fn draw(ui: &mut egui::Ui, model: &Model, view: &mut View) -> Vec<Command> {
         Page::Bag => bag(ui, model, &view.names, &mut out),
         Page::Settings(section) => {
             view.editor.draw(ui, section, model, &view.names, &mut out);
+            if view.editor.drawing {
+                view.page = Page::Map;
+            }
         }
     });
     out

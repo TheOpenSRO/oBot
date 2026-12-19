@@ -56,6 +56,7 @@ pub struct Editor {
     buff: bool,
     rank: &'static str,
     selected_area: usize,
+    pub drawing: bool,
 }
 
 fn read(text: &str) -> Result<Value, String> {
@@ -196,6 +197,42 @@ impl Editor {
         true
     }
 
+    /// In drawing mode the map edits only this draft, never the live session.
+    pub fn add_vertex(&mut self, model: &Model, at: pb::Position) {
+        let Some((x, y)) = point(model, at) else {
+            return;
+        };
+        if let Some(row) = self
+            .fields
+            .get_mut("hunt")
+            .and_then(|h| h.get_mut("areas"))
+            .and_then(|a| a.get_mut(self.selected_area))
+        {
+            append_vertex(row, x, y);
+        }
+    }
+
+    pub fn polygon_bar(&mut self, ui: &mut Ui) -> bool {
+        let row = &mut self.fields["hunt"]["areas"][self.selected_area];
+        let mut done = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(row["name"].as_str().unwrap_or("Area"));
+            let n = vertex_count(row);
+            ui.label(format!("{n} points"));
+            if n == obot_core::polygon::MAX_POINTS {
+                ui.label("Point limit reached");
+            }
+            if ui.button("Undo point").clicked() {
+                undo_vertex(row);
+            }
+            if ui.button("Done").clicked() {
+                done = true;
+            }
+            ui.label("Click to add a point. Walking is off while drawing.");
+        });
+        done
+    }
+
     pub fn circles(&self, model: &Model, painter: &egui::Painter, middle: egui::Pos2, scale: f32) {
         let (Some(status), Some(me)) = (&model.status, model.me()) else {
             return;
@@ -211,10 +248,41 @@ impl Editor {
                 continue;
             };
             let centre = middle + egui::vec2((x - me.x) * scale, (me.z - z) * scale);
+            let polygon = area["polygon"]
+                .as_array()
+                .filter(|_| area["use_polygon"] != false);
+            if let Some(vertices) = polygon {
+                let points: Vec<_> = vertices
+                    .iter()
+                    .filter_map(|v| {
+                        let (x, z) = place::from_game(
+                            &status.frame,
+                            v[0].as_f64()? as f32,
+                            v[1].as_f64()? as f32,
+                        )?;
+                        Some(middle + egui::vec2((x - me.x) * scale, (me.z - z) * scale))
+                    })
+                    .collect();
+                for p in &points {
+                    painter.circle_filled(*p, 3.0, Color32::LIGHT_BLUE);
+                }
+                for edge in points.windows(2) {
+                    painter.line_segment([edge[0], edge[1]], (1.5, Color32::LIGHT_BLUE));
+                }
+                if points.len() >= 3 {
+                    painter.line_segment(
+                        [points[points.len() - 1], points[0]],
+                        (1.5, Color32::LIGHT_BLUE),
+                    );
+                }
+            }
             for (key, color) in [
                 ("radius", Color32::LIGHT_BLUE),
                 ("pick_radius", Color32::GOLD),
             ] {
+                if polygon.is_some() && key == "radius" {
+                    continue;
+                }
                 if let Some(r) = area[key].as_f64() {
                     let size = r as f32 * place::GAME_UNIT * scale;
                     if size.is_finite() && size > 0.0 {
@@ -419,6 +487,9 @@ impl Editor {
                         });
                         edit_area(ui, row, online, out);
                         radius_option(ui, row, "pick_radius", "Pick radius from centre");
+                        if polygon_editor(ui, row, here.and_then(|at| point(model, at))) {
+                            self.drawing = true;
+                        }
                         let mut levels = row["levels"].is_array();
                         if ui.checkbox(&mut levels, "Activate by level").changed() {
                             row["levels"] = if levels { json!([1, 10]) } else { Value::Null };
@@ -618,6 +689,169 @@ fn list(value: &mut Value) -> &mut Vec<Value> {
         *value = json!([]);
     }
     value.as_array_mut().unwrap()
+}
+
+fn vertex_count(row: &Value) -> usize {
+    row["polygon"].as_array().map_or(0, Vec::len)
+}
+
+fn append_vertex(row: &mut Value, x: f32, y: f32) {
+    if !x.is_finite() || !y.is_finite() || vertex_count(row) >= obot_core::polygon::MAX_POINTS {
+        return;
+    }
+    let points = list(&mut row["polygon"]);
+    let p = json!([x, y]);
+    if points.last() != Some(&p) {
+        points.push(p);
+    }
+    row["use_polygon"] = json!(true);
+}
+
+fn undo_vertex(row: &mut Value) {
+    if let Some(points) = row["polygon"].as_array_mut() {
+        points.pop();
+        if points.is_empty() {
+            row["polygon"] = Value::Null;
+            row["use_polygon"] = Value::Null;
+        }
+    }
+}
+
+// The in-game editor uses the same space-separated X,Y pairs.
+fn polygon_text(row: &Value) -> String {
+    row["polygon"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            Some(format!(
+                "{},{}",
+                v[0].as_f64()? as f32,
+                v[1].as_f64()? as f32
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn import_polygon(row: &mut Value, text: &str) -> Result<(), &'static str> {
+    const SYNTAX: &str = "Use X,Y pairs separated by spaces.";
+    let points = text
+        .split_whitespace()
+        .take(obot_core::polygon::MAX_POINTS + 1)
+        .map(|s| {
+            let (x, y) = s.split_once(',').ok_or(SYNTAX)?;
+            Ok([
+                x.parse::<f32>().map_err(|_| SYNTAX)?,
+                y.parse::<f32>().map_err(|_| SYNTAX)?,
+            ])
+        })
+        .collect::<Result<Vec<_>, &str>>()?;
+    obot_core::polygon::validate(&points)?;
+    row["polygon"] = json!(points);
+    row["use_polygon"] = json!(true);
+    Ok(())
+}
+
+fn polygon_editor(ui: &mut Ui, row: &mut Value, here: Option<(f32, f32)>) -> bool {
+    let mut draw = false;
+    let count = vertex_count(row);
+    ui.horizontal_wrapped(|ui| {
+        let mut enabled = count > 0 && row["use_polygon"] != false;
+        if ui
+            .add_enabled(count > 0, egui::Checkbox::new(&mut enabled, "Use polygon"))
+            .changed()
+        {
+            row["use_polygon"] = json!(enabled);
+        }
+        if ui
+            .add_enabled(here.is_some(), egui::Button::new("Draw on map"))
+            .clicked()
+        {
+            draw = true;
+        }
+        if ui
+            .add_enabled(here.is_some(), egui::Button::new("Add here"))
+            .clicked()
+        {
+            if let Some((x, y)) = here {
+                append_vertex(row, x, y);
+            }
+        }
+        if count > 0 && ui.button("Undo point").clicked() {
+            undo_vertex(row);
+        }
+    });
+    egui::CollapsingHeader::new(format!("Boundary points ({})", vertex_count(row)))
+        .id_salt("vertices")
+        .show(ui, |ui| {
+            ui.label("Use minimap X,Y pairs in order. The last point connects to the first.");
+            let input_id = ui.make_persistent_id("paste_boundary");
+            let (mut input, mut message) =
+                ui.data_mut(|d| d.get_temp::<(String, String)>(input_id).unwrap_or_default());
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(count > 0, egui::Button::new("Copy points"))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(polygon_text(row));
+                }
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut input)
+                            .hint_text("1,2 3,4 5,1")
+                            .desired_width(175.0),
+                    )
+                    .changed()
+                {
+                    message.clear();
+                }
+                if ui
+                    .add_enabled(!input.trim().is_empty(), egui::Button::new("Set points"))
+                    .clicked()
+                {
+                    match import_polygon(row, &input) {
+                        Ok(()) => {
+                            input.clear();
+                            message.clear();
+                        }
+                        Err(why) => message = why.to_owned(),
+                    }
+                }
+            });
+            if !message.is_empty() {
+                ui.colored_label(Color32::GOLD, &message);
+            }
+            ui.data_mut(|d| d.insert_temp(input_id, (input, message)));
+            if vertex_count(row) > 0 && ui.small_button("Clear points").clicked() {
+                row["polygon"] = Value::Null;
+                row["use_polygon"] = Value::Null;
+            }
+            if let Some(vertices) = row["polygon"].as_array_mut() {
+                for (index, p) in vertices.iter_mut().enumerate() {
+                    ui.push_id(index, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{}.", index + 1));
+                            for (j, label) in ["X ", "Y "].iter().enumerate() {
+                                let mut n = p[j].as_f64().unwrap_or_default();
+                                if ui
+                                    .add(DragValue::new(&mut n).speed(0.1).prefix(*label))
+                                    .changed()
+                                {
+                                    p[j] = json!(n);
+                                }
+                            }
+                        });
+                    });
+                }
+            }
+            if ui.button("Add coordinates").clicked() {
+                let x = row["x"].as_f64().unwrap_or_default() as f32;
+                let y = row["y"].as_f64().unwrap_or_default() as f32;
+                append_vertex(row, x, y);
+            }
+        });
+    draw
 }
 
 fn edit_area(ui: &mut Ui, row: &mut Value, online: bool, out: &mut Vec<Command>) {
@@ -987,6 +1221,29 @@ mod tests {
         assert_eq!(editor.fields["loot"]["radius"], 9);
         assert!(editor.note.contains("Close"));
         assert_eq!(editor.path, file.path().to_string_lossy());
+    }
+
+    #[test]
+    fn boundary_text_round_trips_and_invalid_paste_leaves_the_draft_alone() {
+        let mut row = circle(11., 12., 30.);
+        let points = "1,2 -3.5,4 5,1";
+        import_polygon(&mut row, points).unwrap();
+        assert_eq!(polygon_text(&row), points);
+        let old = row.clone();
+        for bad in ["1,2 3,4", "1,2 3,4 NaN,2", "1, 2", "0,0 1,1 0,1 1,0"] {
+            assert!(import_polygon(&mut row, bad).is_err());
+            assert_eq!(row, old);
+        }
+        undo_vertex(&mut row);
+        assert_eq!(vertex_count(&row), 2);
+        append_vertex(&mut row, 5., 1.);
+        assert_eq!(polygon_text(&row), points);
+        for _ in 0..3 {
+            undo_vertex(&mut row);
+        }
+        assert!(row["polygon"].is_null());
+        assert!(row["use_polygon"].is_null());
+        assert_eq!(row["radius"], json!(30.0));
     }
 
     #[test]

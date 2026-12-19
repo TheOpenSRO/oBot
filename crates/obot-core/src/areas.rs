@@ -1,6 +1,6 @@
 //! Hunting areas by name, and the one for the character's level.
 //!
-//! A profile names its areas, each a circle as the game's minimap shows it,
+//! A profile names its areas, each a circle or polygon in minimap units,
 //! and may give each a range of levels. When the character's level is in
 //! the range of an area other than the last one chosen for it here, the
 //! character is sent there through the travel's desk ([`Orders`]) to hunt
@@ -28,6 +28,8 @@ pub struct NamedArea {
     pub radius: f32,
     /// Optional pickup radius from the centre in minimap units.
     pub pick_radius: Option<f32>,
+    /// Optional attack boundary in minimap units, replacing the attack radius.
+    pub polygon: Option<crate::polygon::Polygon>,
     /// The levels it is for, lowest and highest; `None` for an area chosen
     /// only by name.
     pub levels: Option<(u32, u32)>,
@@ -43,6 +45,7 @@ impl NamedArea {
             },
             self.radius,
             self.pick_radius,
+            self.polygon.clone(),
         );
     }
 }
@@ -66,6 +69,8 @@ pub struct Areas {
 impl Areas {
     /// Chooses among `areas` and gives the orders to `orders`.
     pub fn new(areas: Vec<NamedArea>, orders: Orders) -> Self {
+        orders
+            .await_level(areas.iter().any(|a| a.levels.is_some()) && orders.hunt_area().is_none());
         Areas {
             areas,
             orders,
@@ -90,6 +95,7 @@ impl Behaviour for Areas {
 
     fn decide(&mut self, world: &World, _now: Duration) -> Option<Action> {
         let level = world.level()?;
+        self.orders.await_level(false);
         if world.health().is_some_and(|h| h.current == 0) {
             return None;
         }
@@ -103,6 +109,7 @@ impl Behaviour for Areas {
         self.chosen = Some(i);
         if self.orders.hunt_area() != Some((area.x, area.y, area.radius))
             || self.orders.pick_radius() != area.pick_radius
+            || self.orders.polygon() != area.polygon
         {
             area.go(&self.orders);
         }
@@ -123,6 +130,7 @@ mod tests {
             y: 1000.0,
             radius: 30.0,
             pick_radius: None,
+            polygon: None,
             levels,
         }
     }

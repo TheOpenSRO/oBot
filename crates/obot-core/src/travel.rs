@@ -156,6 +156,8 @@ impl Journey {
 
 #[derive(Debug, Default)]
 struct Desk {
+    /// The monster list can arrive before the character's first level.
+    awaiting_level: bool,
     /// An order not taken yet: a goal, or none to stop.
     asked: Option<Option<Goal>>,
     goal: Option<Goal>,
@@ -165,6 +167,8 @@ struct Desk {
     hunt_radius: Option<f32>,
     /// A new pickup limit takes effect with its hunting area on arrival.
     pending_pick_radius: Option<f32>,
+    pending_polygon: Option<crate::polygon::Polygon>,
+    polygon: Option<crate::polygon::Polygon>,
     pick_radius: Option<f32>,
     /// Set only when a hunt follows this desk. Plain place orders inherit it.
     place_radius: Option<f32>,
@@ -184,6 +188,14 @@ impl Orders {
         Orders::default()
     }
 
+    pub(crate) fn await_level(&self, waiting: bool) {
+        self.0.borrow_mut().awaiting_level = waiting;
+    }
+
+    pub(crate) fn awaiting_level(&self) -> bool {
+        self.0.borrow().awaiting_level
+    }
+
     pub(crate) fn hunt_at_places(&self, radius: f32) {
         self.0.borrow_mut().place_radius = Some(radius);
     }
@@ -192,8 +204,10 @@ impl Orders {
     /// desk moves its circle on arrival at a place, not a monster.
     pub fn go(&self, goal: Goal) {
         let mut desk = self.0.borrow_mut();
+        desk.awaiting_level = false;
         desk.asked = Some(Some(goal.clone()));
         desk.pending_pick_radius = None;
+        desk.pending_polygon = None;
         desk.hunt_radius = match goal {
             Goal::Place { .. } => desk.place_radius,
             Goal::Monster { .. } => None,
@@ -211,9 +225,21 @@ impl Orders {
         self.0.borrow_mut().hunt_radius = Some(radius);
     }
 
-    pub(crate) fn go_to_area(&self, goal: Goal, radius: f32, pick_radius: Option<f32>) {
+    pub(crate) fn go_to_area(
+        &self,
+        goal: Goal,
+        radius: f32,
+        pick_radius: Option<f32>,
+        polygon: Option<crate::polygon::Polygon>,
+    ) {
         self.go_and_hunt(goal, radius);
-        self.0.borrow_mut().pending_pick_radius = pick_radius;
+        let mut desk = self.0.borrow_mut();
+        desk.pending_pick_radius = pick_radius;
+        desk.pending_polygon = polygon;
+    }
+
+    pub(crate) fn polygon(&self) -> Option<crate::polygon::Polygon> {
+        self.0.borrow().polygon.clone()
     }
 
     pub(crate) fn pick_radius(&self) -> Option<f32> {
@@ -230,8 +256,10 @@ impl Orders {
     /// Sets the hunting area at once, without going there.
     pub fn set_hunt_area(&self, x: f32, y: f32, radius: f32) {
         let mut desk = self.0.borrow_mut();
+        desk.awaiting_level = false;
         desk.area = Some((x, y, radius));
         desk.pick_radius = None;
+        desk.polygon = None;
     }
 
     /// Stop going. It is told at once, whether or not the behaviours act.
@@ -566,11 +594,13 @@ impl Travel {
                 if let Some((x, y)) = centre {
                     desk.area = Some((x, y, radius));
                     desk.pick_radius = desk.pending_pick_radius;
+                    desk.polygon = desk.pending_polygon.take();
                 }
             }
         }
         desk.hunt_radius = None;
         desk.pending_pick_radius = None;
+        desk.pending_polygon = None;
         desk.goal = None;
         desk.journey = journey;
     }
@@ -896,13 +926,16 @@ mod tests {
             radius: 30.0,
             levels: None,
             pick_radius: Some(2.5),
+            polygon: Some([[x, y], [x + 1.0, y], [x, y + 1.0]].into()),
         };
         area.go(&orders);
         travel.decide(&world, secs(0.0));
         assert_eq!(orders.pick_radius(), None);
+        assert!(orders.polygon().is_none());
         moved(&mut world, 95.0, 0.0);
         travel.decide(&world, secs(5.0));
         assert_eq!(orders.pick_radius(), Some(2.5));
+        assert_eq!(orders.polygon(), area.polygon);
         let active = crate::loot::PickArea::active(&world, Some(&orders));
         let at = |x| Position { x, y: 7.0, z: 0.0 };
         assert!(active.permits(at(95.0), at(125.0), Some(30.0)));
@@ -916,9 +949,11 @@ mod tests {
         orders.stop();
         travel.decide(&world, secs(6.0));
         assert_eq!(orders.pick_radius(), Some(2.5));
+        assert_eq!(orders.polygon(), area.polygon);
         orders.go_and_hunt(Goal::Place { x, y }, 15.0);
         travel.decide(&world, secs(7.0));
         assert_eq!(orders.pick_radius(), None);
+        assert!(orders.polygon().is_none());
     }
 
     #[test]
