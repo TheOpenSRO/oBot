@@ -225,6 +225,12 @@ pub struct HuntProfile {
     /// Names of monsters to hunt before the others.
     #[serde(default)]
     pub prefer: Vec<String>,
+    /// Within a name preference, favor monsters of these ranks.
+    #[serde(default)]
+    pub prefer_ranks: Vec<String>,
+    /// Switch from a stronger monster to a weaker one that strikes us.
+    #[serde(default)]
+    pub lower_first: bool,
     /// The area to stay in.
     pub area: Option<Area>,
     /// The skills to use, the preferred first.
@@ -352,7 +358,16 @@ fn yes() -> bool {
     true
 }
 
-/// The ranks a name in `hunt.skip_ranks` stands for, as OpenSRO's server
+/// Normal is a selectable target class, separate from the general skill list.
+pub(crate) fn target_ranks(name: &str) -> Option<&'static [u8]> {
+    if name == "normal" {
+        Some(&[0])
+    } else {
+        rank_numbers(name)
+    }
+}
+
+/// The ranks a name in a skill list stands for, as OpenSRO's server
 /// numbers them (`combat.Monster.Rarity`).
 pub fn rank_numbers(name: &str) -> Option<&'static [u8]> {
     match name {
@@ -711,11 +726,14 @@ impl Profile {
             for name in hunt.skip.iter().chain(&hunt.prefer) {
                 named("a name in hunt.skip or hunt.prefer", name)?;
             }
-            for rank in &hunt.skip_ranks {
-                if rank_numbers(rank).is_none() {
-                    return Err(format!(
-                        "the profile: hunt.skip_ranks takes \"champion\", \"unique\", \"giant\", \"titan\" and \"elite\", not \"{rank}\""
-                    ));
+            for (key, ranks) in [
+                ("skip_ranks", &hunt.skip_ranks),
+                ("prefer_ranks", &hunt.prefer_ranks),
+            ] {
+                for rank in ranks {
+                    if target_ranks(rank).is_none() {
+                        return Err(format!("the profile: hunt.{key} takes normal, champion, unique, giant, titan or elite, got {rank}"));
+                    }
                 }
             }
             if let Some(area) = hunt.area {
@@ -1391,6 +1409,8 @@ mod tests {
             "[hunt]\nmonsters = \"Wolf, \"\n",
             "[hunt]\nskip = [\"\"]\n",
             "[hunt]\nskip_ranks = [\"boss\"]\n",
+            "[hunt]\nprefer_ranks = [\"boss\"]\n",
+            "[hunt]\nlower_first = 1\n",
             "[buffs]\nskills = [-1]\n",
             "[loot]\nradius = 0\n",
             "[loot]\nradius = -1.0\n",

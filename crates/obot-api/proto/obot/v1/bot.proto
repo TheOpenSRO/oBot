@@ -517,6 +517,8 @@ message EntityRank {
   uint32 rank = 2;
   // 0 when the server does not know it.
   uint32 level = 3;
+  // Independent of rank, e.g. a party champion.
+  bool party = 4;
 }
 
 // A monster's blow at the character: it landed, or was blocked.

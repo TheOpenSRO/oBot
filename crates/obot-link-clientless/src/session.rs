@@ -2201,6 +2201,7 @@ impl ClientlessLink {
             self.events.push_back(GameEvent::EntityRank {
                 id,
                 rank: m.rank,
+                party: m.party,
                 level: u32::try_from(m.level).unwrap_or(0),
             });
         }
@@ -4394,6 +4395,7 @@ mod tests {
                 GameEvent::EntityRank {
                     id: wolf,
                     rank: 0,
+                    party: false,
                     level: 3
                 },
                 health(wolf, hp(100, 100)),
@@ -4402,6 +4404,7 @@ mod tests {
                 GameEvent::EntityRank {
                     id: bear,
                     rank: 1,
+                    party: true,
                     level: 9
                 },
                 health(bear, hp(250, 500)),
@@ -4436,6 +4439,7 @@ mod tests {
                 GameEvent::EntityRank {
                     id: cub,
                     rank: 0,
+                    party: false,
                     level: 1
                 },
                 health(cub, hp(40, 40)),
@@ -4665,6 +4669,7 @@ mod tests {
                 GameEvent::EntityRank {
                     id: bear,
                     rank: 0,
+                    party: false,
                     level: 9,
                 },
                 GameEvent::EntityHealth {

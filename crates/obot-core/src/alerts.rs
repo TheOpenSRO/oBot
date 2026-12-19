@@ -133,7 +133,9 @@ impl Alerter {
                     None => format!("a game master says: {text}"),
                 },
             ),
-            GameEvent::EntityRank { id, rank, level } if UNIQUE_RANKS.contains(rank) => {
+            GameEvent::EntityRank {
+                id, rank, level, ..
+            } if UNIQUE_RANKS.contains(rank) => {
                 if !self.uniques.insert(*id) {
                     return None;
                 }
@@ -228,6 +230,7 @@ mod tests {
         let rank = |rank| GameEvent::EntityRank {
             id,
             rank,
+            party: false,
             level: 40,
         };
         let alerts = hear_all(
@@ -237,6 +240,7 @@ mod tests {
                 GameEvent::EntityRank {
                     id: EntityId::monster(6),
                     rank: 1,
+                    party: false,
                     level: 20,
                 },
                 rank(3),

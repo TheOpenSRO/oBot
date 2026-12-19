@@ -262,6 +262,8 @@ pub struct Entity {
     /// A monster's rank, when the game has told it. See
     /// [`GameEvent::EntityRank`].
     pub rank: Option<u8>,
+    /// The game marks this monster as a party monster.
+    pub party_monster: bool,
     /// A monster's level, when the game has told it.
     pub level: Option<u32>,
 }
@@ -840,6 +842,7 @@ impl World {
                         speed: None,
                         alive: true,
                         rank: None,
+                        party_monster: false,
                         level: None,
                     },
                 );
@@ -879,9 +882,15 @@ impl World {
                     entity.item = Some(*item);
                 }
             }
-            GameEvent::EntityRank { id, rank, level } => {
+            GameEvent::EntityRank {
+                id,
+                rank,
+                level,
+                party,
+            } => {
                 if let Some(entity) = self.entities.get_mut(id) {
                     entity.rank = Some(*rank);
+                    entity.party_monster = *party;
                     entity.level = (*level > 0).then_some(*level);
                 }
             }

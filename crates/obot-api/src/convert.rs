@@ -526,9 +526,15 @@ pub fn event(event: GameEvent) -> Option<pb::event::Event> {
             critical,
         })),
         GameEvent::ExpGained { exp } => Some(E::ExpGained(pb::ExpGained { exp })),
-        GameEvent::EntityRank { id, rank, level } => Some(E::EntityRank(pb::EntityRank {
+        GameEvent::EntityRank {
+            id,
+            rank,
+            level,
+            party,
+        } => Some(E::EntityRank(pb::EntityRank {
             id: Some(entity_id(id)),
             rank: u32::from(rank),
+            party,
             level,
         })),
         GameEvent::Struck { by, damage } => Some(E::Struck(pb::Struck {

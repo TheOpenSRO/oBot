@@ -19,6 +19,7 @@ use crate::worker::Command;
 pub enum Section {
     Training,
     Attack,
+    Monsters,
     Protection,
     Pick,
     Pet,
@@ -32,6 +33,7 @@ impl Section {
         (Self::Protection, "Protection"),
         (Self::Training, "Training Area"),
         (Self::Attack, "Attack"),
+        (Self::Monsters, "Monsters"),
         (Self::Pet, "Pet"),
         (Self::Pick, "Pick Filter"),
         (Self::Town, "Town"),
@@ -52,6 +54,7 @@ pub struct Editor {
     saved: Value,
     note: String,
     monster: String,
+    paused_hunt: Option<Value>,
     skill: String,
     buff: bool,
     rank: &'static str,
@@ -162,6 +165,7 @@ impl Editor {
         // A profile must validate before any values are displayed.
         merge(&text, &fields, &fields).map_err(|_| "This file is not a valid oBot profile.")?;
         self.path = path.to_str().ok_or("Invalid file name.")?.to_owned();
+        self.paused_hunt = None;
         self.original = Some(text);
         self.saved = fields.clone();
         self.fields = fields;
@@ -174,6 +178,7 @@ impl Editor {
         if commit {
             let fields = read(&next)?;
             save(Path::new(&self.path), original, &next)?;
+            self.paused_hunt = None;
             self.original = Some(next);
             self.saved = fields.clone();
             self.fields = fields;
@@ -301,6 +306,7 @@ impl Editor {
     }
 
     fn file_bar(&mut self, ui: &mut Ui) {
+        const SAVED: &str = "Saved. Restart the host to load it.";
         if self.original.is_none() {
             ui.horizontal(|ui| {
                 ui.add(
@@ -330,12 +336,10 @@ impl Editor {
                         .unwrap_or_else(|| "Profile is valid.".to_owned());
                 }
                 if ui.add_enabled(dirty, egui::Button::new("Save")).clicked() {
-                    self.note = self
-                        .write(true)
-                        .err()
-                        .unwrap_or_else(|| "Saved. Restart the host to load it.".to_owned());
+                    self.note = self.write(true).err().unwrap_or_else(|| SAVED.to_owned());
                 }
                 if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
+                    self.paused_hunt = None;
                     self.fields = self.saved.clone();
                     self.note.clear();
                 }
@@ -345,8 +349,11 @@ impl Editor {
                 {
                     *self = Self::default();
                 }
-                if dirty {
+                if self.saved != self.fields {
                     ui.strong("Unsaved");
+                    if self.note == SAVED {
+                        self.note = "Save your changes before restarting the host.".to_owned();
+                    }
                 }
             });
         }
@@ -375,8 +382,20 @@ impl Editor {
                         .unwrap()
                         .1,
                 );
+                if self.paused_hunt.is_some()
+                    && matches!(section, Section::Training | Section::Attack)
+                {
+                    ui.label("Hunting is off. Saving removes training areas and attack settings.");
+                    if ui.button("Restore hunting settings").clicked() {
+                        self.set_hunting(true);
+                    }
+                    return;
+                }
                 ui.push_id(section as u8, |ui| match section {
                     Section::Training => self.training(ui, model, out),
+                    Section::Monsters => {
+                        ui.add_enabled_ui(self.original.is_some(), |ui| self.monsters(ui));
+                    }
                     Section::Attack => {
                         ui.add_enabled_ui(self.original.is_some(), |ui| {
                             self.attack(ui, model, names)
@@ -651,19 +670,47 @@ impl Editor {
                 skills.push(skill);
             }
         }
-        ui.separator();
-        if enabled(ui, &mut self.fields, "hunt", "Hunt monsters") {
+    }
+
+    fn set_hunting(&mut self, on: bool) {
+        if on {
+            self.fields["hunt"] = self.paused_hunt.take().unwrap_or_else(|| json!({}));
+        } else {
+            self.paused_hunt = Some(self.fields["hunt"].take());
+        }
+    }
+
+    fn monsters(&mut self, ui: &mut Ui) {
+        let mut on = self.fields["hunt"].is_object();
+        if ui.checkbox(&mut on, "Hunt monsters").changed() {
+            self.set_hunting(on);
+        }
+        if !on && self.paused_hunt.is_some() {
+            ui.label("Saving removes training areas and attack settings. Turn hunting back on to restore them before saving.");
+        }
+        if on {
+            ui.small("Enter names separated by commas, or use any for all monsters.");
             let hunt = &mut self.fields["hunt"];
             text(ui, "Targets", hunt, "monsters", "any");
             entries(ui, "Prefer", hunt, "prefer", false);
             entries(ui, "Ignore", hunt, "skip", false);
-            checks(
+            ui.separator();
+            ui.strong("Target priority");
+            ui.small("Skip rules win. Preferred names come first, then ranks, then distance.");
+            let ranks = &["normal", "champion", "giant", "unique", "titan", "elite"];
+            checks(ui, "Prefer ranks", hunt, "prefer_ranks", ranks);
+            checks(ui, "Skip ranks", hunt, "skip_ranks", ranks);
+            ui.separator();
+            ui.strong("In combat");
+            toggle(
                 ui,
-                "Skip ranks",
-                hunt,
-                "skip_ranks",
-                &["champion", "giant", "unique", "titan", "elite"],
+                "Fight weaker attackers first",
+                &mut self.fields,
+                "hunt",
+                "lower_first",
+                false,
             );
+            ui.small("Switch when a weaker monster hits you, then resume the previous fight.");
             toggle(
                 ui,
                 "Leave monsters others fight",
@@ -1189,6 +1236,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn toggling_hunting_preserves_the_current_area_and_attack_draft() {
+        let draft = json!({"areas":[{"name":"Camp"}],"skills":[{"id":12}],"lower_first":true});
+        let mut editor = Editor {
+            fields: json!({"hunt":draft,"loot":{"radius":8}}),
+            ..Editor::default()
+        };
+        editor.set_hunting(false);
+        assert!(editor.fields["hunt"].is_null());
+        editor.set_hunting(true);
+        assert_eq!(editor.fields["hunt"], draft);
+        assert_eq!(editor.fields["loot"]["radius"], 8);
+    }
+
+    #[test]
     fn changing_one_setting_preserves_unrelated_tables_and_comments() {
         let source =
             "# player\n[server]\nuser = 'A'\ncharacter = 'B'\n[loot]\nskip = [13] # keep\n";
@@ -1197,13 +1258,18 @@ mod tests {
         let mut edited = saved.clone();
         edited["loot"]["radius"] = json!(8.5);
         edited["hunt"]["area"] = circle(2.0, 4.0, 10.0);
+        edited["hunt"]["prefer_ranks"] = json!(["normal", "unique"]);
+        edited["hunt"]["lower_first"] = json!(true);
         edited["hunt"]["skills"] = json!([{"id": 10}, {"id": 4, "rank": "giant"}]);
         let text = merge(source, &saved, &edited).unwrap();
         assert!(text.contains("# player\n[server]\nuser = 'A'"));
         assert!(text.contains("skip = [13] # keep"));
         let profile = Profile::parse(&text).unwrap();
         assert_eq!(profile.loot.unwrap().radius, Some(8.5));
-        let skills = profile.hunt.unwrap().skills;
+        let hunt = profile.hunt.unwrap();
+        assert!(hunt.lower_first);
+        assert_eq!(hunt.prefer_ranks, ["normal", "unique"]);
+        let skills = hunt.skills;
         assert_eq!(skills[0].id, Some(10));
         assert_eq!(skills[1].rank.as_deref(), Some("giant"));
         edited["loot"]["radius"] = json!(-5);

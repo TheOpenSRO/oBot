@@ -422,6 +422,8 @@ pub enum GameEvent {
         /// Its rank: in OpenSRO's server code (`combat.Monster.Rarity`) 0
         /// normal, 1 champion, 3 and 8 unique, 4 giant, 5 titan, 6 elite.
         rank: u8,
+        /// Whether this is a party monster, independent of rank.
+        party: bool,
         /// Its level; 0 when the server does not know it.
         level: u32,
     },

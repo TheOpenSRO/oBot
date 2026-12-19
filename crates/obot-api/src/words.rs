@@ -293,10 +293,11 @@ pub fn event_words(event: &pb::Event) -> String {
         Some(E::Alert(alert)) => format!("alert: {}", alert.text),
         Some(E::ExpGained(got)) => format!("earned {} experience", got.exp),
         Some(E::EntityRank(rank)) => format!(
-            "{} is of rank {}, level {}",
+            "{} is of rank {}, level {}{}",
             id_words(&rank.id),
             rank.rank,
-            rank.level
+            rank.level,
+            if rank.party { " (party)" } else { "" }
         ),
         Some(E::Struck(blow)) => format!(
             "{} struck the character: {} damage",

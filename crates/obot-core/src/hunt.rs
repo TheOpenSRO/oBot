@@ -195,6 +195,11 @@ pub struct Hunt {
     /// Monsters of these names before the others, the nearest of them
     /// first.
     prefer: Vec<String>,
+    prefer_ranks: Vec<u8>,
+    lower_first: bool,
+    // Only strictly weaker attackers interrupt, bounding the stack by
+    // the number of distinct strengths.
+    interrupted: Vec<EntityId>,
     target: Option<EntityId>,
     /// The point last walked to for this target.
     walked_to: Option<Position>,
@@ -329,6 +334,18 @@ impl Hunt {
     /// Hunts the monsters of these names before the others.
     pub fn preferring<'a>(mut self, names: impl IntoIterator<Item = &'a str>) -> Self {
         self.prefer.extend(names.into_iter().map(str::to_owned));
+        self
+    }
+
+    /// Prefer these ranks after preferred names and before distance.
+    pub fn preferring_ranks(mut self, ranks: impl IntoIterator<Item = u8>) -> Self {
+        self.prefer_ranks.extend(ranks);
+        self
+    }
+
+    /// Interrupt an ongoing fight for a lower class of monster hitting us.
+    pub fn lower_attackers_first(mut self) -> Self {
+        self.lower_first = true;
         self
     }
 
@@ -654,21 +671,38 @@ impl Hunt {
             && !self.unreachable.contains_key(&entity.id)
     }
 
-    /// The nearest living monster that struck the character of late,
+    /// A recent attacker, normally the nearest. When lower-first is
+    /// enabled, break ties within a strength by distance.
+    fn striker_order(&self, entity: &Entity) -> Option<u16> {
+        self.lower_first
+            .then(|| strength(entity).unwrap_or(u16::MAX))
+    }
+
+    /// A living monster that struck the character of late,
     /// whatever its name and wherever it stands: it came to the character.
     fn nearest_striker(&self, world: &World, from: Position) -> Option<EntityId> {
         self.struck
             .keys()
             .filter_map(|id| world.entity(*id))
             .min_by(|a, b| {
-                flat_distance(from, a.position).total_cmp(&flat_distance(from, b.position))
+                self.striker_order(a)
+                    .cmp(&self.striker_order(b))
+                    .then_with(|| {
+                        flat_distance(from, a.position).total_cmp(&flat_distance(from, b.position))
+                    })
             })
             .map(|e| e.id)
     }
 
     /// The monster to hunt next from `from`, other than `but`.
     fn nearest(&self, world: &World, from: Position, but: Option<EntityId>) -> Option<EntityId> {
-        let later = |e: &Entity| !self.prefer.is_empty() && !is_one_of(e, &self.prefer);
+        let later = |e: &Entity| {
+            (
+                !self.prefer.is_empty() && !is_one_of(e, &self.prefer),
+                !self.prefer_ranks.is_empty()
+                    && !e.rank.is_some_and(|r| self.prefer_ranks.contains(&r)),
+            )
+        };
         world
             .entities()
             .filter(|e| self.wanted(e) && Some(e.id) != but)
@@ -679,6 +713,27 @@ impl Hunt {
             })
             .map(|e| e.id)
     }
+}
+
+/// Order classes by the server's monster HP multipliers (combat/rarity.go).
+/// Uniques have authored health and are placed last. Unknowns cannot
+/// interrupt a fight or be interrupted on the strength of a guess.
+fn strength(entity: &Entity) -> Option<u16> {
+    let scale = match entity.rank? {
+        0 => 1,
+        1 => 2,
+        6 => 4,
+        4 => 20,
+        7 => 30,
+        5 => 100,
+        3 | 8 => return Some(u16::MAX),
+        _ => return None,
+    };
+    Some(if entity.party_monster {
+        scale * 10
+    } else {
+        scale
+    })
 }
 
 /// Whether a body's name is one of these, without regard to ASCII case.
@@ -731,6 +786,9 @@ impl Behaviour for Hunt {
                 self.landed = true;
                 self.too_far_heard = false;
                 self.too_far_at = None;
+            }
+            GameEvent::EntityDied { id } | GameEvent::EntityGone { id } => {
+                self.interrupted.retain(|other| other != id);
             }
             GameEvent::Struck { by, .. } => {
                 if !self.struck_now.contains(by) {
@@ -790,6 +848,7 @@ impl Behaviour for Hunt {
                 }
             }
             GameEvent::EnteredWorld { .. } => {
+                self.interrupted.clear();
                 self.forget_target();
                 self.struck_now.clear();
                 self.struck.clear();
@@ -805,6 +864,7 @@ impl Behaviour for Hunt {
                 self.home_asked_at = None;
             }
             GameEvent::LeftWorld | GameEvent::Disconnected => {
+                self.interrupted.clear();
                 self.forget_target();
                 self.struck_now.clear();
                 self.struck.clear();
@@ -823,6 +883,7 @@ impl Behaviour for Hunt {
         if let Some(set) = self.orders.as_ref().and_then(Orders::hunt_area) {
             let polygon = self.orders.as_ref().and_then(Orders::polygon);
             if self.game_area != Some(set) || self.polygon != polygon {
+                self.interrupted.clear();
                 self.game_area = Some(set);
                 self.polygon = polygon;
                 self.area = None;
@@ -903,8 +964,39 @@ impl Behaviour for Hunt {
         {
             self.forget_target();
         }
-        if !fighting_back && !(self.target.is_some() && engaged) {
-            if let Some(id) = self.nearest_striker(world, me) {
+        // Recheck interrupted targets against the current filters. A new
+        // attack on us still takes precedence over those filters.
+        let mut resumed = false;
+        while self.target.is_none() {
+            let Some(id) = self.interrupted.pop() else {
+                break;
+            };
+            if world
+                .entity(id)
+                .is_some_and(|e| self.wanted(e) || self.struck.contains_key(&id))
+            {
+                self.target = Some(id);
+                resumed = true;
+            }
+        }
+        let committed = fighting_back || engaged || resumed;
+        let striker = if !committed || self.lower_first {
+            self.nearest_striker(world, me)
+        } else {
+            None
+        };
+        if let Some(id) = striker {
+            let weaker = |current| {
+                world
+                    .entity(id)
+                    .and_then(strength)
+                    .zip(world.entity(current).and_then(strength))
+                    .is_some_and(|(attacker, target)| attacker < target)
+            };
+            if !committed || self.target.is_some_and(weaker) {
+                if let Some(current) = self.target.filter(|_| committed) {
+                    self.interrupted.push(current);
+                }
                 self.forget_target();
                 self.target = Some(id);
                 self.home_asked_at = None;
@@ -1134,6 +1226,114 @@ mod tests {
         assert_eq!(hunt.decide(&world, secs(1.1)), Some(Action::Attack(near)));
     }
 
+    fn ranked(world: &mut World, n: i64, rank: u8, party: bool) -> EntityId {
+        let id = monster(world, n, "Wolf", n as f32, 0.0);
+        world.apply(&GameEvent::EntityRank {
+            id,
+            rank,
+            party,
+            level: 1,
+        });
+        id
+    }
+
+    fn land(hunt: &mut Hunt, world: &World, target: EntityId) {
+        hunt.on_event(
+            world,
+            &GameEvent::AttackLanded {
+                target,
+                damage: 5,
+                critical: false,
+            },
+        );
+    }
+
+    #[test]
+    fn only_strictly_lower_attackers_interrupt_and_only_when_enabled() {
+        for (rank, party, by_rank, enabled, switch) in [
+            (4, false, 0, false, false),
+            (4, false, 0, true, true),
+            (4, false, 4, true, false),
+            (6, false, 4, true, false),
+            (0, true, 0, true, true),
+            (3, false, 8, true, false),
+            (8, false, 5, true, true),
+            (4, false, 99, true, false),
+            (99, false, 0, true, false),
+        ] {
+            let mut world = world_at(0.0, 0.0);
+            let original = ranked(&mut world, 1, rank, party);
+            let attacker = ranked(&mut world, 2, by_rank, false);
+            let mut hunt = Hunt::any();
+            if enabled {
+                hunt = hunt.lower_attackers_first();
+            }
+            hunt.decide(&world, secs(0.0));
+            land(&mut hunt, &world, original);
+            hunt.on_event(
+                &world,
+                &GameEvent::Struck {
+                    by: attacker,
+                    damage: 1,
+                },
+            );
+            hunt.decide(&world, secs(0.1));
+            assert_eq!(
+                hunt.target(),
+                Some(if switch { attacker } else { original })
+            );
+        }
+    }
+
+    #[test]
+    fn nested_interruptions_resume_in_order_even_with_a_closer_monster() {
+        let mut world = world_at(0.0, 0.0);
+        let giant = ranked(&mut world, 5, 4, false);
+        let champion = ranked(&mut world, 4, 1, false);
+        let normal = ranked(&mut world, 3, 0, false);
+        ranked(&mut world, 1, 0, false);
+        let mut hunt = Hunt::any().preferring_ranks([4]).lower_attackers_first();
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(hunt.target(), Some(giant));
+        land(&mut hunt, &world, giant);
+        for (at, by) in [(1.0, champion), (2.0, normal)] {
+            hunt.on_event(&world, &GameEvent::Struck { by, damage: 1 });
+            hunt.decide(&world, secs(at));
+            assert_eq!(hunt.target(), Some(by));
+        }
+        for (at, id, next) in [(3.0, normal, champion), (4.0, champion, giant)] {
+            let death = GameEvent::EntityDied { id };
+            world.apply(&death);
+            hunt.on_event(&world, &death);
+            hunt.decide(&world, secs(at));
+            assert_eq!(hunt.target(), Some(next));
+        }
+    }
+
+    #[test]
+    fn interrupted_fight_is_not_resumed_if_somebody_else_took_it() {
+        let mut world = world_at(0.0, 0.0);
+        let giant = ranked(&mut world, 1, 4, false);
+        let normal = ranked(&mut world, 2, 0, false);
+        let other = ranked(&mut world, 3, 0, false);
+        let mut hunt = Hunt::any().leaving_taken().lower_attackers_first();
+        hunt.decide(&world, secs(0.0));
+        land(&mut hunt, &world, giant);
+        hunt.on_event(
+            &world,
+            &GameEvent::Struck {
+                by: normal,
+                damage: 3,
+            },
+        );
+        hunt.decide(&world, secs(1.0));
+        assert_eq!(hunt.target(), Some(normal));
+        hunt.on_event(&world, &fighting(giant, 50));
+        world.apply(&GameEvent::EntityDied { id: normal });
+        hunt.decide(&world, secs(2.0));
+        assert_eq!(hunt.target(), Some(other));
+    }
+
     #[test]
     fn turns_on_the_monster_that_strikes_it() {
         let mut world = world_at(0.0, 0.0);
@@ -1325,6 +1525,7 @@ mod tests {
         let rank = |rank| GameEvent::EntityRank {
             id: target,
             rank,
+            party: false,
             level: 1,
         };
         world.apply(&rank(8));
@@ -1582,6 +1783,7 @@ mod tests {
         world.apply(&GameEvent::EntityRank {
             id: giant,
             rank: 4,
+            party: false,
             level: 20,
         });
         let bear = monster(&mut world, 3, "Bear", 20.0, 0.0);
@@ -1593,6 +1795,15 @@ mod tests {
         };
         // Without rules: the nearest.
         assert_eq!(first(&mut Hunt::any()), Some(boar));
+        assert_eq!(first(&mut Hunt::any().preferring_ranks([4])), Some(giant));
+        assert_eq!(
+            first(&mut Hunt::any().preferring_ranks([4]).preferring(["Bear"])),
+            Some(bear)
+        );
+        assert_eq!(
+            first(&mut Hunt::any().preferring_ranks([4]).skipping_ranks([4])),
+            Some(boar)
+        );
         // Boars skipped and giants left: the nearer wolf is a giant.
         let mut hunt = Hunt::any().skipping(["boar"]).skipping_ranks([4]);
         assert_eq!(first(&mut hunt), Some(wolf));

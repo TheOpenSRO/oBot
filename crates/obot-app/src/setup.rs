@@ -100,6 +100,13 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
         out.push(Box::new(buffs));
     }
     if let Some(wanted) = &profile.hunt {
+        fn target_ranks(names: &[String]) -> impl Iterator<Item = u8> + '_ {
+            names
+                .iter()
+                .filter_map(|name| crate::profile::target_ranks(name))
+                .flatten()
+                .copied()
+        }
         let mut hunt = if wanted.monsters.trim().eq_ignore_ascii_case("any") {
             Hunt::any()
         } else {
@@ -108,14 +115,11 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
         hunt = hunt
             .skipping(wanted.skip.iter().map(|s| s.trim()))
             .preferring(wanted.prefer.iter().map(|s| s.trim()))
-            .skipping_ranks(
-                wanted
-                    .skip_ranks
-                    .iter()
-                    .filter_map(|r| crate::profile::rank_numbers(r))
-                    .flatten()
-                    .copied(),
-            );
+            .skipping_ranks(target_ranks(&wanted.skip_ranks))
+            .preferring_ranks(target_ranks(&wanted.prefer_ranks));
+        if wanted.lower_first {
+            hunt = hunt.lower_attackers_first();
+        }
         for skill in &wanted.skills {
             let ranks = skill
                 .rank

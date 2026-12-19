@@ -84,7 +84,16 @@ does not send the file or credentials to the bot.
   for their effects on a running hunt.
 - **Attack** orders known skills or entries you add by name or ID. Set
   the general order first, then choose individual ranks for their own
-  lists. Buffs are shared. Target preferences and exclusions are below.
+  lists. Buffs are shared.
+- **Monsters** sets targets, preferences and exclusions. Exclusions apply
+  before preferences when choosing a new target. Set **Prefer ranks** to
+  Giant to pick a giant before a closer normal monster. Preferred names
+  take priority over ranks. The bot still defends against attackers.
+- **Fight weaker attackers first** lets a weaker attacker interrupt an
+  ongoing fight. The bot returns to the previous target if still eligible.
+  Both normal and party monsters use the [same rules](PROFILE.md).
+  Turning off **Hunt monsters** removes the hunt table when you save.
+  Turn it back on before saving to restore the current draft.
 - **Protection**, **Pet**, **Pick Filter**, **Town**, **Party** and
   **Notifications** edit the corresponding [profile settings](PROFILE.md).
   The game's independent pet pickup can still collect items outside the
