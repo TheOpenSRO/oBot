@@ -231,6 +231,11 @@ pub struct HuntProfile {
     /// Switch from a stronger monster to a weaker one that strikes us.
     #[serde(default)]
     pub lower_first: bool,
+    /// Prefer monsters seen hitting a member of our party.
+    #[serde(default)]
+    pub protect_party: bool,
+    /// With protection on, wait for attacks on this member only.
+    pub protect_name: Option<String>,
     /// The area to stay in.
     pub area: Option<Area>,
     /// The skills to use, the preferred first.
@@ -720,6 +725,12 @@ impl Profile {
         };
         if let Some(hunt) = &self.hunt {
             named("hunt.monsters", &hunt.monsters)?;
+            if let Some(name) = &hunt.protect_name {
+                named("hunt.protect_name", name)?;
+                if name.contains(',') {
+                    return Err("the profile: hunt.protect_name takes a single name".into());
+                }
+            }
             for name in hunt.monsters.split(',') {
                 named("a name in hunt.monsters", name)?;
             }
@@ -1411,6 +1422,9 @@ mod tests {
             "[hunt]\nskip_ranks = [\"boss\"]\n",
             "[hunt]\nprefer_ranks = [\"boss\"]\n",
             "[hunt]\nlower_first = 1\n",
+            "[hunt]\nprotect_party = 1\n",
+            "[hunt]\nprotect_name = ' '\n",
+            "[hunt]\nprotect_name = 'Ann,Bob'\n",
             "[buffs]\nskills = [-1]\n",
             "[loot]\nradius = 0\n",
             "[loot]\nradius = -1.0\n",

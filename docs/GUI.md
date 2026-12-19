@@ -99,6 +99,18 @@ does not send the file or credentials to the bot.
   The game's independent pet pickup can still collect items outside the
   requested radius.
 
+## Protect a party member
+
+On **Monsters**, turn on **Protect party members**. Leave **Guard only**
+empty to continue hunting and switch to a monster when it hits a teammate.
+Enter a single name to wait for attacks on that member instead. Your
+character can still defend itself. The **Party** page controls invitations
+separately. You can join manually or use those rules.
+
+Save the profile and restart the bot. The monster must match your target
+rules and be inside the training boundary. The server must report monster
+strikes. A teammate casting a skill does not call for help.
+
 ## Draw a training boundary
 
 1. Open a profile, choose **Training Area** and add or select a named area.

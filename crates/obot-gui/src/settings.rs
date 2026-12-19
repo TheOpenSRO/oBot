@@ -702,31 +702,53 @@ impl Editor {
             checks(ui, "Skip ranks", hunt, "skip_ranks", ranks);
             ui.separator();
             ui.strong("In combat");
-            toggle(
-                ui,
-                "Fight weaker attackers first",
-                &mut self.fields,
-                "hunt",
-                "lower_first",
-                false,
-            );
-            ui.small("Switch when a weaker monster hits you, then resume the previous fight.");
-            toggle(
-                ui,
-                "Leave monsters others fight",
-                &mut self.fields,
-                "hunt",
-                "leave_taken",
-                true,
-            );
-            toggle(
-                ui,
-                "Use berserk",
-                &mut self.fields,
-                "hunt",
-                "berserk",
-                false,
-            );
+            ui.horizontal_wrapped(|ui| {
+                toggle(
+                    ui,
+                    "Fight weaker attackers first",
+                    &mut self.fields,
+                    "hunt",
+                    "lower_first",
+                    false,
+                );
+                toggle(
+                    ui,
+                    "Leave monsters others fight",
+                    &mut self.fields,
+                    "hunt",
+                    "leave_taken",
+                    true,
+                );
+                toggle(
+                    ui,
+                    "Use berserk",
+                    &mut self.fields,
+                    "hunt",
+                    "berserk",
+                    false,
+                );
+            });
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                toggle(
+                    ui,
+                    "Protect party members",
+                    &mut self.fields,
+                    "hunt",
+                    "protect_party",
+                    false,
+                );
+                ui.add_enabled_ui(self.fields["hunt"]["protect_party"] == true, |ui| {
+                    text(
+                        ui,
+                        "Guard only",
+                        &mut self.fields["hunt"],
+                        "protect_name",
+                        "",
+                    );
+                });
+            });
+            ui.small("Leave blank to help everyone while hunting. Enter one name to wait for attacks on that member.");
         }
     }
 }
@@ -1260,6 +1282,8 @@ mod tests {
         edited["hunt"]["area"] = circle(2.0, 4.0, 10.0);
         edited["hunt"]["prefer_ranks"] = json!(["normal", "unique"]);
         edited["hunt"]["lower_first"] = json!(true);
+        edited["hunt"]["protect_party"] = json!(true);
+        edited["hunt"]["protect_name"] = json!("Trail");
         edited["hunt"]["skills"] = json!([{"id": 10}, {"id": 4, "rank": "giant"}]);
         let text = merge(source, &saved, &edited).unwrap();
         assert!(text.contains("# player\n[server]\nuser = 'A'"));
@@ -1267,7 +1291,8 @@ mod tests {
         let profile = Profile::parse(&text).unwrap();
         assert_eq!(profile.loot.unwrap().radius, Some(8.5));
         let hunt = profile.hunt.unwrap();
-        assert!(hunt.lower_first);
+        assert!(hunt.lower_first && hunt.protect_party);
+        assert_eq!(hunt.protect_name.as_deref(), Some("Trail"));
         assert_eq!(hunt.prefer_ranks, ["normal", "unique"]);
         let skills = hunt.skills;
         assert_eq!(skills[0].id, Some(10));

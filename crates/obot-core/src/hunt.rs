@@ -50,6 +50,62 @@ use crate::travel::{Goal, Journey, Orders};
 use crate::world::{Entity, EntityId, EntityKind, Position, World};
 use std::collections::BTreeMap;
 
+/// A monster can hit multiple members in one attack. Keep the victims
+/// separately so that one leaving the party cannot erase another's hit.
+#[derive(Debug, Default)]
+struct Protection {
+    name: Option<String>,
+    hits: BTreeMap<(EntityId, EntityId), Option<Duration>>,
+}
+
+impl Protection {
+    fn covers(&self, world: &World, victim: EntityId) -> bool {
+        Some(victim) != world.me()
+            && world.party().is_some_and(|party| {
+                party.members.iter().any(|member| {
+                    member.id == victim
+                        && self
+                            .name
+                            .as_ref()
+                            .is_none_or(|name| member.name.eq_ignore_ascii_case(name))
+                })
+            })
+    }
+
+    fn update(&mut self, world: &World, event: &GameEvent) {
+        match event {
+            GameEvent::Fighting {
+                monster,
+                with,
+                struck: true,
+            } if self.covers(world, *with) => {
+                self.hits.insert((*monster, *with), None);
+            }
+            GameEvent::PartyMemberLeft { id, .. } if Some(*id) != world.me() => {
+                self.hits.retain(|(_, victim), _| victim != id)
+            }
+            GameEvent::EntityDied { id } | GameEvent::EntityGone { id } => self
+                .hits
+                .retain(|(monster, victim), _| monster != id && victim != id),
+            GameEvent::PartyDissolved
+            | GameEvent::PartyMemberLeft { .. }
+            | GameEvent::PartyJoined(_)
+            | GameEvent::EnteredWorld { .. }
+            | GameEvent::LeftWorld
+            | GameEvent::Disconnected => self.hits.clear(),
+            _ => {}
+        }
+    }
+
+    fn expire(&mut self, world: &World, now: Duration) {
+        self.hits.retain(|(id, victim), at| {
+            now.saturating_sub(*at.get_or_insert(now)) < STRUCK_MEMORY
+                && world.party().is_some_and(|party| party.has(*victim))
+                && world.entity(*id).is_some_and(|e| e.alive)
+        });
+    }
+}
+
 /// How long to wait between two attack requests that got no blow.
 pub const RETRY: Duration = Duration::from_secs(1);
 
@@ -197,6 +253,7 @@ pub struct Hunt {
     prefer: Vec<String>,
     prefer_ranks: Vec<u8>,
     lower_first: bool,
+    protection: Option<Protection>,
     // Only strictly weaker attackers interrupt, bounding the stack by
     // the number of distinct strengths.
     interrupted: Vec<EntityId>,
@@ -340,6 +397,19 @@ impl Hunt {
     /// Prefer these ranks after preferred names and before distance.
     pub fn preferring_ranks(mut self, ranks: impl IntoIterator<Item = u8>) -> Self {
         self.prefer_ranks.extend(ranks);
+        self
+    }
+
+    /// Help the whole party while hunting, or wait exclusively for hits
+    /// on the named member. Self defense remains active in both modes.
+    pub fn protecting_party(mut self, member: Option<&str>) -> Self {
+        self.protection = Some(Protection {
+            name: member
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            ..Protection::default()
+        });
         self
     }
 
@@ -696,6 +766,9 @@ impl Hunt {
 
     /// The monster to hunt next from `from`, other than `but`.
     fn nearest(&self, world: &World, from: Position, but: Option<EntityId>) -> Option<EntityId> {
+        if self.protection.as_ref().is_some_and(|p| p.name.is_some()) {
+            return None;
+        }
         let later = |e: &Entity| {
             (
                 !self.prefer.is_empty() && !is_one_of(e, &self.prefer),
@@ -773,8 +846,11 @@ impl Behaviour for Hunt {
     }
 
     fn on_event(&mut self, world: &World, event: &GameEvent) {
+        if let Some(protection) = &mut self.protection {
+            protection.update(world, event);
+        }
         match event {
-            GameEvent::Fighting { monster, with } => {
+            GameEvent::Fighting { monster, with, .. } => {
                 let ours = world.me() == Some(*with)
                     || world.party().is_some_and(|party| party.has(*with))
                     || world.pets().any(|pet| pet.id == *with);
@@ -1003,6 +1079,38 @@ impl Behaviour for Hunt {
                 self.home_trip = None;
                 self.home_way_at = None;
                 self.home_looking = None;
+            }
+        }
+        if let Some(protection) = &mut self.protection {
+            protection.expire(world, now);
+        }
+        if let Some(protection) = &self.protection {
+            // Never abandon our own defense. Keep one eligible attacker
+            // until it falls, even if another moves a little closer.
+            if self.struck.is_empty() {
+                let threat = protection
+                    .hits
+                    .keys()
+                    .filter_map(|(id, _)| world.entity(*id))
+                    .filter(|e| self.wanted(e))
+                    .min_by(|a, b| {
+                        (Some(a.id) != self.target)
+                            .cmp(&(Some(b.id) != self.target))
+                            .then_with(|| {
+                                flat_distance(me, aim(a)).total_cmp(&flat_distance(me, aim(b)))
+                            })
+                    })
+                    .map(|e| e.id);
+                if threat != self.target && (threat.is_some() || protection.name.is_some()) {
+                    self.forget_target();
+                    self.target = threat;
+                    if threat.is_some() {
+                        self.home_asked_at = None;
+                        self.home_trip = None;
+                        self.home_way_at = None;
+                        self.home_looking = None;
+                    }
+                }
             }
         }
         if self.target.is_none() {
@@ -1381,7 +1489,113 @@ mod tests {
         GameEvent::Fighting {
             monster,
             with: EntityId::object(with),
+            struck: false,
         }
+    }
+
+    fn with_party() -> World {
+        use crate::world::{Party, PartyMember};
+        let mut world = world_at(0.0, 0.0);
+        let me = EntityId::object(7);
+        world.apply(&GameEvent::SelfId(me));
+        let member = |n, name: &str| PartyMember {
+            id: EntityId::object(n),
+            name: name.into(),
+            level: Some(5),
+            health_tenths: Some(10),
+            mana_tenths: Some(10),
+            guild: None,
+        };
+        world.apply(&GameEvent::PartyJoined(Party {
+            id: 1,
+            leader: me,
+            flags: Default::default(),
+            members: vec![member(7, "Me"), member(8, "Trail"), member(9, "Flask")],
+        }));
+        world
+    }
+
+    fn hits(monster: EntityId, victim: i64) -> GameEvent {
+        GameEvent::Fighting {
+            monster,
+            with: EntityId::object(victim),
+            struck: true,
+        }
+    }
+
+    #[test]
+    fn party_protection_interrupts_a_fight_only_for_an_incoming_party_hit() {
+        let mut world = with_party();
+        let near = ranked(&mut world, 1, 0, false);
+        let far = ranked(&mut world, 5, 0, false);
+        let mut hunt = Hunt::any().protecting_party(None);
+        hunt.decide(&world, secs(0.0));
+        land(&mut hunt, &world, near);
+        for event in [fighting(far, 8), hits(far, 12), hits(far, 7)] {
+            hunt.on_event(&world, &event);
+            hunt.decide(&world, secs(0.1));
+            assert_eq!(hunt.target(), Some(near));
+        }
+        hunt.on_event(&world, &hits(far, 8));
+        hunt.decide(&world, secs(0.2));
+        assert_eq!(hunt.target(), Some(far));
+        hunt.on_event(&world, &hits(near, 9));
+        hunt.decide(&world, secs(0.3));
+        assert_eq!(hunt.target(), Some(far));
+        world.apply(&GameEvent::EntityDied { id: far });
+        hunt.decide(&world, secs(0.4));
+        assert_eq!(hunt.target(), Some(near));
+    }
+
+    #[test]
+    fn named_guard_waits_for_the_right_member_and_keeps_self_defense() {
+        let mut world = with_party();
+        let near = ranked(&mut world, 1, 0, false);
+        let far = ranked(&mut world, 5, 0, false);
+        let mut hunt = Hunt::any().protecting_party(Some(" tRAIL "));
+        hunt.on_event(&world, &hits(near, 9));
+        assert_eq!(hunt.decide(&world, secs(0.0)), None);
+        hunt.on_event(&world, &hits(far, 8));
+        hunt.decide(&world, secs(1.0));
+        assert_eq!(hunt.target(), Some(far));
+        let left = GameEvent::PartyMemberLeft {
+            id: EntityId::object(8),
+            reason: crate::link::PartyLeave::Left,
+        };
+        world.apply(&left);
+        hunt.on_event(&world, &left);
+        assert_eq!(hunt.decide(&world, secs(2.0)), None);
+        assert_eq!(hunt.target(), None);
+        hunt.on_event(
+            &world,
+            &GameEvent::Struck {
+                by: near,
+                damage: 1,
+            },
+        );
+        hunt.decide(&world, secs(3.0));
+        assert_eq!(hunt.target(), Some(near));
+    }
+
+    #[test]
+    fn guard_respects_bounds_exclusions_and_expiry() {
+        let mut world = with_party();
+        let giant = ranked(&mut world, 1, 4, false);
+        let near = ranked(&mut world, 2, 0, false);
+        let far = ranked(&mut world, 5, 0, false);
+        let mut hunt = Hunt::any()
+            .within(at(0.0, 0.0), 3.0)
+            .skipping_ranks([4])
+            .protecting_party(Some("Trail"));
+        for id in [giant, far] {
+            hunt.on_event(&world, &hits(id, 8));
+        }
+        assert_eq!(hunt.decide(&world, secs(0.0)), None);
+        hunt.on_event(&world, &hits(near, 8));
+        hunt.decide(&world, secs(1.0));
+        assert_eq!(hunt.target(), Some(near));
+        hunt.decide(&world, secs(1.0) + STRUCK_MEMORY);
+        assert_eq!(hunt.target(), None);
     }
 
     #[test]

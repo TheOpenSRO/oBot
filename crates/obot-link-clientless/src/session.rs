@@ -1756,6 +1756,7 @@ impl ClientlessLink {
                     self.events.push_back(GameEvent::Fighting {
                         monster: EntityId::monster(blow.monster),
                         with: EntityId::object(blow.target),
+                        struck: !blow.status_tick,
                     });
                 }
             }
@@ -1770,6 +1771,7 @@ impl ClientlessLink {
                     self.events.push_back(GameEvent::Fighting {
                         monster: EntityId::monster(cast.target),
                         with: EntityId::object(cast.caster),
+                        struck: false,
                     });
                 }
             }
@@ -5460,22 +5462,23 @@ mod tests {
 
         // A monster's blow at the character is told with the health it
         // leaves; one at somebody else in view is a fight of theirs.
-        let blow = |target: i64| {
+        let blow = |target: i64, status_tick: bool| {
             let bytes = attack::tests::blow_bytes(&attack::MonsterBlow {
                 monster: 5,
                 target,
                 damage: 12,
                 blocked: false,
                 target_died: false,
-                status_tick: false,
+                status_tick,
                 target_hp: 88,
             });
             Frame::new(attack::op::MONSTER_ATTACKED, bytes)
                 .encode()
                 .unwrap()
         };
-        to_link.lock().unwrap().extend_from_slice(&blow(8));
-        to_link.lock().unwrap().extend_from_slice(&blow(7));
+        to_link.lock().unwrap().extend_from_slice(&blow(8, true));
+        to_link.lock().unwrap().extend_from_slice(&blow(8, false));
+        to_link.lock().unwrap().extend_from_slice(&blow(7, false));
         let mut struck = Vec::new();
         while let Some(event) = link.poll().unwrap() {
             struck.push(event);
@@ -5484,7 +5487,9 @@ mod tests {
             matches!(
                 struck[..],
                 [
+                    GameEvent::Fighting { struck: false, .. },
                     GameEvent::Fighting {
+                        struck: true,
                         monster: EntityId {
                             space: IdSpace::Monster,
                             raw: 5
@@ -5539,6 +5544,7 @@ mod tests {
         assert_eq!(
             casts,
             [GameEvent::Fighting {
+                struck: false,
                 monster: EntityId::monster(5),
                 with: EntityId::object(8)
             }]

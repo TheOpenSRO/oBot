@@ -117,6 +117,9 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
             .preferring(wanted.prefer.iter().map(|s| s.trim()))
             .skipping_ranks(target_ranks(&wanted.skip_ranks))
             .preferring_ranks(target_ranks(&wanted.prefer_ranks));
+        if wanted.protect_party {
+            hunt = hunt.protecting_party(wanted.protect_name.as_deref());
+        }
         if wanted.lower_first {
             hunt = hunt.lower_attackers_first();
         }

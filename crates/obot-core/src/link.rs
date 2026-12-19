@@ -351,6 +351,9 @@ pub enum GameEvent {
         monster: EntityId,
         /// Whom it fights: a character, or a pet.
         with: EntityId,
+        /// A direct monster blow, independent of damage. False for another
+        /// character's cast and for a tick of a lasting effect.
+        struck: bool,
     },
     /// The game refused an attack.
     AttackRefused {
