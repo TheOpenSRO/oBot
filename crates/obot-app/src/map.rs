@@ -321,6 +321,9 @@ struct Question {
 impl Question {
     /// Whether one answer does for this question and `other`.
     fn near(&self, other: &Question) -> bool {
+        if self.frame.starts_with("dungeon/") {
+            return self == other;
+        }
         self.frame == other.frame
             && (self.to.x - other.to.x).hypot(self.to.z - other.to.z) <= SAME_PLACE
     }
@@ -451,6 +454,11 @@ impl WayFinder for Background {
         {
             let answer = self.answered.remove(i);
             if moved(answer.from, from) <= STALE {
+                // A dungeon leg may end at a portal. Keep that endpoint
+                // and the surface height selected by the room search.
+                if frame.starts_with("dungeon/") {
+                    return answer.way.into();
+                }
                 let mut way = answer.way;
                 // Found to a place near the one asked: it ends there.
                 if let Some(last) = way.as_mut().and_then(|w| w.last_mut()) {
@@ -671,6 +679,37 @@ mod tests {
             answer(&mut finder, here(0.0, 0.0), other),
             Found::Way(_)
         ));
+    }
+
+    #[test]
+    fn a_dungeon_answer_keeps_the_portal_and_its_height() {
+        let mut finder = Background::new(|| Broken).unwrap();
+        let from = here(0.0, 0.0);
+        let to = Waypoint {
+            x: 750.0,
+            z: -55.0,
+            y: None,
+        };
+        let gate = Waypoint {
+            x: 42.0,
+            z: 55.0,
+            y: Some(-80.0),
+        };
+        let frame = "dungeon/32774";
+        let question = Question {
+            frame: frame.into(),
+            to,
+        };
+        assert!(!question.near(&Question {
+            to: Waypoint { x: 751.0, ..to },
+            ..question.clone()
+        }));
+        finder.answered.push(Answer {
+            question,
+            from,
+            way: Some(vec![gate]),
+        });
+        assert_eq!(finder.way(frame, from, to), Found::Way(vec![gate]));
     }
 
     /// Breaks on its first search.
