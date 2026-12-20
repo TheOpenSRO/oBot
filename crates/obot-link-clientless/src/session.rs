@@ -2310,11 +2310,8 @@ impl ClientlessLink {
             ));
             return;
         };
-        if body.region & movement::REGION_DUNGEON_BIT != 0 {
-            self.spawn_problem(format!(
-                "object {} is in a dungeon, whose coordinates are not read yet",
-                body.uid
-            ));
+        if !frame.accepts(body.region) {
+            self.spawn_problem(format!("object {} belongs to a different map", body.uid));
             return;
         }
         let id = EntityId::object(i64::from(body.uid));
@@ -2348,7 +2345,7 @@ impl ClientlessLink {
             region, x, y, z, ..
         } = body.mover
         {
-            let to = place(frame, region, f64::from(x), f32::from(y), f64::from(z));
+            let to = place(frame, region, f64::from(x), y as f32, f64::from(z));
             self.events.push_back(GameEvent::EntityMoving {
                 id,
                 from: position,
@@ -2376,22 +2373,55 @@ impl ClientlessLink {
     }
 
     /// A walk the server took. False when this link cannot place it: no
-    /// frame, a dungeon's coordinates, a run along a heading (which has no
+    /// frame, a different map, a run along a heading (which has no
     /// destination), or an echo without its source.
     fn on_move_echo(&mut self, echo: &MoveEcho) -> bool {
-        let (
-            Some(frame),
-            Some(Source::Field {
-                region: from_region,
-                x10,
-                y: from_y,
-                z10,
-            }),
-            Movement::Field { region, x, y, z },
-        ) = (self.world_frame, echo.source, echo.movement)
-        else {
+        let Some(frame) = self.world_frame else {
             return false;
         };
+        let (from_region, x10, from_y, z10, region, x, y, z) = match (echo.source, echo.movement) {
+            (
+                Some(Source::Field {
+                    region: src,
+                    x10,
+                    y,
+                    z10,
+                }),
+                Movement::Field {
+                    region,
+                    x,
+                    y: dy,
+                    z,
+                },
+            ) => (
+                src,
+                i32::from(x10),
+                y,
+                i32::from(z10),
+                region,
+                i32::from(x),
+                i32::from(dy),
+                i32::from(z),
+            ),
+            (
+                Some(Source::Dungeon {
+                    region: src,
+                    x10,
+                    y,
+                    z10,
+                }),
+                Movement::Dungeon {
+                    region,
+                    x,
+                    y: dy,
+                    z,
+                },
+            ) => (src, x10, y, z10, region, x, dy, z),
+            _ => return false,
+        };
+        if !frame.accepts(from_region) || !frame.accepts(region) {
+            return false;
+        }
         let from = place(
             frame,
             from_region,
@@ -2399,7 +2429,7 @@ impl ClientlessLink {
             from_y,
             f64::from(z10) / 10.0,
         );
-        let to = place(frame, region, f64::from(x), f32::from(y), f64::from(z));
+        let to = place(frame, region, f64::from(x), y as f32, f64::from(z));
         if self.is_me(echo.uid) {
             let facing = wire_angle_toward(f64::from(to.x - from.x), f64::from(to.z - from.z));
             if facing.is_some() {
@@ -2423,17 +2453,21 @@ impl ClientlessLink {
         let (region, x, z) = frame.to_region_local(f64::from(to.x), f64::from(to.z));
         // The wire carries whole units, truncated, as the game's own client
         // sends them (OpenSRO's destmove.go).
-        let payload = movement::destination_request(region, x as i16, to.y as i16, z as i16);
+        let payload = if frame.dungeon().is_some() {
+            movement::dungeon_request(region, x as i32, to.y as i32, z as i32)
+        } else {
+            movement::destination_request(region, x as i16, to.y as i16, z as i16)
+        };
         self.send(movement::op::REQUEST, payload)
     }
 
     /// A body standing at a point. False when this link cannot place it: no
-    /// frame, or a dungeon's coordinates.
+    /// frame, or a different map.
     fn on_move_stop(&mut self, stop: &MoveStop) -> bool {
         let Some(frame) = self.world_frame else {
             return false;
         };
-        if stop.region & movement::REGION_DUNGEON_BIT != 0 {
+        if !frame.accepts(stop.region) {
             return false;
         }
         let position = place(

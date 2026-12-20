@@ -135,6 +135,8 @@ out: OpenSRO supports the bot directly.
 
 ## Dungeons and events
 
+- [x] Plan walks on the current dungeon map, including linked rooms and free walk-in portals. Save a region-specific training circle.
+
 - [ ] Forgotten World and the other instanced dungeons
 - [ ] Battle Arena registration
 - [ ] The repeatable event quests OpenSRO runs

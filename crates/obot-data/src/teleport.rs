@@ -134,7 +134,86 @@ fn serviced(text: &str) -> bool {
     text.parse::<i64>().is_ok_and(|n| n != 0)
 }
 
+/// A free walk-in link whose arrival stays in the same dungeon.
+/// Both points use world X/Y/Z (the dungeon's Z is mirrored).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WalkIn {
+    /// Region in which the server tests this trigger.
+    pub region: u16,
+    /// Centre of the trigger.
+    pub enter: [f32; 3],
+    /// Where the server places the character.
+    pub exit: [f32; 3],
+}
+
 impl TeleportTable {
+    /// Join the event's zone name to the object placement and its first
+    /// parameter to a point, as OpenSRO export-refdata/walkin.go does.
+    pub fn walk_ins(&self, events: &[u8], objects: &[u8]) -> Result<Vec<WalkIn>, DataError> {
+        let mut result = Vec::new();
+        let zones = rows("eventzonedata.txt", events)?
+            .into_iter()
+            .filter_map(|c| {
+                (c.len() > 9 && serviced(&c[0]) && c[3].eq_ignore_ascii_case("TELEPORT"))
+                    .then(|| (c[2].to_ascii_uppercase(), c[9].to_ascii_uppercase()))
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        for line in String::from_utf8_lossy(objects).lines().skip(2) {
+            let Some((fields, name)) = line.split_once('"') else {
+                continue;
+            };
+            let Some(code) = zones.get(&name.trim().trim_end_matches('"').to_ascii_uppercase())
+            else {
+                continue;
+            };
+            let Some(point) = self
+                .points
+                .iter()
+                .find(|p| p.code.eq_ignore_ascii_case(code))
+            else {
+                continue;
+            };
+            let Some(link) = self.links.iter().find(|l| l.from == point.id) else {
+                continue;
+            };
+            if link.fee != 0 || !link.rules.is_empty() {
+                continue;
+            }
+            let Some(dest) = self.points.iter().find(|p| p.id == link.to) else {
+                continue;
+            };
+            let f = fields.split_whitespace().collect::<Vec<_>>();
+            if f.len() != 8 {
+                continue;
+            }
+            let (Ok(x), Ok(z)) = (f[2].parse::<u8>(), f[3].parse::<u8>()) else {
+                continue;
+            };
+            let region = u16::from_be_bytes([z, x]);
+            if region < 0x8000
+                || dest.region != region
+                || point.region != region
+                || dest.world != MAIN_WORLD
+            {
+                continue;
+            }
+            let coord = |s: &str| {
+                u32::from_str_radix(s.trim_start_matches("0x"), 16)
+                    .ok()
+                    .map(f32::from_bits)
+                    .filter(|v| v.is_finite())
+            };
+            if let (Some(x), Some(y), Some(z)) = (coord(f[4]), coord(f[5]), coord(f[6])) {
+                result.push(WalkIn {
+                    region,
+                    enter: [x, y, -z],
+                    exit: [dest.x, dest.y, -dest.z],
+                });
+            }
+        }
+        Ok(result)
+    }
+
     /// Reads the three tables. Rows that are not as described are left out
     /// and counted in [`TeleportTable::skipped`]; rows the game does not
     /// read (service 0) and blank rows are left out without a count.

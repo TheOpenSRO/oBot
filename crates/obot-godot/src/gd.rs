@@ -206,6 +206,16 @@ impl OBotEmbedded {
         answer(self.host.as_ref().map(|host| host.go_to(x, y)))
     }
 
+    /// Walk to a point of the named dungeon only.
+    #[func]
+    fn go_to_dungeon(&mut self, region: u16, x: f32, z: f32) -> GString {
+        answer(
+            self.host
+                .as_ref()
+                .map(|host| host.go_to_dungeon(region, x, z)),
+        )
+    }
+
     /// Sends the character to the game's X and Y to hunt there once
     /// arrived, within `radius` of it in the minimap's units: the hunting
     /// area becomes that circle. Answers as `go_to`.

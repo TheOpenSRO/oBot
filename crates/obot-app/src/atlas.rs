@@ -150,6 +150,12 @@ pub struct Desk {
 }
 
 impl Desk {
+    /// Walk to a world point in the current dungeon.
+    pub fn go_to_dungeon(&self, region: u16, x: f32, z: f32) -> String {
+        self.orders.go(Goal::Dungeon { region, x, z });
+        format!("going to dungeon {region}, X {x:.0}, Z {z:.0}")
+    }
+
     /// Go to the game's X and Y; what the order is taken as.
     pub fn go_to(&self, x: f32, y: f32) -> String {
         self.orders.go(Goal::Place { x, y });

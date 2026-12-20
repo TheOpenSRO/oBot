@@ -286,6 +286,9 @@ pub struct NamedAreaProfile {
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Area {
+    /// Restrict this local circle to this dungeon region.
+    #[serde(default)]
+    pub dungeon: Option<u16>,
     /// The centre's x: the map's, or with `y` the minimap's X.
     pub x: f32,
     /// The centre's z, in the map's own units.
@@ -748,6 +751,12 @@ impl Profile {
                 }
             }
             if let Some(area) = hunt.area {
+                if area
+                    .dungeon
+                    .is_some_and(|id| id < 0x8000 || area.z.is_none())
+                {
+                    return Err("hunt.area.dungeon requires a dungeon id and local x,z".into());
+                }
                 let Some(second) = (match (area.z, area.y) {
                     (Some(z), None) => Some(z),
                     (None, Some(y)) => Some(y),
@@ -1081,6 +1090,22 @@ mod tests {
     }
 
     #[test]
+    fn dungeon_circles_require_a_dungeon_and_local_coordinates() {
+        let parse = |area: &str| {
+            Profile::parse_embedded(
+                &format!("[hunt.area]\n{area}\nradius=300"),
+                "Bo",
+                Some("Media.pk2"),
+                None,
+            )
+        };
+        let good = parse("x=-18\nz=25\ndungeon=32772").unwrap();
+        assert_eq!(good.hunt.unwrap().area.unwrap().dungeon, Some(32772));
+        assert!(parse("x=5\ny=9\ndungeon=32772").is_err());
+        assert!(parse("x=5\nz=9\ndungeon=100").is_err());
+    }
+
+    #[test]
     fn the_example_for_the_game_is_a_good_profile() {
         let profile =
             Profile::parse_embedded(Profile::EMBEDDED_EXAMPLE, "Bo", Some("Media.pk2"), None)
@@ -1121,6 +1146,7 @@ mod tests {
         assert_eq!(
             hunt.area,
             Some(Area {
+                dungeon: None,
                 x: -200.0,
                 z: Some(-880.0),
                 y: None,
@@ -1268,6 +1294,7 @@ mod tests {
         assert_eq!(
             game.hunt.unwrap().area,
             Some(Area {
+                dungeon: None,
                 x: 6452.0,
                 z: None,
                 y: Some(786.0),

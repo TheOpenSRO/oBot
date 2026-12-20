@@ -25,9 +25,23 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// Reads the server's frame label, "x/y" with each part in 0..=255.
+    /// OpenSRO worldmap.DungeonZone uses the high bit and a decimal id.
+    pub fn dungeon(self) -> Option<u16> {
+        (self.x >= 128).then(|| u16::from_be_bytes([self.x, self.y]))
+    }
+
+    pub(crate) fn accepts(self, region: u16) -> bool {
+        self.dungeon().map_or(region < 0x8000, |id| id == region)
+    }
+
+    /// Reads the field's "x/y" or the dungeon's "dungeon/id".
     /// `None` for any other shape, the empty label included.
     pub fn parse(label: &str) -> Option<Frame> {
+        if let Some(raw) = label.strip_prefix("dungeon/") {
+            let id = raw.parse::<u16>().ok()?;
+            let [x, y] = id.to_be_bytes();
+            return (x >= 128).then_some(Frame { x, y });
+        }
         let (x, y) = label.split_once('/')?;
         Some(Frame {
             x: x.parse().ok()?,
@@ -39,6 +53,9 @@ impl Frame {
     /// in the high byte, y in the low), and the point's coordinates local
     /// to that region, each in `0.0..1920.0`.
     pub fn to_region_local(self, x: f64, z: f64) -> (u16, f64, f64) {
+        if let Some(id) = self.dungeon() {
+            return (id, x, -z);
+        }
         let ky = ((x + HALF_SPAN) / REGION_SPAN).floor();
         let local_x = x + HALF_SPAN - ky * REGION_SPAN;
         let kx = ((z - HALF_SPAN) / REGION_SPAN).ceil();
@@ -52,6 +69,9 @@ impl Frame {
     /// The point of this frame that a region id and region-local
     /// coordinates name.
     pub fn from_region_local(self, region: u16, local_x: f64, local_z: f64) -> (f64, f64) {
+        if self.dungeon().is_some() {
+            return (local_x, -local_z);
+        }
         let rx = f64::from(region >> 8);
         let ry = f64::from(region & 0xFF);
         let x = (ry - f64::from(self.y)) * REGION_SPAN + (local_x - HALF_SPAN);
@@ -107,6 +127,26 @@ mod tests {
         assert_eq!(Frame::parse("10/256"), None);
         assert_eq!(Frame::parse("-1/20"), None);
         assert_eq!(Frame::parse("10/20/30"), None);
+    }
+
+    #[test]
+    fn a_dungeon_keeps_wide_coordinates_and_only_reflects_z() {
+        let frame = Frame::parse("dungeon/32775").unwrap();
+        assert_eq!(
+            frame.to_region_local(-43121., 50000.),
+            (32775, -43121., -50000.)
+        );
+        assert_eq!(
+            frame.from_region_local(32775, -43121., -50000.),
+            (-43121., 50000.)
+        );
+        assert!(frame.accepts(32775));
+        assert!(!frame.accepts(32774));
+        assert!(Frame::parse("dungeon/10").is_none());
+        assert_eq!(
+            crate::movement::dungeon_request(32775, -43121, 22, -50000),
+            [1, 7, 128, 143, 87, 255, 255, 22, 0, 0, 0, 176, 60, 255, 255]
+        );
     }
 
     #[test]

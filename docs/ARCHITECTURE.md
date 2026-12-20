@@ -218,7 +218,16 @@ arrives; a link refused or not taken within 30 s is left out of that
 order. Each successful crossing rules out returning to either end for the
 rest of the order. An onward connection at the arrival point is allowed.
 If walking fails, the next jump must land closer to the goal.
-Not built: dungeons, which the server does not walk either.
+Dungeon frames use the server's `dungeon/<id>` label. The link mirrors Z once
+between the world and the region and sends the wide destination form.
+The map worker reads the enabled DOF from the data archive, places each
+room's collision mesh and joins marked edges of listed neighbours within
+five units in 3D, following OpenSRO's NavGraph. The search walks a corridor
+of triangles and skips turns when a line crosses the intervening edges in
+order. Free same-region walk-ins come from the event, object and teleport
+tables. The route stops at the first trigger and continues after arrival.
+A map order and a scoped training circle both carry the region id. A
+different region ends that trip and suspends that circle.
 
 The community's Silkroad-NavLink waypoint file is AGPL. It is not vendored,
 embedded or ported here. If it is used at all it would be as optional data

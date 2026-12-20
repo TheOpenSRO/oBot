@@ -20,6 +20,7 @@ pub use obot_nav::{NoPath, WalkEnd};
 pub struct MapFiles {
     data: GameFiles,
     index: ObjectIndex,
+    portals: Vec<obot_data::teleport::WalkIn>,
 }
 
 impl MapFiles {
@@ -39,7 +40,23 @@ impl MapFiles {
             .as_deref()
             .and_then(ObjectIndex::parse)
             .ok_or("your game files have no list of the map's objects that can be read")?;
-        Ok(MapFiles { data, index })
+        Ok(MapFiles {
+            data,
+            index,
+            portals: Vec::new(),
+        })
+    }
+
+    /// Optional walk-in links from the player's game tables.
+    pub fn load_portals(&mut self, media: &obot_data::Media) {
+        self.portals.clear();
+        if let (Ok(events), Ok(Some(objects)), Ok(table)) = (
+            media.text_table("eventzonedata.txt"),
+            self.data.file("navmesh\\objectstring.ifo"),
+            media.teleports(),
+        ) {
+            self.portals = table.walk_ins(&events, &objects).unwrap_or_default();
+        }
     }
 
     /// How many object kinds the map's list has.
@@ -69,6 +86,7 @@ impl Source for MapFiles {
 /// Finds ways over the map, reading each region once.
 pub struct Pathfinder {
     cache: Cache<MapFiles>,
+    dungeon: Option<(u16, Option<obot_nav::Dungeon>)>,
 }
 
 impl Pathfinder {
@@ -76,7 +94,23 @@ impl Pathfinder {
     pub fn new(files: MapFiles) -> Self {
         Pathfinder {
             cache: Cache::new(files),
+            dungeon: None,
         }
+    }
+
+    fn dungeon(&mut self, region: u16) -> Option<&obot_nav::Dungeon> {
+        if self.dungeon.as_ref().map(|d| d.0) != Some(region) {
+            let files = self.cache.source_mut();
+            let mut loaded =
+                obot_nav::Dungeon::load(region, |path| files.data.file(path).ok().flatten());
+            if let Some(d) = &mut loaded {
+                for link in files.portals.iter().filter(|l| l.region == region) {
+                    d.add_portal(link.enter, link.exit);
+                }
+            }
+            self.dungeon = Some((region, loaded));
+        }
+        self.dungeon.as_ref()?.1.as_ref()
     }
 
     /// A way from `from` to `to`, each an x and a z, in the zone whose
@@ -89,6 +123,16 @@ impl Pathfinder {
         height: Option<f32>,
         to: (f32, f32),
     ) -> Result<Vec<(f32, f32)>, NoPath> {
+        if let Some(id) = frame.strip_prefix("dungeon/") {
+            let region = id.parse().map_err(|_| NoPath::UnknownRegion)?;
+            let dun = self.dungeon(region).ok_or(NoPath::UnknownRegion)?;
+            let y = height.unwrap_or_default();
+            return Ok(dun
+                .path([from.0, y, from.1], [to.0, y, to.1])?
+                .into_iter()
+                .map(|[x, _, z]| (x, z))
+                .collect());
+        }
         let frame = Frame::parse(frame).ok_or(NoPath::UnknownRegion)?;
         find_path(&mut self.cache, frame, from, height, to)
     }
@@ -230,6 +274,22 @@ const PART: f32 = obot_core::route::LONGEST_WALK - 100.0;
 
 impl WayFinder for Pathfinder {
     fn way(&mut self, frame: &str, from: Position, to: Waypoint) -> Found {
+        if let Some(id) = frame.strip_prefix("dungeon/") {
+            let Some(dun) = id.parse().ok().and_then(|id| self.dungeon(id)) else {
+                return Found::NoWay;
+            };
+            let Ok(path) = dun.path(
+                [from.x, from.y, from.z],
+                [to.x, to.y.unwrap_or(from.y), to.z],
+            ) else {
+                return Found::NoWay;
+            };
+            let points = path.iter().map(|p| (p[0], p[2])).collect::<Vec<_>>();
+            return Found::Way(parts_on_the_ground(from, &points, |_, height, (x, z)| {
+                let y = dun.height([x, height.unwrap_or(from.y), z]);
+                (y, y)
+            }));
+        }
         match self.find(frame, (from.x, from.z), Some(from.y), (to.x, to.z)) {
             Ok(way) => Found::Way(self.on_the_ground(frame, from, &way)),
             Err(_) => Found::NoWay,

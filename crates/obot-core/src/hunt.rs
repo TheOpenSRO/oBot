@@ -241,6 +241,7 @@ const SAME_POINT: f32 = 1.0;
 /// The hunting behaviour. See the module text.
 #[derive(Debug, Default)]
 pub struct Hunt {
+    dungeon: Option<u16>,
     /// Only monsters of these names, compared without regard to ASCII
     /// case; any when there is none.
     names: Vec<String>,
@@ -340,6 +341,12 @@ enum WayStep {
 }
 
 impl Hunt {
+    /// Keep a local training circle on the map where it was picked.
+    pub fn in_dungeon(mut self, region: u16) -> Self {
+        self.dungeon = Some(region);
+        self
+    }
+
     /// Hunts every monster, nearest first.
     pub fn any() -> Self {
         Hunt::default()
@@ -953,6 +960,17 @@ impl Behaviour for Hunt {
     }
 
     fn decide(&mut self, world: &World, now: Duration) -> Option<Action> {
+        if self.dungeon.is_some_and(|id| {
+            world
+                .frame()
+                .strip_prefix("dungeon/")
+                .and_then(|s| s.parse::<u16>().ok())
+                != Some(id)
+        }) {
+            self.forget_target();
+            self.home_trip = None;
+            return None;
+        }
         if self.orders.as_ref().is_some_and(Orders::awaiting_level) {
             return None;
         }

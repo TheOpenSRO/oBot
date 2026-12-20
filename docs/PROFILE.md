@@ -161,6 +161,7 @@ answer it, and oBot says that too and plays.
 | `hunt.areas[].polygon` | An optional attack boundary of 3 to 256 minimap X,Y pairs in order. For example, `polygon = [[10, -5], [18, -8], [17, -13], [12, -14], [9, -10]]`. Leave out the closing point. Edges may not cross or double back. |
 | `hunt.areas[].use_polygon` | Defaults to true when points are present. Set it to false to use the radius without losing the polygon. The centre remains the travel destination. The attack boundary includes its edges. A monster that leaves while being chased is released. The bot can still defend itself or finish a fight. Pickup distances remain independent. |
 | `hunt.area` | Fight only inside this circle, and walk back to its centre when it is empty. Either as the game's minimap shows it, `{ x = 6452.0, y = 786.0, radius = 50.0 }`: the centre's X and Y, and the radius in the same units, a tenth of the map's; it is placed in the zone the character is in, and nothing is inside it in a dungeon, where the minimap shows no X and Y. Or in the map's own units, `{ x = 200.0, z = 2700.0, radius = 500.0 }`, in the frame the server names, as `obot nav` takes them. |
+| `hunt.area.dungeon` | For a dungeon circle use local world coordinates and the full region id, for example `{ dungeon = 32773, x = 200, z = -450, radius = 300 }`. The radius is in world units (300 is 30 metres). The hunt waits outside that region. The in-game map sets these values together. |
 | `hunt.skills` | Skills to use on the monster, the preferred first: each `{ id = 3 }`, its id in the game's skill table, or `{ name = "Strike Smash" }`, its name as the game shows it or its code name (`SKILL_...`), in any case. A name stands for every level of the skill, and the highest the character knows is used: OpenSRO's server keeps every level a character learned. A name needs `game.media`, which holds the names; oBot tells at the start how many levels it found. `reuse_seconds` goes before the reuse time in the game files. |
 | `hunt.skills[].rank` | Give a skill a dedicated list with `rank = "champion"`, `"giant"`, `"unique"`, `"titan"` or `"elite"`. For example, `skills = [{id = 3}, {id = 7, rank = "giant"}]` uses 7 for giants and 3 otherwise. A rank without its own list uses the general list. Skills shared across lists keep one cooldown, using the first entry's reuse time. |
 | `buffs.skills` | Skills whose buff is kept on the character, each an id (`113`) or a name (`"Castle Shield"`), as for `hunt.skills`. |
@@ -215,7 +216,7 @@ prints a found way, for a look at it or for a `[route]`.
 
 Going somewhere, a way through teleports is planned from the game's own
 teleport tables in `game.media` (`[travel]`). The hunt's way back and the
-way to town are walked. Not found: a way in a dungeon. A walk is asked at
+way to town are walked. A walk is asked at
 the height of the surface it ends on, in whole units as the game sends
 it, so that the server stands the character on a bridge or a deck and
 not on the ground under it.

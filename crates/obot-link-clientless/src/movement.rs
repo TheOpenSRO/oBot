@@ -41,6 +41,16 @@ pub fn destination_request(region: u16, x: i16, y: i16, z: i16) -> Vec<u8> {
     out
 }
 
+/// The dungeon form of a destination uses signed 32-bit coordinates.
+pub fn dungeon_request(region: u16, x: i32, y: i32, z: i32) -> Vec<u8> {
+    let mut out = vec![1];
+    out.extend_from_slice(&region.to_le_bytes());
+    for v in [x, y, z] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
 /// The payload of [`op::STOP_REQUEST`]: the wire angle to face.
 pub fn stop_request(angle: u16) -> Vec<u8> {
     angle.to_le_bytes().to_vec()

@@ -152,6 +152,9 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
             hunt = hunt.leaving_taken();
         }
         if let Some(area) = wanted.area {
+            if let Some(region) = area.dungeon {
+                hunt = hunt.in_dungeon(region);
+            }
             hunt = match (area.z, area.y) {
                 (Some(z), _) => hunt.within(
                     Position {
@@ -500,7 +503,17 @@ pub fn read_game_files(profile: &Profile) -> Result<GameFiles, String> {
     };
     let map = match &profile.game.data {
         Some(data) => match MapFiles::open(data, profile.game.map.as_deref()) {
-            Ok(files) => {
+            Ok(mut files) => {
+                if profile.travel.teleports {
+                    if let Some(media) = profile
+                        .game
+                        .media
+                        .as_ref()
+                        .and_then(|p| obot_data::Media::open(p).ok())
+                    {
+                        files.load_portals(&media);
+                    }
+                }
                 notes.push(format!(
                     "your game files list {} kind(s) of object on the map",
                     files.object_kinds()

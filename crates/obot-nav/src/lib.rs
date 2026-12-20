@@ -20,6 +20,8 @@
 //! [`Source`].
 
 mod corridor;
+mod dungeon;
+pub use dungeon::Dungeon;
 mod geom;
 mod mesh;
 mod region;
@@ -154,6 +156,10 @@ pub struct Cache<S: Source> {
 }
 
 impl<S: Source> Cache<S> {
+    /// Access the same archive for resources outside field regions.
+    pub fn source_mut(&mut self) -> &mut S {
+        &mut self.source
+    }
     /// A cache over a source.
     pub fn new(source: S) -> Self {
         Cache {

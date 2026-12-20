@@ -290,6 +290,14 @@ impl Embedded {
             .collect()
     }
 
+    /// Walk to a point already converted from a dungeon map to world space.
+    pub fn go_to_dungeon(&self, region: u16, x: f32, z: f32) -> Result<String, String> {
+        if region < 0x8000 || !x.is_finite() || !z.is_finite() {
+            return Err("invalid dungeon point".into());
+        }
+        Ok(self.when_started(self.desk()?.go_to_dungeon(region, x, z)))
+    }
+
     /// Sends the character to the game's X and Y, across the whole map,
     /// in place of any order under way. It goes while the behaviours act.
     /// Answers what the order was taken as.

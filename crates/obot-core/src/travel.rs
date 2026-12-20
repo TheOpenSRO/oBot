@@ -95,6 +95,15 @@ enum GateStep {
 /// Where to go.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Goal {
+    /// A point on a single dungeon map, in world units.
+    Dungeon {
+        /// The full region id, including the dungeon bit.
+        region: u16,
+        /// World X.
+        x: f32,
+        /// World Z (opposite the map's north axis).
+        z: f32,
+    },
     /// A place: the game's X and Y.
     Place {
         /// Its X.
@@ -210,7 +219,7 @@ impl Orders {
         desk.pending_polygon = None;
         desk.hunt_radius = match goal {
             Goal::Place { .. } => desk.place_radius,
-            Goal::Monster { .. } => None,
+            Goal::Monster { .. } | Goal::Dungeon { .. } => None,
         };
         desk.goal = Some(goal);
         desk.journey = Journey::Going;
@@ -296,6 +305,7 @@ const WALKS_FAILED: u32 = 3;
 /// Goes where it is ordered to. See the module.
 #[derive(Debug)]
 pub struct Travel {
+    portal_wait: Option<Duration>,
     orders: Orders,
     finder: Option<Finder>,
     goal: Option<Goal>,
@@ -335,6 +345,7 @@ impl Travel {
     /// Goes where `orders` say, straight.
     pub fn new(orders: Orders) -> Self {
         Travel {
+            portal_wait: None,
             orders,
             finder: None,
             goal: None,
@@ -557,6 +568,7 @@ impl Travel {
     }
 
     fn forget_way(&mut self) {
+        self.portal_wait = None;
         self.trip = None;
         self.trip_to = None;
         self.looking = false;
@@ -584,7 +596,9 @@ impl Travel {
         let mut desk = self.orders.0.borrow_mut();
         let arrived = matches!(journey, Journey::Arrived | Journey::Near);
         self.staying = journey == Journey::NoWay
-            || (arrived && matches!(goal, Some(Goal::Place { .. })) && desk.place_radius.is_none());
+            || (arrived
+                && matches!(goal, Some(Goal::Place { .. } | Goal::Dungeon { .. }))
+                && desk.place_radius.is_none());
         if arrived {
             if let Some(radius) = desk.hunt_radius {
                 let centre = match goal {
@@ -634,6 +648,25 @@ impl Travel {
                 Some(Waypoint {
                     x: tx,
                     z: tz,
+                    y: None,
+                })
+            }
+            Goal::Dungeon { region, x, z } => {
+                if frame
+                    .strip_prefix("dungeon/")
+                    .and_then(|id| id.parse::<u16>().ok())
+                    != Some(*region)
+                {
+                    self.end(Journey::Stopped);
+                    return None;
+                }
+                if flat(me, *x, *z) <= THERE {
+                    self.end(Journey::Arrived);
+                    return None;
+                }
+                Some(Waypoint {
+                    x: *x,
+                    z: *z,
                     y: None,
                 })
             }
@@ -814,6 +847,15 @@ impl Behaviour for Travel {
                 // place cannot be stood on (`obot_nav::find_path`), and
                 // the character is as near as the ground lets.
                 let short = self.trip_to.is_some_and(|to| flat(me, to.x, to.z) > THERE);
+                if short && matches!(goal, Goal::Dungeon { .. }) {
+                    // A partial dungeon path ends at a walk-in. EnteredWorld
+                    // drops the old route and resumes from the new position.
+                    let since = *self.portal_wait.get_or_insert(now);
+                    if self.refused || now.saturating_sub(since) >= TELEPORT_WAIT {
+                        self.end(Journey::NoWay);
+                    }
+                    return None;
+                }
                 self.forget_way();
                 if short {
                     match self.via {
@@ -1473,6 +1515,35 @@ mod tests {
                 Found::Way(vec![self.0, to])
             }
         }
+    }
+
+    #[test]
+    fn dungeon_trip_is_bound_to_the_selected_region() {
+        let orders = Orders::new();
+        let mut travel = Travel::new(orders.clone());
+        let mut world = world_at(0., 0.);
+        let goal = Goal::Dungeon {
+            region: 32773,
+            x: -70.,
+            z: 125.,
+        };
+        orders.go(goal.clone());
+        assert_eq!(travel.decide(&world, secs(0.)), None);
+        assert_eq!(orders.journey(), Journey::Stopped);
+        world.apply(&GameEvent::EnteredWorld {
+            zone: "dungeon/32773".into(),
+            frame: "dungeon/32773".into(),
+            position: Position {
+                x: 0.,
+                y: 0.,
+                z: 0.,
+            },
+        });
+        orders.go(goal);
+        assert_eq!(travel.decide(&world, secs(1.)), walk(-70., 125.));
+        moved(&mut world, -70., 125.);
+        travel.decide(&world, secs(2.));
+        assert_eq!(orders.journey(), Journey::Arrived);
     }
 
     #[test]
