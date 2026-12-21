@@ -110,7 +110,7 @@ which lane its actions use:
 | Lane | For | oBot's own behaviours, by priority |
 |---|---|---|
 | `Lane::Instant` | What does not interrupt the body: potions, chat, answers, orders to pets. | `protect` 100, `party` 50, `pets` 40 |
-| `Lane::Body` | What the body does: walking, attacking, casting, picking up, talking to an NPC. | `revive` 90, `town` 30, `route` 25, `buffs` 20, `loot` 10, `hunt` 0 |
+| `Lane::Body` | What the body does: walking, attacking, casting, picking up, talking to an NPC. | `revive` 90, `town` 30, `route` 25, `buffs` 20, `hunt` 10, `loot` 0 |
 
 Within a lane the behaviour with the highest priority is asked first, and
 the first that acts or holds ends the lane for that step. A plugin with

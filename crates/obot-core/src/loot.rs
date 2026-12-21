@@ -7,8 +7,9 @@
 //!   it. The server says when the reservation ends.
 //! - The character must stand close to the item to pick it up, and the
 //!   server refuses from further away.
-//! - Many drops lie only a few seconds, so loot goes before the next fight:
-//!   this behaviour's priority is above [`crate::hunt::Hunt`]'s.
+//!
+//! Hunting takes priority, including while waiting for a blow. Between
+//! fights a hunt sharing our orders can allow one pickup without walking.
 //!
 //! Through a client ([`LinkKind::walks_into_reach`]) the pick-up is asked
 //! at once: the client's own pick-up walks to the item first, as a
@@ -73,6 +74,7 @@ pub struct Loot {
 impl Loot {
     /// Apply the active named area's pickup circle as well as the personal limit.
     pub fn following(mut self, orders: crate::Orders) -> Self {
+        orders.register_picker();
         self.orders = Some(orders);
         self
     }
@@ -197,6 +199,11 @@ impl PickArea {
     }
 }
 
+pub(crate) fn at_feet(here: Position, e: &Entity) -> bool {
+    e.kind == EntityKind::GroundItem
+        && flat_distance(here, e.position).hypot(here.y - e.position.y) <= REACH
+}
+
 fn flat_distance(a: Position, b: Position) -> f32 {
     (a.x - b.x).hypot(a.z - b.z)
 }
@@ -211,7 +218,7 @@ impl Behaviour for Loot {
     }
 
     fn priority(&self) -> i32 {
-        10
+        0
     }
 
     fn holds_lane(&self) -> bool {
@@ -249,6 +256,12 @@ impl Behaviour for Loot {
             return None;
         }
         let area = PickArea::active(world, self.orders.as_ref());
+        let quick = self.orders.as_ref().is_some_and(|o| o.take_pick(now));
+        if quick {
+            // An old walk must never decide this turn. Use the normal
+            // ownership, pet, radius and item filters for the new choice.
+            self.forget_target();
+        }
         if let Some(id) = self.target {
             if !world
                 .entity(id)
@@ -265,14 +278,22 @@ impl Behaviour for Loot {
         if self.target.is_none() {
             let nearest = world
                 .entities()
+                .filter(|e| !quick || at_feet(here, e))
                 .filter(|e| self.wanted(e, me, here, &area))
                 .min_by(|a, b| {
                     flat_distance(here, a.position).total_cmp(&flat_distance(here, b.position))
                 })?;
+            if quick {
+                self.asked_at = Some(now);
+                self.walked = true;
+            }
             self.target = Some(nearest.id);
             self.since = Some(now);
         }
         let id = self.target?;
+        if quick {
+            return Some(Action::PickUp(id));
+        }
         let at = world.entity(id)?.position;
         let reaches = world.link().is_some_and(LinkKind::walks_into_reach);
         if reaches {

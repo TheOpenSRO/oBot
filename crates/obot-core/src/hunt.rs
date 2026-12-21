@@ -259,6 +259,7 @@ pub struct Hunt {
     // the number of distinct strengths.
     interrupted: Vec<EntityId>,
     target: Option<EntityId>,
+    target_died: bool,
     /// The point last walked to for this target.
     walked_to: Option<Position>,
     /// When the last attack was asked for this target.
@@ -625,6 +626,7 @@ impl Hunt {
 
     fn forget_target(&mut self) {
         self.target = None;
+        self.target_died = false;
         self.walked_to = None;
         self.walked_at = None;
         self.asked_at = None;
@@ -845,7 +847,7 @@ impl Behaviour for Hunt {
     }
 
     fn priority(&self) -> i32 {
-        0
+        10
     }
 
     fn holds_lane(&self) -> bool {
@@ -871,6 +873,9 @@ impl Behaviour for Hunt {
                 self.too_far_at = None;
             }
             GameEvent::EntityDied { id } | GameEvent::EntityGone { id } => {
+                if self.target == Some(*id) && matches!(event, GameEvent::EntityDied { .. }) {
+                    self.target_died = true;
+                }
                 self.interrupted.retain(|other| other != id);
             }
             GameEvent::Struck { by, .. } => {
@@ -1003,6 +1008,7 @@ impl Behaviour for Hunt {
             self.guard_until = Some(now + ARRIVAL_GUARD);
         }
         let me = world.position()?;
+        let finished = self.target_died && (self.landed || self.landed_at.is_some());
         if let Some(id) = self.target {
             if !world.entity(id).is_some_and(|e| e.alive) {
                 self.forget_target();
@@ -1132,6 +1138,15 @@ impl Behaviour for Hunt {
             }
         }
         if self.target.is_none() {
+            // Defending and resuming an interrupted fight always go first.
+            // Offer just this turn, with no wait for an item to appear.
+            if finished
+                && self.orders.as_ref().is_some_and(|orders| {
+                    world.entities().any(|e| crate::loot::at_feet(me, e)) && orders.offer_pick(now)
+                })
+            {
+                return None;
+            }
             match self.nearest(world, me, None) {
                 Some(id) => {
                     self.target = Some(id);

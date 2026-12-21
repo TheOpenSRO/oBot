@@ -165,6 +165,8 @@ impl Journey {
 
 #[derive(Debug, Default)]
 struct Desk {
+    picker: bool,
+    quick_pick: Option<Duration>,
     /// The monster list can arrive before the character's first level.
     awaiting_level: bool,
     /// An order not taken yet: a goal, or none to stop.
@@ -195,6 +197,22 @@ impl Orders {
     /// A desk with no order.
     pub fn new() -> Self {
         Orders::default()
+    }
+
+    pub(crate) fn register_picker(&self) {
+        self.0.borrow_mut().picker = true;
+    }
+
+    // A hunt can offer one turn to the picker between fights. A plugin
+    // using that turn must not leave a pending order for a later step.
+    pub(crate) fn offer_pick(&self, now: Duration) -> bool {
+        let mut desk = self.0.borrow_mut();
+        desk.quick_pick = desk.picker.then_some(now);
+        desk.picker
+    }
+
+    pub(crate) fn take_pick(&self, now: Duration) -> bool {
+        self.0.borrow_mut().quick_pick.take() == Some(now)
     }
 
     pub(crate) fn await_level(&self, waiting: bool) {

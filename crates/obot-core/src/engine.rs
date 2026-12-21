@@ -234,6 +234,102 @@ mod tests {
         bot
     }
 
+    fn hunting_with_drops() -> Bot<LoopbackLink> {
+        let mut bot = in_world();
+        bot.world.set_link(crate::link::LinkKind::Embedded);
+        let orders = crate::Orders::new();
+        bot.add_behaviour(Box::new(crate::Loot::new().following(orders.clone())));
+        bot.add_behaviour(Box::new(crate::Hunt::any().following(orders)));
+        bot.start();
+        bot.step(Duration::ZERO).unwrap();
+        bot
+    }
+
+    fn drop_at(bot: &mut Bot<LoopbackLink>, raw: i64, dx: f32) -> EntityId {
+        let id = EntityId::ground_item(raw);
+        bot.link_mut().push_event(GameEvent::EntityAppeared {
+            id,
+            kind: EntityKind::GroundItem,
+            position: Position {
+                x: START.x + dx,
+                ..START
+            },
+        });
+        bot.link_mut().push_event(GameEvent::EntityItem {
+            id,
+            item: crate::world::GroundItem {
+                item_id: 1,
+                quantity: 1,
+                gold: true,
+                owner: None,
+            },
+        });
+        id
+    }
+
+    fn monster(bot: &mut Bot<LoopbackLink>, raw: i64) -> EntityId {
+        let id = EntityId::monster(raw);
+        bot.link_mut().push_event(GameEvent::EntityAppeared {
+            id,
+            kind: EntityKind::Monster,
+            position: START,
+        });
+        id
+    }
+
+    #[test]
+    fn hunting_preempts_a_pickup_and_ignores_fresh_drops_during_a_fight() {
+        let mut bot = hunting_with_drops();
+        let far = drop_at(&mut bot, 1, 40.);
+        let step = |bot: &mut Bot<LoopbackLink>, s| bot.step(Duration::from_secs(s)).unwrap().sent;
+        assert_eq!(step(&mut bot, 10)[0].1, Action::PickUp(far));
+        let first = monster(&mut bot, 1);
+        assert_eq!(step(&mut bot, 11)[0].1, Action::Attack(first));
+        bot.link_mut().push_event(GameEvent::AttackLanded {
+            target: first,
+            damage: 5,
+            critical: false,
+        });
+        let near = drop_at(&mut bot, 2, 3.);
+        assert!(step(&mut bot, 12).is_empty());
+        let second = monster(&mut bot, 2);
+        bot.link_mut()
+            .push_event(GameEvent::EntityDied { id: first });
+        assert_eq!(step(&mut bot, 13)[0].1, Action::PickUp(near));
+        // No reply to the pickup. Another drop cannot delay the next fight.
+        drop_at(&mut bot, 3, 1.);
+        assert_eq!(step(&mut bot, 14)[0].1, Action::Attack(second));
+    }
+
+    #[test]
+    fn hunting_never_detours_between_targets_and_resumes_loot_when_clear() {
+        let mut bot = hunting_with_drops();
+        let far = drop_at(&mut bot, 1, 40.);
+        let first = monster(&mut bot, 1);
+        assert_eq!(
+            bot.step(Duration::from_secs(10)).unwrap().sent[0].1,
+            Action::Attack(first)
+        );
+        let second = monster(&mut bot, 2);
+        bot.link_mut().push_event(GameEvent::AttackLanded {
+            target: first,
+            damage: 1,
+            critical: false,
+        });
+        bot.link_mut()
+            .push_event(GameEvent::EntityDied { id: first });
+        assert_eq!(
+            bot.step(Duration::from_secs(11)).unwrap().sent[0].1,
+            Action::Attack(second)
+        );
+        bot.link_mut()
+            .push_event(GameEvent::EntityGone { id: second });
+        assert_eq!(
+            bot.step(Duration::from_secs(12)).unwrap().sent[0].1,
+            Action::PickUp(far)
+        );
+    }
+
     /// Proposes nothing and holds its lane, or not.
     struct Holder(bool);
 

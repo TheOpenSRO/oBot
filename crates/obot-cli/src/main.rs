@@ -578,6 +578,7 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
         }
         bot.add_behaviour(Box::new(buffs));
     }
+    let orders = obot_core::Orders::new();
     if let Some(name) = &args.hunt {
         let mut hunt = if name.eq_ignore_ascii_case("any") {
             Hunt::any()
@@ -595,14 +596,14 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
         if let Some((x, z, radius)) = args.area {
             hunt = hunt.within(Position { x, y: 0.0, z }, radius);
         }
-        bot.add_behaviour(Box::new(hunt));
+        bot.add_behaviour(Box::new(hunt.following(orders.clone())));
     }
     if args.loot {
         let mut loot = Loot::new().skipping(args.loot_skip.iter().copied());
         if args.loot_gold_only {
             loot = loot.gold_only();
         }
-        bot.add_behaviour(Box::new(loot));
+        bot.add_behaviour(Box::new(loot.following(orders)));
     }
     if let (Some(percent), Some((hp, mp))) = (args.potions, potion_ids) {
         bot.add_behaviour(Box::new(
