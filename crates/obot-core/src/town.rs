@@ -578,7 +578,13 @@ impl Town {
                 Wait::Sale(item) => {
                     self.unsold.insert(item);
                 }
-                Wait::Open(npc) => self.no_store.push(npc),
+                Wait::Open(npc) => {
+                    self.no_store.push(npc);
+                    // The store may open yet, and a character with an NPC
+                    // open can use no item. The game takes the end after
+                    // the open, so it closes that one too.
+                    return self.ask(Wait::Close, Action::CloseNpc, now);
+                }
                 Wait::Buy(_) | Wait::Repair | Wait::Scroll | Wait::Close => {}
             }
             self.waiting = None;
@@ -918,8 +924,10 @@ mod tests {
         assert_eq!(town.decide(&world, secs(30.4)), open(72));
         // An answer that does not come is a no as well.
         assert_eq!(town.decide(&world, secs(35.3)), None);
+        assert_eq!(town.decide(&world, secs(35.5)), Some(Action::CloseNpc));
+        tell(&mut world, &mut town, GameEvent::NpcClosed);
         // Nobody is left to ask, but another may come into view yet.
-        assert_eq!(town.decide(&world, secs(35.5)), None);
+        assert_eq!(town.decide(&world, secs(35.6)), None);
         tell(&mut world, &mut town, npc(73, 50.0));
         assert_eq!(town.decide(&world, secs(36.0)), open(73));
         tell(&mut world, &mut town, opened(73));
@@ -1026,6 +1034,22 @@ mod tests {
             tell(&mut world, &mut town, no_store(raw));
         }
         assert_eq!(town.decide(&world, secs(30.3)), SALE);
+    }
+
+    #[test]
+    fn an_open_that_is_not_answered_is_ended() {
+        let (mut world, mut town) = in_town(shopper());
+        tell(&mut world, &mut town, npc(71, 20.0));
+        town.decide(&world, secs(30.1));
+        assert_eq!(town.decide(&world, secs(30.2)), open(71));
+        assert_eq!(town.decide(&world, secs(35.1)), None);
+        assert_eq!(town.decide(&world, secs(35.3)), Some(Action::CloseNpc));
+        // The late answer opens nothing for it, and the NPC is not asked again.
+        tell(&mut world, &mut town, opened(71));
+        assert_eq!(town.decide(&world, secs(35.4)), None);
+        tell(&mut world, &mut town, GameEvent::NpcClosed);
+        tell(&mut world, &mut town, npc(72, 30.0));
+        assert_eq!(town.decide(&world, secs(35.5)), open(72));
     }
 
     #[test]
