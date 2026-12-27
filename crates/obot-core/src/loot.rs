@@ -46,12 +46,23 @@ const SAME_POINT: f32 = crate::route::SENT_OFF;
 /// How long to try for one item before leaving it.
 pub const GIVE_UP: Duration = Duration::from_secs(20);
 
+/// How long to try for one item while the character stands in one place,
+/// through a client that walks to it: it does not get there. oBot's own.
+pub const STAND_GIVE_UP: Duration = Duration::from_secs(6);
+
+/// How far from where it stood the character must be to have moved. oBot's
+/// own.
+const STOOD: f32 = 20.0;
+
 /// The looting behaviour. See the module text.
 #[derive(Debug, Default)]
 pub struct Loot {
     target: Option<EntityId>,
     /// When this target was taken.
     since: Option<Duration>,
+    /// Where the character stands while it goes for this target, since when,
+    /// and when that was last looked at: a fight in between starts it anew.
+    stood: Option<(Position, Duration, Duration)>,
     /// Whether the walk to it was asked.
     walked: bool,
     /// When that walk was asked.
@@ -119,6 +130,7 @@ impl Loot {
     fn forget_target(&mut self) {
         self.target = None;
         self.since = None;
+        self.stood = None;
         self.walked = false;
         self.walked_at = None;
         self.asked_at = None;
@@ -273,6 +285,19 @@ impl Behaviour for Loot {
                 .is_some_and(|since| now.saturating_sub(since) >= GIVE_UP)
             {
                 self.leave(id);
+            } else if world.link().is_some_and(LinkKind::walks_into_reach) {
+                match self.stood {
+                    Some((at, since, seen))
+                        if flat_distance(at, here) <= STOOD && now.saturating_sub(seen) < RETRY =>
+                    {
+                        if now.saturating_sub(since) >= STAND_GIVE_UP {
+                            self.leave(id);
+                        } else {
+                            self.stood = Some((at, since, now));
+                        }
+                    }
+                    _ => self.stood = Some((here, now, now)),
+                }
             }
         }
         if self.target.is_none() {
@@ -758,5 +783,26 @@ mod tests {
         });
         drop_item(&mut nameless, 1, 5.0, 0.0, Some(42));
         assert_eq!(Loot::new().decide(&nameless, secs(0.0)), None);
+    }
+
+    #[test]
+    fn through_a_client_an_item_it_only_stands_before_is_soon_left() {
+        let mut world = world_at(0.0, 0.0);
+        world.set_link(LinkKind::Embedded);
+        let item = drop_item(&mut world, 1, 60.0, 0.0, None);
+        let mut loot = Loot::new();
+        let mut left = None;
+        for tenth in 0..120 {
+            let now = Duration::from_millis(tenth * 100);
+            loot.decide(&world, now);
+            if left.is_none() && loot.left.contains(&item) {
+                left = Some(now);
+            }
+        }
+        let left = left.expect("the item is left");
+        assert!(
+            left >= STAND_GIVE_UP && left < STAND_GIVE_UP + RETRY,
+            "{left:?}"
+        );
     }
 }

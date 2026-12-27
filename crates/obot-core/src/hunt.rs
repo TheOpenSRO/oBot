@@ -141,6 +141,23 @@ pub const UNREACHABLE_MEMORY: Duration = Duration::from_secs(60);
 /// choice.
 pub const NO_BLOW_GIVE_UP: Duration = Duration::from_secs(20);
 
+/// How long the character may stand in one place with a target, with no blow
+/// landing and none from the target, before the way to it is looked for again
+/// from where the character really stands. Through a client the walk into
+/// reach is a straight one and ends at the first wall, and asking again only
+/// meets the same wall; the client may also hold a walk back and not say so.
+/// oBot's own choice.
+pub const STAND_REPLAN: Duration = Duration::from_secs(3);
+
+/// How long it may stand so before the target is left for another. oBot's
+/// own choice.
+pub const STAND_GIVE_UP: Duration = Duration::from_secs(6);
+
+/// How far from where it stood the character must be to have moved: more
+/// than the reckoning of a walk that ends at once at a wall adds. oBot's own
+/// choice.
+const STOOD: f32 = 20.0;
+
 /// How far a monster may move from the end of the way found to it before a
 /// way is looked for again.
 const REPLAN: f32 = 15.0;
@@ -199,6 +216,12 @@ pub const COOLING: Duration = Duration::from_secs(2);
 /// The refusals after which a skill is worth another try: OpenSRO's words
 /// for a skill that is not ready and for a cost the character cannot pay.
 const WAIT_REFUSALS: [&str; 3] = ["skill on cooldown", "not enough mana", "not enough health"];
+
+/// How the server's refusal begins when a unique takes no blow from a
+/// character of this build, whose strength or intelligence is the lower
+/// (OpenSRO's `server/internal/session/uniquebuild.go`). It holds for as long
+/// as the monster lives, so the monster is left alone, whatever it does.
+const BARRED: &str = "This unique requires ";
 
 /// The refusals after which a skill is set aside: the character does not
 /// have it, or cannot use it as it is equipped or as it is asked. The
@@ -391,6 +414,12 @@ pub struct Hunt {
     /// Since when the target is fought for: from its choice, or from the
     /// end of the walk to it.
     target_since: Option<Duration>,
+    /// Where the character stands while it has the target, and since when.
+    stood: Option<(Position, Duration)>,
+    /// The way was looked for again from there.
+    replanned: bool,
+    /// The monsters that take no blow from this character ([`BARRED`]).
+    barred: BTreeSet<EntityId>,
     /// The server found the target too far: heard, and when it was
     /// noticed.
     too_far_heard: bool,
@@ -745,6 +774,8 @@ impl Hunt {
         self.target_way = None;
         self.target_looking = None;
         self.target_since = None;
+        self.stood = None;
+        self.replanned = false;
         self.too_far_heard = false;
         self.too_far_at = None;
     }
@@ -897,7 +928,7 @@ impl Hunt {
         };
         world
             .entities()
-            .filter(|e| self.wanted(e) && Some(e.id) != but)
+            .filter(|e| self.wanted(e) && Some(e.id) != but && !self.barred.contains(&e.id))
             .min_by(|a, b| {
                 later(a)
                     .cmp(&later(b))
@@ -987,9 +1018,12 @@ impl Behaviour for Hunt {
                     self.target_died = true;
                 }
                 self.interrupted.retain(|other| other != id);
+                if matches!(event, GameEvent::EntityDied { .. }) {
+                    self.barred.remove(id);
+                }
             }
             GameEvent::Struck { by, .. } => {
-                if !self.struck_now.contains(by) {
+                if !self.struck_now.contains(by) && !self.barred.contains(by) {
                     self.struck_now.push(*by);
                 }
             }
@@ -1008,6 +1042,17 @@ impl Behaviour for Hunt {
                     // the fight is asked for again.
                     self.landed = false;
                     self.landed_at = None;
+                }
+            }
+            GameEvent::AttackRefused { reason, target } if reason.starts_with(BARRED) => {
+                if let Some(id) = target.or(self.target) {
+                    self.barred.insert(id);
+                    self.struck.remove(&id);
+                    self.struck_now.retain(|other| *other != id);
+                    self.interrupted.retain(|other| *other != id);
+                    if self.target == Some(id) {
+                        self.forget_target();
+                    }
                 }
             }
             GameEvent::AttackRefused { reason, target } => {
@@ -1064,6 +1109,7 @@ impl Behaviour for Hunt {
                 self.taken_now.clear();
                 self.taken.clear();
                 self.unreachable.clear();
+                self.barred.clear();
                 self.arrived = true;
                 // Put somewhere else: a way home found before leads from
                 // where the character no longer is.
@@ -1080,6 +1126,7 @@ impl Behaviour for Hunt {
                 self.taken_now.clear();
                 self.taken.clear();
                 self.unreachable.clear();
+                self.barred.clear();
             }
             _ => {}
         }
@@ -1305,6 +1352,36 @@ impl Behaviour for Hunt {
             self.out_of_reach(id, now);
             return None;
         }
+        // Through a client the attack is asked at once: the client walks
+        // the character into reach, as it does for a player's click, and a
+        // walk of the hunt's own first would end short of the monster's body
+        // and leave the character standing there.
+        let reaches = world.link().is_some_and(LinkKind::walks_into_reach);
+        // That walk may end at a wall, and nothing tells of it but the
+        // character standing there.
+        let guarded = self.guard_until.is_some_and(|until| now < until);
+        if !reaches || engaged || strikes || guarded {
+            self.stood = None;
+        } else {
+            match self.stood {
+                Some((at, since)) if flat_distance(at, me) <= STOOD => {
+                    let stands = now.saturating_sub(since);
+                    if stands >= STAND_GIVE_UP {
+                        self.out_of_reach(id, now);
+                        return None;
+                    }
+                    if stands >= STAND_REPLAN && !self.replanned {
+                        self.replanned = true;
+                        self.target_way = None;
+                        self.target_looking = None;
+                    }
+                }
+                _ => {
+                    self.stood = Some((me, now));
+                    self.replanned = false;
+                }
+            }
+        }
         if !engaged && !strikes {
             if let Some(finder) = self.finder.clone() {
                 match self.way_to_target(world, &finder, me, point, now) {
@@ -1318,11 +1395,6 @@ impl Behaviour for Hunt {
                 }
             }
         }
-        // Through a client the attack is asked at once: the client walks
-        // the character into reach, as it does for a player's click, and a
-        // walk of the hunt's own first would end short of the monster's body
-        // and leave the character standing there.
-        let reaches = world.link().is_some_and(LinkKind::walks_into_reach);
         if !engaged
             && !reaches
             && self
@@ -3034,6 +3106,125 @@ mod tests {
         hunt.decide(&world, secs(21.0));
         hunt.decide(&world, secs(21.1));
         assert_eq!(hunt.target(), Some(stuck));
+    }
+
+    #[test]
+    fn through_a_client_it_soon_leaves_a_monster_it_only_stands_before() {
+        let mut world = world_at(0.0, 0.0);
+        world.set_link(LinkKind::Embedded);
+        world.apply(&GameEvent::Speed(50.0));
+        let behind = monster(&mut world, 1, "Wolf", 60.0, 0.0);
+        let other = monster(&mut world, 2, "Wolf", -90.0, 0.0);
+        let mut hunt = Hunt::any();
+        let mut left = None;
+        for tenth in 0..100 {
+            let now = secs(tenth as f32 / 10.0);
+            world.advance(now);
+            if hunt.decide(&world, now) == Some(Action::Attack(behind)) {
+                // The client sets out and meets the wall at once.
+                let here = at(0.0, 0.0);
+                world.apply(&GameEvent::SelfMoving {
+                    from: here,
+                    to: at(50.0, 0.0),
+                });
+                world.apply(&GameEvent::SelfMoved { position: here });
+            }
+            if left.is_none() && hunt.target() == Some(other) {
+                left = Some(now);
+            }
+        }
+        let left = left.expect("the monster is left");
+        assert!(
+            left >= STAND_GIVE_UP && left < STAND_GIVE_UP + secs(1.0),
+            "{left:?}"
+        );
+
+        // One it walks toward for longer than that is not left.
+        let mut world = world_at(0.0, 0.0);
+        world.set_link(LinkKind::Embedded);
+        world.apply(&GameEvent::Speed(20.0));
+        let far = monster(&mut world, 1, "Wolf", 250.0, 0.0);
+        let mut hunt = Hunt::any();
+        for tenth in 0..100 {
+            let now = secs(tenth as f32 / 10.0);
+            world.advance(now);
+            if hunt.decide(&world, now) == Some(Action::Attack(far)) {
+                world.apply(&GameEvent::SelfMoving {
+                    from: world.position().unwrap(),
+                    to: at(250.0, 0.0),
+                });
+            }
+            assert_eq!(hunt.target(), Some(far), "at {now:?}");
+        }
+    }
+
+    #[test]
+    fn standing_at_a_wall_it_looks_for_the_way_again_from_there() {
+        let mut world = world_at(0.0, 0.0);
+        world.set_link(LinkKind::Embedded);
+        let wolf = monster(&mut world, 1, "Wolf", 60.0, 0.0);
+        let corner = Waypoint {
+            x: 0.0,
+            z: 40.0,
+            y: None,
+        };
+        let (finder, _) = around(corner, Vec::new());
+        let mut hunt = Hunt::any().finding(finder);
+        assert!(matches!(
+            hunt.decide(&world, secs(0.0)),
+            Some(Action::MoveTo(_))
+        ));
+        // Past the bend, as far as it knows: the attack is asked.
+        world.apply(&GameEvent::SelfMoved {
+            position: at(0.0, 40.0),
+        });
+        assert_eq!(hunt.decide(&world, secs(1.0)), Some(Action::Attack(wolf)));
+        // It stands short of where it was taken to be: the way is walked
+        // again from there before the monster is given up.
+        world.apply(&GameEvent::SelfMoved {
+            position: at(0.0, 25.0),
+        });
+        let mut again = None;
+        for tenth in 11..69 {
+            let now = secs(tenth as f32 / 10.0);
+            if let Some(Action::MoveTo(to)) = hunt.decide(&world, now) {
+                assert!((to.x, to.z) == (0.0, 40.0), "{to:?}");
+                again.get_or_insert(now);
+            }
+        }
+        let again = again.expect("the way is walked again");
+        assert!(again >= STAND_REPLAN && again < STAND_GIVE_UP, "{again:?}");
+    }
+
+    #[test]
+    fn a_unique_that_takes_no_blow_from_the_character_is_left_though_it_strikes() {
+        let mut world = world_at(0.0, 0.0);
+        let unique = monster(&mut world, 1, "Isyutaru", 3.0, 0.0);
+        let wolf = monster(&mut world, 2, "Wolf", 30.0, 0.0);
+        let mut hunt = Hunt::any();
+        let strike = GameEvent::Struck {
+            by: unique,
+            damage: 3,
+        };
+        hunt.on_event(&world, &strike);
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(hunt.target(), Some(unique));
+        hunt.on_event(
+            &world,
+            &GameEvent::AttackRefused {
+                target: Some(unique),
+                reason: "This unique requires INT at least as high as STR.".to_owned(),
+            },
+        );
+        for second in 1..90 {
+            hunt.on_event(&world, &strike);
+            hunt.decide(&world, secs(second as f32));
+            assert_ne!(hunt.target(), Some(unique), "at {second}");
+        }
+        assert!(!hunt.barred.contains(&wolf));
+        world.apply(&GameEvent::EntityDied { id: unique });
+        hunt.on_event(&world, &GameEvent::EntityDied { id: unique });
+        assert!(hunt.barred.is_empty());
     }
 
     /// A finder that tells where it was asked ahead to.
