@@ -17,6 +17,7 @@ const COL_ID: usize = 1;
 const COL_GROUP: usize = 2;
 const COL_CODE_NAME: usize = 3;
 const COL_LEVEL: usize = 7;
+const COL_ACTIVITY: usize = 8;
 const COL_REUSE_DELAY: usize = 14;
 const COL_RANGE: usize = 21;
 const COL_TARGET_REQUIRED: usize = 22;
@@ -27,6 +28,15 @@ const COL_CONSUME_MP: usize = 53;
 /// The skill's name, as a key of the skill-name table (`UI_SkillName`, an
 /// `SN_SKILL_*` key: OpenSRO's client, `ui/hud/hud_panels.gd`).
 const COL_NAME: usize = 62;
+/// The kind of action, just before the row's parameter words
+/// (`skillparam.ParamBlockColumn`).
+const COL_ACTION_KIND: usize = 68;
+/// The parameter words an imbue starts with: how long it lasts, a code and
+/// its value, then the code of a blow's damage. The codes are the letters
+/// `dura` and `att` as a number.
+const COL_PARAMS: usize = 69;
+const PARAM_DURATION: u32 = 1_685_418_593;
+const PARAM_DAMAGE: u32 = 6_386_804;
 /// The exporter takes a row for a skill only when it reaches past this
 /// column.
 const COL_LAST: usize = 62;
@@ -56,6 +66,12 @@ pub struct SkillRow {
     pub learn_sp: u32,
     /// The mana a use costs.
     pub mana: u32,
+    /// Whether the skill is an imbue: it leaves a buff that adds damage to
+    /// the character's own blows for a while. OpenSRO's server takes a row
+    /// for one when it is of action kind 3, of activity 1, and has the
+    /// parameter of a blow's damage (`server/internal/session/skillimbue.go`,
+    /// `isImbueRow`).
+    pub imbue: bool,
     /// The key of the skill's name in the skill-name table
     /// ([`crate::SKILL_NAMES`]).
     pub name_key: String,
@@ -79,6 +95,18 @@ fn number(cols: &[String], col: usize) -> Option<u32> {
         return None;
     }
     u32::try_from(tables::to_int(text)).ok()
+}
+
+/// Whether a row is an imbue's: see [`SkillRow::imbue`]. Every row of the
+/// game's table that has the damage parameter with that kind and activity
+/// has it right after the duration, which is where it is looked for; a
+/// word further on could be some parameter's value.
+fn is_imbue(cols: &[String]) -> bool {
+    let word = |at| number(cols, at);
+    word(COL_ACTION_KIND) == Some(3)
+        && word(COL_ACTIVITY) == Some(1)
+        && word(COL_PARAMS) == Some(PARAM_DURATION)
+        && word(COL_PARAMS + 2) == Some(PARAM_DAMAGE)
 }
 
 impl SkillTable {
@@ -127,6 +155,7 @@ impl SkillTable {
             mastery_level: number(cols, COL_MASTERY_LEVEL)?,
             learn_sp: number(cols, COL_LEARN_SP)?,
             mana: number(cols, COL_CONSUME_MP)?,
+            imbue: is_imbue(cols),
             name_key: tables::strip(cols.get(COL_NAME)?).to_owned(),
         })
     }
@@ -175,9 +204,9 @@ mod tests {
         out
     }
 
-    /// A skill row of 70 columns, all "0" but the ones given.
+    /// A skill row of 80 columns, all "0" but the ones given.
     fn row(set: &[(usize, &str)]) -> String {
-        let mut cols = vec!["0"; 70];
+        let mut cols = vec!["0"; 80];
         for (col, value) in set {
             cols[*col] = value;
         }
@@ -225,6 +254,7 @@ mod tests {
                 mastery_level: 12,
                 learn_sp: 15,
                 mana: 98,
+                imbue: false,
                 name_key: "0".to_owned(),
             })
         );
@@ -232,6 +262,38 @@ mod tests {
         assert_eq!((plain.reuse_ms, plain.mana, plain.range), (0, 0, 0));
         assert!(!plain.target_required);
         assert_eq!(table.iter().map(|r| r.id).collect::<Vec<_>>(), [31, 32]);
+    }
+
+    #[test]
+    fn tells_an_imbue_by_its_kind_and_its_damage() {
+        let duration = PARAM_DURATION.to_string();
+        let damage = PARAM_DAMAGE.to_string();
+        let imbue = [
+            (COL_CODE_NAME, "SKILL_TEST_IMBUE"),
+            (COL_ACTIVITY, "1"),
+            (COL_ACTION_KIND, "3"),
+            (COL_PARAMS, duration.as_str()),
+            (COL_PARAMS + 1, "15000"),
+            (COL_PARAMS + 2, damage.as_str()),
+        ];
+        let with = |id: &'static str, change: (usize, &'static str)| {
+            let mut cols = imbue.to_vec();
+            cols.push((COL_ID, id));
+            cols.push(change);
+            row(&cols)
+        };
+        let text = [
+            with("51", (COL_REUSE_DELAY, "15000")),
+            // A buff without the damage; a blow; a passive skill.
+            with("52", (COL_PARAMS + 2, "7")),
+            with("53", (COL_ACTION_KIND, "2")),
+            with("54", (COL_ACTIVITY, "0")),
+        ]
+        .join("\r\n");
+        let mut table = SkillTable::new();
+        table.add_part("part", &utf16(&text)).unwrap();
+        let found: Vec<(u32, bool)> = table.iter().map(|r| (r.id, r.imbue)).collect();
+        assert_eq!(found, [(51, true), (52, false), (53, false), (54, false)]);
     }
 
     #[test]

@@ -57,7 +57,7 @@ out: OpenSRO supports the bot directly.
 
 ## Attack and skills
 
-- [ ] Skill list per monster type, in order, and imbue (**Built** ordered attack lists by monster rank, with a shared cooldown and a general fallback. Imbue remains open.)
+- [x] Skill list per monster type, in order, and imbue (**Built** ordered attack lists by monster rank, with a shared cooldown and a general fallback. **Imbue:** cast in a fight before the blow and again when it has ended, one at a time, whichever list names it.)
 - [x] Monster preferences by type and name, skip lists and weaker attackers first. A clientless session on a test server preferred a giant or a named party monster, switched when a normal monster struck and then returned to its first target. Separate runs checked the default behavior and skip priority.
 - [x] Kill-steal switch: `hunt.leave_taken`, on by default, leaves a monster another player is fighting (it struck them, or they used a skill on it); live with two characters on a lane server
 - [x] Protect the whole party while hunting or wait for attacks on one named member. Tested with two characters on an isolated server through the clientless link.

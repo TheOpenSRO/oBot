@@ -15,6 +15,7 @@ use crate::host::Embedded;
 pub struct OBotEmbedded {
     host: Option<Embedded>,
     error: String,
+    packs: Vec<String>,
 }
 
 #[godot_api]
@@ -68,6 +69,16 @@ impl OBotEmbedded {
         }
     }
 
+    /// What the client lays over its game files, for the next `start`: the
+    /// paths of its packs (`.pk3`, `.zip` or `.pk2`) and of its folder of
+    /// loose files, each over the ones before it. With them the bot reads
+    /// the tables the game shows. `media` and `data` can then be `.pk3`
+    /// files too.
+    #[func]
+    fn set_packs(&mut self, packs: PackedStringArray) {
+        self.packs = packs.as_slice().iter().map(GString::to_string).collect();
+    }
+
     /// Makes the bot, stopped. `profile` is the profile's text, `arrival`
     /// the payload of the bridge's ARRIVAL message, `media` and `data` the
     /// paths of the client's `Media.pk2` and `Data.pk2` (empty for none).
@@ -89,6 +100,7 @@ impl OBotEmbedded {
             arrival.as_slice(),
             media.as_deref(),
             data.as_deref(),
+            &self.packs,
         ) {
             Ok(host) => {
                 self.host = Some(host);

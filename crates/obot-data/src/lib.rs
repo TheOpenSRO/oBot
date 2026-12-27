@@ -11,6 +11,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+mod layers;
+use layers::Layers;
+
 pub mod skills;
 pub use skills::{SkillRow, SkillTable, SKILL_INDEX};
 
@@ -36,15 +39,27 @@ const FIRST_LANGUAGE_COL: usize = 3;
 /// the first row of a key; column 8 when it holds Latin text that is not
 /// "0", else the first such column after it, else the first from column 3.
 /// A row with none is left out.
+///
+/// A newer archive's rows hold a number between the flag and the key, and
+/// every later column is one further on: such a row is one whose column 1
+/// is a number and whose column 2 is a key, `SN_` and more (measured on
+/// the tables of one player's archive and of a pack made for it).
 pub fn name_table(file: &str, data: &[u8]) -> Result<BTreeMap<String, String>, DataError> {
     let usable = |text: &str| {
         let text = text.trim();
         !text.is_empty() && text != "0" && text.chars().any(|c| c.is_ascii_alphabetic())
     };
     let mut out = BTreeMap::new();
-    for cols in rows(file, data)? {
+    for mut cols in rows(file, data)? {
         if cols.len() < 2 || tables::strip(&cols[0]) != "1" {
             continue;
+        }
+        let numbered = tables::is_valid_int(tables::strip(&cols[1]))
+            && cols
+                .get(2)
+                .is_some_and(|key| tables::strip(key).starts_with("SN_"));
+        if numbered {
+            cols.remove(1);
         }
         let key = tables::strip(&cols[1]);
         if key.is_empty() || out.contains_key(key) {
@@ -62,8 +77,6 @@ pub fn name_table(file: &str, data: &[u8]) -> Result<BTreeMap<String, String>, D
     }
     Ok(out)
 }
-
-use opensro_native::core::pk2::Archive;
 
 /// The name table of objects: monsters, NPCs, places.
 pub const OBJECT_NAMES: &str = "textdata_object.txt";
@@ -380,72 +393,57 @@ pub fn index_names(file: &str, data: &[u8]) -> Result<Vec<String>, DataError> {
 /// One of the player's own archives, read file by file: the `Data.pk2`
 /// and the `Map.pk2` that hold the game's map.
 pub struct GameFiles {
-    archive: Archive,
+    layers: Layers,
 }
 
 impl GameFiles {
     /// Opens the archive at `path`.
     pub fn open(path: &str) -> Result<Self, DataError> {
-        Archive::open(path)
-            .map(|archive| GameFiles { archive })
-            .map_err(DataError::Open)
+        Self::open_with(path, &[])
+    }
+
+    /// Opens the archive at `path` under the player's `packs`: see
+    /// [`Media::open_with`].
+    pub fn open_with(path: &str, packs: &[String]) -> Result<Self, DataError> {
+        Layers::open(path, packs).map(|layers| GameFiles { layers })
     }
 
     /// The bytes of the file at `path` inside the archive; `None` when
     /// the archive has no such file.
     pub fn file(&self, path: &str) -> Result<Option<Vec<u8>>, DataError> {
-        let Some(entry) = self.archive.find(path).filter(|entry| !entry.is_dir) else {
-            return Ok(None);
-        };
-        self.archive
-            .read(entry.offset, entry.size)
-            .map(Some)
-            .map_err(|e| DataError::Read {
-                file: path.to_owned(),
-                why: e.to_string(),
-            })
+        self.layers.file(path)
     }
 }
 
 /// The game's tables, in the player's own `Media.pk2`.
 pub struct Media {
-    archive: Archive,
+    layers: Layers,
 }
 
 impl Media {
     /// Opens the archive at `path`.
     pub fn open(path: &str) -> Result<Self, DataError> {
-        Archive::open(path)
-            .map(|archive| Media { archive })
-            .map_err(DataError::Open)
+        Self::open_with(path, &[])
+    }
+
+    /// Opens the archive at `path` under the player's `packs`, each a
+    /// `.pk3`, `.zip` or `.pk2`, or a folder of loose files: a file is
+    /// read from the last of them that has it, and from the archive when
+    /// none has, as OpenSRO's client reads it. A pack that cannot be
+    /// opened is left out ([`Media::problems`]).
+    pub fn open_with(path: &str, packs: &[String]) -> Result<Self, DataError> {
+        Layers::open(path, packs).map(|layers| Media { layers })
+    }
+
+    /// The packs that could not be opened, and why.
+    pub fn problems(&self) -> &[String] {
+        self.layers.problems()
     }
 
     /// The bytes of one text table, by its file name.
     pub fn text_table(&self, name: &str) -> Result<Vec<u8>, DataError> {
         let path = format!("{TEXTDATA_DIR}\\{name}");
-        let entry = self
-            .archive
-            .find(&path)
-            .filter(|entry| !entry.is_dir)
-            .ok_or_else(|| DataError::Missing(path.clone()))?;
-        let data = self
-            .archive
-            .read(entry.offset, entry.size)
-            .map_err(|e| DataError::Read {
-                file: path.clone(),
-                why: e.to_string(),
-            })?;
-        if data.len() as u64 != entry.size {
-            return Err(DataError::Read {
-                file: path,
-                why: format!(
-                    "the archive ends {} byte(s) into a file of {}",
-                    data.len(),
-                    entry.size
-                ),
-            });
-        }
-        Ok(data)
+        self.layers.file(&path)?.ok_or(DataError::Missing(path))
     }
 
     /// The object table: the index file's part files, in the index's order.
@@ -635,6 +633,12 @@ mod tests {
             "1\tSN_E\t\t\t\t\t\t\t0",
         ]
         .join("\r\n");
+        // The same rows with a number before the key.
+        let numbered = text.replace("\tSN_", "\t7790\tSN_");
+        assert_eq!(
+            name_table("t", &utf16(&numbered)).unwrap(),
+            name_table("t", &utf16(&text)).unwrap()
+        );
         let names = name_table("t", &utf16(&text)).unwrap();
         assert_eq!(names.get("SN_A").map(String::as_str), Some("Bloody Strike"));
         assert_eq!(names.get("SN_B").map(String::as_str), Some("Wind Cut"));
@@ -796,6 +800,61 @@ mod tests {
         assert_eq!(err, DataError::Missing(format!("{TEXTDATA_DIR}\\gone.txt")));
         let empty = TempArchive::new(&[], false);
         assert!(matches!(empty.open().objects(), Err(DataError::Missing(_))));
+    }
+
+    #[test]
+    fn a_pack_goes_before_the_archive_and_a_later_pack_before_an_earlier() {
+        use opensro_native::core::pk3::synth::{build, Item};
+        let dir = std::env::temp_dir().join(format!("obot-data-test-{}-packs", std::process::id()));
+        let loose = dir.join("custom/Server_dep/silkroad/TextData");
+        std::fs::create_dir_all(&loose).unwrap();
+        let table = |name: &str| format!("{TEXTDATA_DIR}/{name}").replace('\\', "/");
+        let pack = |name: &str, files: &[(&str, &[u8])], deflate: bool| {
+            let items: Vec<Item> = files
+                .iter()
+                .map(|(file, data)| Item::new(&table(file), data, deflate))
+                .collect();
+            let path = dir.join(name);
+            std::fs::write(&path, build(&items, false)).unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let base = TempArchive::new(
+            &[
+                ("a.txt", b"base a".to_vec()),
+                ("b.txt", b"base b".to_vec()),
+                ("c.txt", b"base c".to_vec()),
+                ("d.txt", b"base d".to_vec()),
+            ],
+            true,
+        );
+        std::fs::write(loose.join("D.TXT"), b"loose d").unwrap();
+        let packs = [
+            pack("one.pk3", &[("b.txt", b"one b"), ("c.txt", b"one c")], true),
+            dir.join("gone.pk3").to_str().unwrap().to_owned(),
+            pack(
+                "two.zip",
+                &[("c.txt", b"two c"), ("e.txt", b"two e")],
+                false,
+            ),
+            dir.join("custom").to_str().unwrap().to_owned(),
+        ];
+        let media = Media::open_with(base.0.to_str().unwrap(), &packs).unwrap();
+        let read = |name: &str| {
+            media
+                .text_table(name)
+                .map(|d| String::from_utf8(d).unwrap())
+        };
+        assert_eq!(read("a.txt").unwrap(), "base a");
+        assert_eq!(read("b.txt").unwrap(), "one b");
+        assert_eq!(read("c.txt").unwrap(), "two c");
+        assert_eq!(read("d.txt").unwrap(), "loose d");
+        assert_eq!(read("e.txt").unwrap(), "two e");
+        assert!(matches!(read("f.txt"), Err(DataError::Missing(_))));
+        assert_eq!(media.problems().len(), 1, "{:?}", media.problems());
+        assert!(media.problems()[0].contains("gone.pk3"));
+        // Nothing outside the folder is reachable.
+        assert!(!matches!(media.layers.file("..\\one.pk3"), Ok(Some(_))));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

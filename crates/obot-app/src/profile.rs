@@ -206,6 +206,11 @@ pub struct Game {
     /// The path of `Map.pk2`, which lists the map's objects. Without it
     /// the list inside `Data.pk2` is used.
     pub map: Option<String>,
+    /// The packs that lie over them, of which a later one goes before an
+    /// earlier one, as in OpenSRO's client: each a `.pk3`, `.zip` or
+    /// `.pk2`, or a folder of loose files.
+    #[serde(default)]
+    pub packs: Vec<String>,
 }
 
 /// Hunting.

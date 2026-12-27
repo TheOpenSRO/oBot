@@ -25,11 +25,11 @@ pub struct MapFiles {
 
 impl MapFiles {
     /// Opens the `Data.pk2` at `data` and, when given, the `Map.pk2` at
-    /// `map`.
-    pub fn open(data: &str, map: Option<&str>) -> Result<Self, String> {
-        let data = GameFiles::open(data).map_err(|e| e.to_string())?;
+    /// `map`, each under the player's `packs`.
+    pub fn open(data: &str, map: Option<&str>, packs: &[String]) -> Result<Self, String> {
+        let data = GameFiles::open_with(data, packs).map_err(|e| e.to_string())?;
         let listed = match map {
-            Some(map) => GameFiles::open(map)
+            Some(map) => GameFiles::open_with(map, packs)
                 .and_then(|map| map.file("object.ifo"))
                 .map_err(|e| e.to_string())?,
             None => data

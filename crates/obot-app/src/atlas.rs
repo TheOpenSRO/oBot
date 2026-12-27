@@ -236,6 +236,7 @@ mod tests {
             z,
         };
         Tables {
+            problems: Vec::new(),
             gates: Default::default(),
             objects,
             items: ObjectTable::new(),

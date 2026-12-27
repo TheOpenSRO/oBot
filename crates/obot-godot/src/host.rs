@@ -98,6 +98,8 @@ pub struct Embedded {
     skill_list: BTreeMap<i64, (String, u32)>,
     /// The known skills last told in the lines.
     skills_told: Vec<i64>,
+    /// The skills the profile names, by the ids they stand for.
+    skills_named: Vec<(String, Vec<i64>)>,
     /// Where orders to go somewhere are given, once the bot is made.
     desk: Option<obot_app::Desk>,
 }
@@ -113,16 +115,22 @@ impl Embedded {
     /// the client is logged in and says who plays. `arrival` is the
     /// payload of the bridge's ARRIVAL message, the character as the
     /// client has it. `media` and `data` are the paths of the client's own
-    /// `Media.pk2` and `Data.pk2`, used when the profile names none.
+    /// `Media.pk2` and `Data.pk2`, used when the profile names none, and
+    /// `packs` what the client lays over them, the later over the earlier,
+    /// used when the profile names no pack.
     pub fn start(
         profile: &str,
         arrival: &[u8],
         media: Option<&str>,
         data: Option<&str>,
+        packs: &[String],
     ) -> Result<Embedded, String> {
         let arrival = Arrival::decode(arrival)
             .map_err(|e| format!("the client's word of the character could not be read: {e}"))?;
-        let profile = Profile::parse_embedded(profile, &arrival.name, media, data)?;
+        let mut profile = Profile::parse_embedded(profile, &arrival.name, media, data)?;
+        if profile.game.packs.is_empty() {
+            profile.game.packs = packs.to_vec();
+        }
         let lines = Lines::default();
         let wires = Arc::new(Mutex::new(Wires::default()));
         let link = ClientlessLink::embedded(&arrival, Box::new(MemoryPipe(Arc::clone(&wires))))
@@ -153,6 +161,7 @@ impl Embedded {
             stats: Stats::default(),
             skill_list: BTreeMap::new(),
             skills_told: Vec::new(),
+            skills_named: Vec::new(),
             desk: None,
         })
     }
@@ -183,6 +192,7 @@ impl Embedded {
             return Err("the bot was made twice".to_owned());
         };
         self.skill_list = prepared.skill_list();
+        self.skills_named = std::mem::take(&mut prepared.skills);
         self.desk = Some(prepared.desk());
         let mut bot = prepared.bot(*link);
         bot.add_behaviour(self.stats.behaviour());
@@ -226,6 +236,23 @@ impl Embedded {
             // The skills, as a profile can name them, when they change.
             let known: Vec<i64> = bot.world().skills().collect();
             if known != self.skills_told {
+                // Another character's profile names skills this one lacks:
+                // it is said, since nothing else shows for it.
+                let lacks = |known: &[i64]| -> Vec<&str> {
+                    let missing = |ids: &[i64]| !ids.iter().any(|id| known.contains(id));
+                    let named = self.skills_named.iter();
+                    named
+                        .filter(|(_, ids)| missing(ids))
+                        .map(|(name, _)| name.as_str())
+                        .collect()
+                };
+                let missing = lacks(&known);
+                if !missing.is_empty() && missing != lacks(&self.skills_told) {
+                    self.lines.say(format!(
+                        "the character has not learned {}: the bot does without",
+                        missing.join(", ")
+                    ));
+                }
                 self.skills_told = known;
                 if let Some(line) = skills_line(&self.skills()) {
                     self.lines.say(line);
@@ -526,7 +553,7 @@ mod tests {
 
     #[test]
     fn asks_the_client_for_what_a_program_beside_it_asks() {
-        let mut bot = Embedded::start("[hunt]\n\n[loot]\n", &arrival("Bo"), None, None)
+        let mut bot = Embedded::start("[hunt]\n\n[loot]\n", &arrival("Bo"), None, None, &[])
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(!bot.running());
         // No orders to go somewhere before the bot is made.
@@ -593,11 +620,11 @@ mod tests {
     #[test]
     fn a_profile_for_a_program_is_not_the_games() {
         let with_server = "[server]\ncharacter = \"Bo\"\n";
-        let Err(why) = Embedded::start(with_server, &arrival("Bo"), None, None) else {
+        let Err(why) = Embedded::start(with_server, &arrival("Bo"), None, None, &[]) else {
             panic!("started");
         };
         assert!(why.contains("[server]"), "{why}");
-        let Err(why) = Embedded::start("", &[1, 2], None, None) else {
+        let Err(why) = Embedded::start("", &[1, 2], None, None, &[]) else {
             panic!("started");
         };
         assert!(why.contains("could not be read"), "{why}");
@@ -605,7 +632,7 @@ mod tests {
 
     #[test]
     fn game_files_that_cannot_be_read_end_the_bot_at_a_step() {
-        let mut bot = Embedded::start("", &arrival("Bo"), Some("/no/such/Media.pk2"), None)
+        let mut bot = Embedded::start("", &arrival("Bo"), Some("/no/such/Media.pk2"), None, &[])
             .unwrap_or_else(|e| panic!("{e}"));
         // Asked to run before it is ready, it remembers.
         bot.set_running(true);

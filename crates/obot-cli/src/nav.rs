@@ -36,7 +36,7 @@ pub(crate) fn nav(args: &[String]) -> Result<(), String> {
     let (Some(data), Some(frame), Some(from), Some(to)) = (data, frame, from, to) else {
         return Err("nav needs --data, --frame, --from and --to".to_owned());
     };
-    let files = MapFiles::open(&data, map.as_deref())?;
+    let files = MapFiles::open(&data, map.as_deref(), &[])?;
     println!(
         "your game files list {} kind(s) of object on the map",
         files.object_kinds()

@@ -26,6 +26,20 @@
 //! skill from a refused attack by the server's words, which is a reading of
 //! its own: the result does not name the skill.
 //!
+//! Imbues are given to it apart from the skills. An imbue is a short buff
+//! that adds damage to the character's own blows. From OpenSRO's server
+//! code (`skillimbue.go`, `skill.go`, `buffs.go`):
+//!
+//! - It works on plain swings and on skills, for as long as it lasts, and
+//!   only one runs at a time: another is refused meanwhile.
+//! - It needs no target, and casting it ends the server's own swinging, so
+//!   the fight has to be asked for again after it.
+//!
+//! So an imbue is cast only at a monster that is being fought or is close,
+//! never on the way to a far one or with none about; the first of them
+//! that is ready, when no imbue runs; and the next request of the fight
+//! waits for its answer.
+//!
 //! - A blow reaches when the distance on the ground is within the two
 //!   bodies' radii and the weapon's range, with 2 units to spare; a player
 //!   character's radius is 4 (`server/internal/combat/reach.go`).
@@ -48,7 +62,7 @@ use crate::place;
 use crate::route::{Finder, Found, Leg, Trip, Waypoint, WAY_PATIENCE};
 use crate::travel::{Goal, Journey, Orders};
 use crate::world::{Entity, EntityId, EntityKind, Position, World};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A monster can hit multiple members in one attack. Keep the victims
 /// separately so that one leaving the party cannot erase another's hit.
@@ -146,6 +160,12 @@ pub const TAKEN_MEMORY: Duration = Duration::from_secs(10);
 /// character's radius of 4 and the 2 units the server allows.
 pub const NEAR: f32 = 6.0;
 
+/// How close a monster is before an imbue is cast for it: with blows
+/// landing it is cast whatever the distance. An imbue of the game's table
+/// lasts 15 seconds, and a character walks this far in about two. oBot's
+/// own choice.
+pub const IMBUE_NEAR: f32 = 100.0;
+
 /// How long after an arrival in the world nothing can be attacked.
 pub const ARRIVAL_GUARD: Duration = Duration::from_secs(6);
 
@@ -234,6 +254,39 @@ struct SkillSlot {
     higher: Vec<i64>,
 }
 
+impl SkillSlot {
+    /// Takes in what was heard about the skill since the last decision.
+    fn settle(&mut self, now: Duration) {
+        match self.news.take() {
+            Some(SkillNews::Used) => self.ready_at = now + self.reuse.unwrap_or(RETRY),
+            Some(SkillNews::Wait(left)) => {
+                self.ready_at = self.ready_at.max(now + left.unwrap_or(COOLING));
+            }
+            None => {}
+        }
+    }
+
+    /// Whether the skill can be asked for: the character knows it and none
+    /// of its higher levels, it is taken to be ready, and it can be paid.
+    fn ready(&self, world: &World, now: Duration) -> bool {
+        !self.set_aside
+            && now >= self.ready_at
+            && world.knows_skill(self.id)
+            && !self.higher.iter().any(|h| world.knows_skill(*h))
+            && self
+                .mana
+                .is_none_or(|cost| world.mana().is_none_or(|m| m.current >= cost))
+    }
+}
+
+/// An imbue the behaviour was given.
+#[derive(Debug)]
+struct Imbue {
+    slot: SkillSlot,
+    /// Only for monsters of these ranks; for any when there is none.
+    ranks: Vec<u8>,
+}
+
 /// How far a monster's point may be from the point last walked to before
 /// the walk is asked again, in world units.
 const SAME_POINT: f32 = 1.0;
@@ -274,6 +327,19 @@ pub struct Hunt {
     by_rank: BTreeMap<u8, Vec<usize>>,
     /// The skill last asked for and not heard about since.
     asked_skill: Option<i64>,
+    /// The imbues, the preferred first.
+    imbues: Vec<Imbue>,
+    /// Every skill of the game that is an imbue: while one runs on the
+    /// character none is cast.
+    imbue_ids: BTreeSet<i64>,
+    /// When an imbue was asked for, until it is answered.
+    imbue_asked_at: Option<Duration>,
+    /// An imbue was answered since the last decision, and whether it took
+    /// effect.
+    imbue_answer: Option<bool>,
+    /// An imbue took effect and ended the server's swinging: the fight is
+    /// asked for again, though blows landed a moment ago.
+    swing_again: bool,
     /// When the last walk was asked.
     walked_at: Option<Duration>,
     /// The character arrived in the world since the last decision.
@@ -466,7 +532,8 @@ impl Hunt {
     /// `Learn` adds the level and keeps the ones before it.)
     pub fn same_skill(mut self, levels: &[i64]) -> Self {
         for (i, id) in levels.iter().enumerate() {
-            for slot in self.skills.iter_mut().filter(|s| s.id == *id) {
+            let imbues = self.imbues.iter_mut().map(|imbue| &mut imbue.slot);
+            for slot in self.skills.iter_mut().chain(imbues).filter(|s| s.id == *id) {
                 slot.higher = levels[..i].to_vec();
             }
         }
@@ -479,6 +546,40 @@ impl Hunt {
         for slot in self.skills.iter_mut().filter(|s| s.id == id) {
             slot.mana = Some(mana);
         }
+        self
+    }
+
+    /// Adds an imbue to keep running during a fight, after the ones
+    /// already added; for monsters of these ranks only, or for any when
+    /// none is given. `reuse` and `mana` as for a skill. See the module
+    /// text.
+    pub fn with_imbue(
+        mut self,
+        id: i64,
+        reuse: Option<Duration>,
+        mana: Option<u32>,
+        ranks: &[u8],
+    ) -> Self {
+        self.imbue_ids.insert(id);
+        self.imbues.push(Imbue {
+            slot: SkillSlot {
+                id,
+                reuse,
+                ready_at: Duration::ZERO,
+                set_aside: false,
+                news: None,
+                mana,
+                higher: Vec::new(),
+            },
+            ranks: ranks.to_vec(),
+        });
+        self
+    }
+
+    /// Tells which skills of the game are imbues, so that one the player
+    /// cast is seen too.
+    pub fn knowing_imbues(mut self, ids: impl IntoIterator<Item = i64>) -> Self {
+        self.imbue_ids.extend(ids);
         self
     }
 
@@ -606,17 +707,26 @@ impl Hunt {
 
     /// Takes in what was heard about the skills since the last decision.
     fn settle_skills(&mut self, now: Duration) {
-        for slot in &mut self.skills {
-            match slot.news.take() {
-                Some(SkillNews::Used) => {
-                    slot.ready_at = now + slot.reuse.unwrap_or(RETRY);
-                }
-                Some(SkillNews::Wait(left)) => {
-                    slot.ready_at = slot.ready_at.max(now + left.unwrap_or(COOLING));
-                }
-                None => {}
-            }
+        let imbues = self.imbues.iter_mut().map(|imbue| &mut imbue.slot);
+        for slot in self.skills.iter_mut().chain(imbues) {
+            slot.settle(now);
         }
+    }
+
+    /// The imbue to cast now for a monster of this rank, when none runs.
+    fn imbue(&mut self, world: &World, rank: Option<u8>, now: Duration) -> Option<Action> {
+        if world.buffs().any(|b| self.imbue_ids.contains(&b.skill)) {
+            return None;
+        }
+        let imbue = self.imbues.iter_mut().find(|imbue| {
+            (imbue.ranks.is_empty() || rank.is_some_and(|r| imbue.ranks.contains(&r)))
+                && imbue.slot.ready(world, now)
+        })?;
+        imbue.slot.ready_at = now + RETRY;
+        self.imbue_asked_at = Some(now);
+        Some(Action::CastSkill {
+            skill: imbue.slot.id,
+        })
     }
 
     /// The monster being hunted now.
@@ -887,15 +997,17 @@ impl Behaviour for Hunt {
                 if self.asked_skill == Some(*skill) {
                     self.asked_skill = None;
                 }
-                match self.skills.iter_mut().find(|s| s.id == *skill) {
-                    Some(slot) => slot.news = Some(SkillNews::Used),
+                if let Some(slot) = self.skills.iter_mut().find(|s| s.id == *skill) {
+                    slot.news = Some(SkillNews::Used);
+                } else if let Some(imbue) = self.imbues.iter_mut().find(|i| i.slot.id == *skill) {
+                    imbue.slot.news = Some(SkillNews::Used);
+                    self.imbue_answer = Some(true);
+                } else {
                     // A skill that is not this behaviour's, a buff for one:
                     // the server's own swinging may have ended with it, so
                     // the fight is asked for again.
-                    None => {
-                        self.landed = false;
-                        self.landed_at = None;
-                    }
+                    self.landed = false;
+                    self.landed_at = None;
                 }
             }
             GameEvent::AttackRefused { reason, target } => {
@@ -927,7 +1039,16 @@ impl Behaviour for Hunt {
                 if self.asked_skill == Some(*skill) {
                     self.asked_skill = None;
                 }
-                if let Some(slot) = self.skills.iter_mut().find(|s| s.id == *skill) {
+                let imbues = self.imbues.iter_mut().map(|imbue| &mut imbue.slot);
+                if self.imbue_ids.contains(skill) {
+                    self.imbue_answer = Some(false);
+                }
+                if let Some(slot) = self
+                    .skills
+                    .iter_mut()
+                    .chain(imbues)
+                    .find(|s| s.id == *skill)
+                {
                     if DROP_REFUSALS.contains(&reason.as_str()) {
                         slot.set_aside = true;
                     } else {
@@ -1262,6 +1383,30 @@ impl Behaviour for Hunt {
                 return None;
             }
         }
+        // The imbue goes before the blow it is for, and the fight waits for
+        // its answer: the server's swinging has ended with it.
+        match self.imbue_answer.take() {
+            Some(took_effect) => {
+                self.imbue_asked_at = None;
+                if took_effect {
+                    self.asked_at = None;
+                    self.swing_again = true;
+                }
+            }
+            None if self
+                .imbue_asked_at
+                .is_some_and(|at| now.saturating_sub(at) < RETRY) =>
+            {
+                return None;
+            }
+            None => self.imbue_asked_at = None,
+        }
+        let target = world.entity(id)?;
+        if engaged || strikes || flat_distance(me, target.position) <= IMBUE_NEAR {
+            if let Some(cast) = self.imbue(world, target.rank, now) {
+                return Some(cast);
+            }
+        }
         if self
             .asked_at
             .is_some_and(|at| now.saturating_sub(at) < RETRY)
@@ -1282,18 +1427,15 @@ impl Behaviour for Hunt {
             .rank
             .and_then(|rank| self.by_rank.get(&rank))
             .unwrap_or(&self.general);
-        if let Some(index) = order.iter().copied().find(|&i| {
-            let s = &self.skills[i];
-            !s.set_aside
-                && now >= s.ready_at
-                && world.knows_skill(s.id)
-                && !s.higher.iter().any(|h| world.knows_skill(*h))
-                && s.mana
-                    .is_none_or(|cost| world.mana().is_none_or(|m| m.current >= cost))
-        }) {
+        if let Some(index) = order
+            .iter()
+            .copied()
+            .find(|&i| self.skills[i].ready(world, now))
+        {
             // Until the server answers, the skill is not asked again.
             let slot = &mut self.skills[index];
             slot.ready_at = now + RETRY;
+            self.swing_again = false;
             self.asked_at = Some(now);
             self.asked_skill = Some(slot.id);
             return Some(Action::UseSkill {
@@ -1301,7 +1443,7 @@ impl Behaviour for Hunt {
                 target: id,
             });
         }
-        if engaged {
+        if engaged && !std::mem::take(&mut self.swing_again) {
             return None;
         }
         self.asked_at = Some(now);
@@ -1833,6 +1975,148 @@ mod tests {
         }
         assert!(!asked.is_empty(), "{asked:?}");
         assert!(asked.iter().all(|(t, s)| *s == 3 && *t >= 52), "{asked:?}");
+    }
+
+    fn started(world: &mut World, skill: i64, token: u32) {
+        world.apply(&GameEvent::BuffStarted {
+            owner: world.me().unwrap(),
+            skill,
+            token,
+            remaining: Some(Duration::from_secs(15)),
+        });
+    }
+
+    fn ended(world: &mut World, token: u32) {
+        world.apply(&GameEvent::BuffEnded {
+            owner: world.me().unwrap(),
+            tokens: vec![token],
+        });
+    }
+
+    #[test]
+    fn an_imbue_goes_before_the_blow_and_again_when_it_ends() {
+        let mut world = world_at(0.0, 0.0);
+        world.apply(&GameEvent::SelfId(EntityId::object(42)));
+        let wolf = monster(&mut world, 1, "Wolf", 3.0, 0.0);
+        knowing(&mut world, &[3, 7, 8]);
+        let reuse = Some(Duration::from_secs(15));
+        let mut hunt = Hunt::any()
+            .with_skill(3, Some(Duration::from_secs(4)))
+            // 9 is not known; 7 before 8.
+            .with_imbue(9, reuse, None, &[])
+            .with_imbue(7, reuse, None, &[])
+            .with_imbue(8, reuse, None, &[]);
+        let blow = Some(Action::UseSkill {
+            skill: 3,
+            target: wolf,
+        });
+        let cast = |skill| Some(Action::CastSkill { skill });
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(hunt.decide(&world, secs(0.1)), cast(7));
+        // The blow waits for the answer, and then for nothing.
+        assert_eq!(hunt.decide(&world, secs(0.2)), None);
+        hunt.on_event(&world, &GameEvent::SkillUsed { skill: 7 });
+        started(&mut world, 7, 1);
+        assert_eq!(hunt.decide(&world, secs(0.3)), blow);
+        hunt.on_event(&world, &GameEvent::SkillUsed { skill: 3 });
+        land(&mut hunt, &world, wolf);
+        // It runs: neither it nor the other is cast.
+        for tenth in 4..150 {
+            if tenth % 20 == 0 {
+                land(&mut hunt, &world, wolf);
+            }
+            let asked = hunt.decide(&world, secs(tenth as f32 / 10.0));
+            assert!(asked.is_none() || asked == blow, "{tenth}: {asked:?}");
+            if asked.is_some() {
+                hunt.on_event(&world, &GameEvent::SkillUsed { skill: 3 });
+            }
+        }
+        // It ended a little before its re-use is over: the other steps in,
+        // in the middle of the fight, and the fight is asked for again.
+        ended(&mut world, 1);
+        assert_eq!(hunt.decide(&world, secs(15.0)), cast(8));
+        hunt.on_event(&world, &GameEvent::SkillUsed { skill: 8 });
+        started(&mut world, 8, 2);
+        assert!(matches!(
+            hunt.decide(&world, secs(15.1)),
+            Some(Action::UseSkill { .. } | Action::Attack(_))
+        ));
+    }
+
+    #[test]
+    fn an_imbue_is_not_cast_for_a_far_monster_or_while_another_runs() {
+        let mut world = world_at(0.0, 0.0);
+        world.apply(&GameEvent::SelfId(EntityId::object(42)));
+        world.set_link(LinkKind::Embedded);
+        let wolf = monster(&mut world, 1, "Wolf", 400.0, 0.0);
+        knowing(&mut world, &[7]);
+        // The player cast 70, an imbue this behaviour was not given.
+        started(&mut world, 70, 1);
+        let mut hunt = Hunt::any()
+            .with_imbue(7, None, None, &[])
+            .knowing_imbues([7, 70]);
+        // Far: the attack, which the client walks to.
+        assert_eq!(hunt.decide(&world, secs(0.0)), Some(Action::Attack(wolf)));
+        land(&mut hunt, &world, wolf);
+        assert_eq!(hunt.decide(&world, secs(1.5)), None);
+        ended(&mut world, 1);
+        // Blows land from afar, as with a bow.
+        assert_eq!(
+            hunt.decide(&world, secs(1.6)),
+            Some(Action::CastSkill { skill: 7 })
+        );
+        // Refused: the fight goes on, and it is left alone a while.
+        hunt.on_event(
+            &world,
+            &GameEvent::SkillRefused {
+                skill: 7,
+                reason: "not enough mana".to_owned(),
+            },
+        );
+        assert_eq!(hunt.decide(&world, secs(1.7)), None);
+        land(&mut hunt, &world, wolf);
+        assert_eq!(hunt.decide(&world, secs(3.0)), None);
+        assert_eq!(
+            hunt.decide(&world, secs(3.8)),
+            Some(Action::CastSkill { skill: 7 })
+        );
+    }
+
+    #[test]
+    fn an_imbue_without_an_answer_does_not_stop_the_fight() {
+        let mut world = world_at(0.0, 0.0);
+        let wolf = monster(&mut world, 1, "Wolf", 3.0, 0.0);
+        knowing(&mut world, &[7]);
+        let reuse = Some(Duration::from_secs(15));
+        let mut hunt = Hunt::any().with_imbue(7, reuse, None, &[]);
+        hunt.decide(&world, secs(0.0));
+        assert_eq!(
+            hunt.decide(&world, secs(0.1)),
+            Some(Action::CastSkill { skill: 7 })
+        );
+        hunt.on_event(&world, &GameEvent::SkillUsed { skill: 7 });
+        // Taken, though no buff of it is told: not cast again until its
+        // re-use is over, and the monster is attacked.
+        assert_eq!(hunt.decide(&world, secs(0.2)), Some(Action::Attack(wolf)));
+        for tenth in 13..150 {
+            let asked = hunt.decide(&world, secs(tenth as f32 / 10.0));
+            assert!(!matches!(asked, Some(Action::CastSkill { .. })), "{tenth}");
+        }
+    }
+
+    #[test]
+    fn an_imbue_for_a_rank_is_cast_for_that_rank() {
+        let mut world = world_at(0.0, 0.0);
+        ranked(&mut world, 1, 4, false);
+        knowing(&mut world, &[7, 8]);
+        let mut hunt = Hunt::any()
+            .with_imbue(7, None, None, &[3])
+            .with_imbue(8, None, None, &[4]);
+        let asked: Vec<_> = (0..5)
+            .filter_map(|i| hunt.decide(&world, secs(i as f32 / 10.0)))
+            .filter(|a| matches!(a, Action::CastSkill { .. }))
+            .collect();
+        assert_eq!(asked, [Action::CastSkill { skill: 8 }]);
     }
 
     #[test]

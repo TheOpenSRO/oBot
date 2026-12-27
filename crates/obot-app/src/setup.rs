@@ -25,6 +25,9 @@ pub struct Setup {
     pub travel: Orders,
     /// The profile's hunting areas by name.
     pub areas: Vec<obot_core::NamedArea>,
+    /// The skills the profile names that are in the game files: the name
+    /// or the id it gives, and the ids it stands for.
+    pub skills: Vec<(String, Vec<i64>)>,
 }
 
 /// The ids a skill's name stands for in the game files, every level of it,
@@ -40,6 +43,27 @@ fn skill_ids(tables: Option<&Tables>, name: &str, notes: &mut Vec<String>) -> Ve
         ));
     }
     ids
+}
+
+/// A skill as the profile gives it.
+fn skill_words(skill: &SkillRef) -> String {
+    match skill {
+        SkillRef::Id(id) => format!("skill {id}"),
+        SkillRef::Name(name) => format!("\"{name}\""),
+    }
+}
+
+/// What is told about an imbue the profile names. `hunts`: whether the
+/// profile hunts, which is when an imbue is cast.
+fn imbue_note(skill: &SkillRef, hunts: bool) -> String {
+    let name = skill_words(skill);
+    if hunts {
+        format!(
+            "{name} is an imbue: it is cast in a fight and again when it ends, one imbue at a time"
+        )
+    } else {
+        format!("{name} is an imbue, which is cast in a hunt's fights: the profile has no [hunt], so it is not cast")
+    }
 }
 
 /// Builds the behaviours of a profile. `tables` are the player's game
@@ -82,6 +106,25 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
         }
     };
 
+    // An imbue is no buff to keep up nor a blow to strike, whichever list
+    // it is in: the hunt casts it for its fights.
+    let is_imbue = |ids: &[i64]| {
+        ids.iter().any(|id| {
+            u32::try_from(*id)
+                .ok()
+                .and_then(|id| skill_table?.get(id))
+                .is_some_and(|row| row.imbue)
+        })
+    };
+    // The levels of each imbue, and the ranks of the monsters it is for.
+    let mut imbues: Vec<(Vec<i64>, &[u8])> = Vec::new();
+    let mut named: Vec<(String, Vec<i64>)> = Vec::new();
+    let mut remember = |skill: &SkillRef, ids: &[i64]| {
+        let name = skill_words(skill);
+        if !ids.is_empty() && !named.iter().any(|(known, _)| *known == name) {
+            named.push((name, ids.to_vec()));
+        }
+    };
     if !profile.buffs.skills.is_empty() {
         let mut buffs = Buffs::new();
         for skill in &profile.buffs.skills {
@@ -89,6 +132,12 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                 SkillRef::Id(id) => (vec![*id], true),
                 SkillRef::Name(name) => (skill_ids(tables, name, &mut notes), false),
             };
+            remember(skill, &ids);
+            if is_imbue(&ids) {
+                notes.push(imbue_note(skill, profile.hunt.is_some()));
+                imbues.push((ids, &[]));
+                continue;
+            }
             for id in &ids {
                 buffs = buffs.with_skill(*id);
                 if let Some((_, mana)) = facts(*id, &mut notes, tell) {
@@ -134,6 +183,18 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                 (None, Some(name)) => (skill_ids(tables, name, &mut notes), false),
                 (None, None) => (Vec::new(), false),
             };
+            let named = match (skill.id, &skill.name) {
+                (None, Some(name)) => SkillRef::Name(name.clone()),
+                (id, _) => SkillRef::Id(id.unwrap_or_default()),
+            };
+            remember(&named, &ids);
+            if is_imbue(&ids) {
+                notes.push(imbue_note(&named, true));
+                if !imbues.iter().any(|(known, _)| *known == ids) {
+                    imbues.push((ids, ranks));
+                }
+                continue;
+            }
             for &id in &ids {
                 let known = facts(id, &mut notes, tell);
                 // A reuse time in the profile goes before the files'.
@@ -147,6 +208,22 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                 }
             }
             hunt = hunt.same_skill(&ids);
+        }
+        for (ids, ranks) in &imbues {
+            for &id in ids {
+                let known = facts(id, &mut notes, false);
+                let (reuse, mana) = (known.and_then(|k| k.0), known.map(|k| k.1));
+                hunt = hunt.with_imbue(id, reuse, mana, ranks);
+            }
+            hunt = hunt.same_skill(ids);
+        }
+        if let Some(table) = skill_table {
+            hunt = hunt.knowing_imbues(
+                table
+                    .iter()
+                    .filter(|row| row.imbue)
+                    .map(|row| i64::from(row.id)),
+            );
         }
         if wanted.leave_taken {
             hunt = hunt.leaving_taken();
@@ -436,6 +513,7 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
         notes,
         travel,
         areas,
+        skills: named,
     }
 }
 
@@ -468,6 +546,8 @@ pub struct Prepared {
     tables: Option<Tables>,
     behaviours: Vec<Box<dyn Behaviour>>,
     desk: Desk,
+    /// The skills the profile names: see [`Setup::skills`].
+    pub skills: Vec<(String, Vec<i64>)>,
     /// What there is to tell the person running the bot.
     pub notes: Vec<String>,
 }
@@ -488,7 +568,8 @@ pub fn read_game_files(profile: &Profile) -> Result<GameFiles, String> {
     let mut notes = Vec::new();
     let tables = match &profile.game.media {
         Some(media) => {
-            let tables = Tables::load(media)?;
+            let tables = Tables::load(media, &profile.game.packs)?;
+            notes.extend(tables.problems.iter().cloned());
             notes.push(format!(
                 "read {} object row(s) and {} item row(s) from your game files",
                 tables.objects.len(),
@@ -501,32 +582,32 @@ pub fn read_game_files(profile: &Profile) -> Result<GameFiles, String> {
         }
         None => None,
     };
-    let map = match &profile.game.data {
-        Some(data) => match MapFiles::open(data, profile.game.map.as_deref()) {
-            Ok(mut files) => {
-                if profile.travel.teleports {
-                    if let Some(media) = profile
-                        .game
-                        .media
-                        .as_ref()
-                        .and_then(|p| obot_data::Media::open(p).ok())
-                    {
-                        files.load_portals(&media);
+    let map =
+        match &profile.game.data {
+            Some(data) => {
+                match MapFiles::open(data, profile.game.map.as_deref(), &profile.game.packs) {
+                    Ok(mut files) => {
+                        if profile.travel.teleports {
+                            if let Some(media) = profile.game.media.as_ref().and_then(|p| {
+                                obot_data::Media::open_with(p, &profile.game.packs).ok()
+                            }) {
+                                files.load_portals(&media);
+                            }
+                        }
+                        notes.push(format!(
+                            "your game files list {} kind(s) of object on the map",
+                            files.object_kinds()
+                        ));
+                        Some(files)
+                    }
+                    Err(why) => {
+                        notes.push(format!("no ways are found: {why}"));
+                        None
                     }
                 }
-                notes.push(format!(
-                    "your game files list {} kind(s) of object on the map",
-                    files.object_kinds()
-                ));
-                Some(files)
             }
-            Err(why) => {
-                notes.push(format!("no ways are found: {why}"));
-                None
-            }
-        },
-        None => None,
-    };
+            None => None,
+        };
     Ok(GameFiles { tables, map, notes })
 }
 
@@ -578,6 +659,7 @@ pub fn prepare_with(profile: &Profile, files: GameFiles) -> Result<Prepared, Str
         tables,
         behaviours,
         desk,
+        skills: setup.skills,
         notes,
     })
 }
@@ -715,6 +797,122 @@ fn attach(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_imbue_is_the_hunts_whichever_list_it_is_in() {
+        use obot_core::{Action, EntityId, EntityKind, GameEvent, LinkKind, World};
+
+        let mut skills = obot_data::SkillTable::new();
+        for (id, level, code, imbue) in [
+            (30, 1, "SKILL_STAB", false),
+            (40, 1, "SKILL_SHIELD", false),
+            (70, 1, "SKILL_ICE", true),
+            (71, 2, "SKILL_ICE", true),
+            (80, 1, "SKILL_FIRE", true),
+        ] {
+            skills.insert(obot_data::SkillRow {
+                id,
+                group: 1,
+                code_name: code.to_owned(),
+                level,
+                reuse_ms: 15000,
+                range: 0,
+                target_required: !imbue,
+                mastery: 0,
+                mastery_level: 0,
+                learn_sp: 0,
+                mana: 0,
+                imbue,
+                name_key: String::new(),
+            });
+        }
+        let tables = Tables {
+            problems: Vec::new(),
+            gates: Default::default(),
+            objects: obot_data::ObjectTable::new(),
+            items: obot_data::ObjectTable::new(),
+            skills: Some(skills),
+            skills_problem: None,
+            skill_names: Default::default(),
+            places: Vec::new(),
+            object_names: Default::default(),
+        };
+        // What the behaviours ask first, in order, of a character with a
+        // monster beside it; each cast is answered as the game does.
+        let first = |text: &str| {
+            let profile = Profile::parse_embedded(text, "Bo", Some("m.pk2"), None).unwrap();
+            let mut setup = behaviours(&profile, Some(&tables), None);
+            let me = EntityId::object(1);
+            let mut world = World::new();
+            world.set_link(LinkKind::Embedded);
+            let at = |x| Position { x, y: 0.0, z: 0.0 };
+            for event in [
+                GameEvent::Connected,
+                GameEvent::EnteredWorld {
+                    zone: "field".to_owned(),
+                    frame: "1/1".to_owned(),
+                    position: at(0.0),
+                },
+                GameEvent::SelfId(me),
+                GameEvent::Skills {
+                    known: vec![30, 40, 70, 71, 80],
+                    points: 0,
+                    masteries: vec![],
+                },
+                GameEvent::EntityAppeared {
+                    id: EntityId::monster(5),
+                    kind: EntityKind::Monster,
+                    position: at(5.0),
+                },
+            ] {
+                world.apply(&event);
+            }
+            let mut asked = Vec::new();
+            for tenth in 0..12 {
+                let now = Duration::from_millis(tenth * 100);
+                for i in 0..setup.behaviours.len() {
+                    let Some(action) = setup.behaviours[i].decide(&world, now) else {
+                        continue;
+                    };
+                    let used = match &action {
+                        Action::CastSkill { skill } => Some((*skill, true)),
+                        Action::UseSkill { skill, .. } => Some((*skill, false)),
+                        _ => None,
+                    };
+                    let Some((skill, buff)) = used else { continue };
+                    asked.push(skill);
+                    if buff {
+                        world.apply(&GameEvent::BuffStarted {
+                            owner: me,
+                            skill,
+                            token: skill as u32,
+                            remaining: None,
+                        });
+                    }
+                    for b in &mut setup.behaviours {
+                        b.on_event(&world, &GameEvent::SkillUsed { skill });
+                    }
+                }
+            }
+            (asked, setup.notes.join("\n"))
+        };
+        let hunt = "[hunt]\nmonsters = \"any\"\n";
+        // Among the buffs, beside a real one: the highest level known.
+        let (asked, notes) = first(&format!(
+            "{hunt}skills = [{{ name = \"SKILL_STAB\" }}]\n[buffs]\nskills = [\"SKILL_ICE\", \"SKILL_SHIELD\", \"SKILL_FIRE\"]\n"
+        ));
+        assert_eq!(asked, [40, 71, 30], "{notes}");
+        assert!(notes.contains("\"SKILL_ICE\" is an imbue"), "{notes}");
+        // Among the attack skills, after a blow in the list.
+        let (asked, _) = first(&format!(
+            "{hunt}skills = [{{ name = \"SKILL_STAB\" }}, {{ name = \"SKILL_FIRE\" }}]\n"
+        ));
+        assert_eq!(asked, [80, 30]);
+        // Without a hunt there is no fight to cast it in, and it is said.
+        let (asked, notes) = first("[buffs]\nskills = [\"SKILL_ICE\"]\n");
+        assert!(asked.is_empty(), "{asked:?}");
+        assert!(notes.contains("the profile has no [hunt]"), "{notes}");
+    }
 
     #[test]
     fn pick_radius_is_measured_in_minimap_units_for_both_pickers() {

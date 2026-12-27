@@ -470,7 +470,7 @@ fn run_login(args: &LoginArgs) -> Result<(), String> {
     let mut skill_facts: BTreeMap<i64, (Option<Duration>, u32)> = BTreeMap::new();
     let tables = match &args.media {
         Some(media) => {
-            let tables = Tables::load(media)?;
+            let tables = Tables::load(media, &[])?;
             if let Some(why) = &tables.skills_problem {
                 println!("the skill table was not read: {why}");
             }

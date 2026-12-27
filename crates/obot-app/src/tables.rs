@@ -10,6 +10,8 @@ use obot_link_clientless::spawn::RefTypes;
 /// The object and item tables of the player's own game files, as the link
 /// asks for them.
 pub struct Tables {
+    /// The packs that could not be read, and why.
+    pub problems: Vec<String>,
     /// The object table: characters, monsters, NPCs.
     pub objects: ObjectTable,
     /// The item table.
@@ -122,9 +124,10 @@ pub fn gates_of(table: &TeleportTable, places: &[SpawnPlace]) -> (Vec<GatePoint>
 }
 
 impl Tables {
-    /// Reads the tables from the `Media.pk2` at `media`.
-    pub fn load(media: &str) -> Result<Self, String> {
-        let media = Media::open(media).map_err(|e| e.to_string())?;
+    /// Reads the tables from the `Media.pk2` at `media` under the player's
+    /// `packs` ([`Media::open_with`]).
+    pub fn load(media: &str, packs: &[String]) -> Result<Self, String> {
+        let media = Media::open_with(media, packs).map_err(|e| e.to_string())?;
         let (objects, _) = media.objects().map_err(|e| e.to_string())?;
         let (items, _) = media.items().map_err(|e| e.to_string())?;
         let (skills, skills_problem) = match media.skills() {
@@ -145,6 +148,7 @@ impl Tables {
             .map(|table| gates_of(&table, &places))
             .unwrap_or_default();
         Ok(Tables {
+            problems: media.problems().to_vec(),
             objects,
             items,
             skills,
@@ -209,7 +213,8 @@ impl Tables {
     }
 
     /// The ids of every level of the skills of this name, as the game
-    /// shows it or as their code name, compared without regard to ASCII
+    /// shows it, as their code name or as the key of their name (which the
+    /// game shows when its files lack the name), compared without regard to ASCII
     /// case: the highest level first.
     pub fn skills_named(&self, name: &str) -> Vec<i64> {
         let name = name.trim();
@@ -220,6 +225,7 @@ impl Tables {
             .iter()
             .filter(|row| {
                 row.code_name.eq_ignore_ascii_case(name)
+                    || row.name_key.eq_ignore_ascii_case(name)
                     || self
                         .skill_names
                         .get(&row.name_key)
@@ -457,6 +463,7 @@ mod tests {
             items.insert(r);
         }
         let tables = Tables {
+            problems: Vec::new(),
             gates: Default::default(),
             objects: ObjectTable::new(),
             items,
@@ -496,6 +503,7 @@ mod tests {
         reverse.code_name = "ITEM_ETC_SCROLL_REVERSE_RETURN_01".to_owned();
         items.insert(reverse);
         let tables = Tables {
+            problems: Vec::new(),
             gates: Default::default(),
             objects: ObjectTable::new(),
             items,
@@ -522,6 +530,7 @@ mod tests {
             mastery_level: 0,
             learn_sp: 0,
             mana: 0,
+            imbue: false,
             name_key: key.to_owned(),
         };
         let mut skills = SkillTable::new();
@@ -530,6 +539,7 @@ mod tests {
         skills.insert(skill(12, 3, "SKILL_A_03", "SN_A"));
         skills.insert(skill(20, 1, "SKILL_B_01", "SN_B"));
         let tables = Tables {
+            problems: Vec::new(),
             gates: Default::default(),
             objects: ObjectTable::new(),
             items: ObjectTable::new(),
@@ -542,6 +552,7 @@ mod tests {
         assert_eq!(tables.skills_named("wind cut"), [12, 11, 10]);
         assert_eq!(tables.skills_named(" Wind Cut "), [12, 11, 10]);
         assert_eq!(tables.skills_named("skill_b_01"), [20]);
+        assert_eq!(tables.skills_named("SN_B"), [20]);
         assert!(tables.skills_named("Heavy Blow").is_empty());
         // A name the table lacks is the code name.
         let list = tables.skill_list();

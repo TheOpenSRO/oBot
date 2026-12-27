@@ -15,7 +15,7 @@ struct Labels {
 
 impl Labels {
     fn load(path: &str) -> Result<Self, ()> {
-        let tables = Tables::load(path).map_err(|_| ())?;
+        let tables = Tables::load(path, &[]).map_err(|_| ())?;
         let skills = tables.skill_list();
         let items = tables
             .items
