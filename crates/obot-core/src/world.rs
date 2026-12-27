@@ -375,6 +375,10 @@ pub struct World {
     berserk_orbs: Option<u8>,
 }
 
+/// No NPC farther than this stays in view: the corner of OpenSRO's window,
+/// three cells by three of 320 units (`npcworld.go`).
+const NPC_VIEW: f32 = 1000.0;
+
 impl World {
     /// An empty world: not connected, no character.
     pub fn new() -> Self {
@@ -743,8 +747,14 @@ impl World {
             } => {
                 // A new world entry (login, teleport, relog): what was in
                 // view before is gone, and so is the old frame. The server
-                // tells again of the pets that are out.
-                self.entities.clear();
+                // tells again of the pets that are out. The NPCs that are
+                // still in view after a move within the frame it does not
+                // tell again, only those that came and went.
+                let same = self.in_world && !frame.is_empty() && self.frame == *frame;
+                self.entities.retain(|_, e| {
+                    let (x, z) = (e.position.x - position.x, e.position.z - position.z);
+                    same && e.kind == EntityKind::Npc && x.hypot(z) <= NPC_VIEW
+                });
                 self.pets.clear();
                 self.in_world = true;
                 self.zone.clone_from(zone);
@@ -1199,6 +1209,38 @@ mod tests {
     }
 
     #[test]
+    fn a_move_within_the_frame_keeps_the_npcs_in_view() {
+        let mut world = World::default();
+        let enter = |frame: &str, x: f32| GameEvent::EnteredWorld {
+            zone: "town".to_owned(),
+            frame: frame.to_owned(),
+            position: at(x),
+        };
+        let shown = |raw: i64, kind: EntityKind, x: f32| GameEvent::EntityAppeared {
+            id: EntityId::object(raw),
+            kind,
+            position: at(x),
+        };
+        world.apply(&enter("1/2", 0.0));
+        world.apply(&shown(70, EntityKind::Npc, 30.0));
+        world.apply(&shown(71, EntityKind::Npc, 5000.0));
+        world.apply(&shown(72, EntityKind::Player, 30.0));
+        let has = |world: &World, raw| world.entity(EntityId::object(raw)).is_some();
+        // The town's own scroll: the server tells nothing again.
+        world.apply(&enter("1/2", 10.0));
+        assert!(has(&world, 70));
+        assert!(!has(&world, 71) && !has(&world, 72));
+        // Another frame: all of it is told again.
+        world.apply(&enter("3/4", 10.0));
+        assert!(!has(&world, 70));
+        // No frame told: nothing says that the places still hold.
+        world.apply(&enter("", 0.0));
+        world.apply(&shown(70, EntityKind::Npc, 30.0));
+        world.apply(&enter("", 0.0));
+        assert!(!has(&world, 70));
+    }
+
+    #[test]
     fn entering_the_world_sets_the_zone_and_the_frame_before_the_id() {
         let mut world = World::new();
         world.apply(&GameEvent::Connected);
@@ -1309,7 +1351,7 @@ mod tests {
         world.apply(&entered(0.0));
         world.apply(&GameEvent::EntityAppeared {
             id: EntityId::object(7),
-            kind: EntityKind::Npc,
+            kind: EntityKind::Player,
             position: at(1.0),
         });
         world.apply(&entered(500.0));
