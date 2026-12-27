@@ -445,6 +445,23 @@ pub enum GameEvent {
         /// Its id.
         id: EntityId,
     },
+    /// An NPC's store or storage was opened for the character.
+    NpcOpened {
+        /// The NPC.
+        npc: EntityId,
+        /// What it opened.
+        service: NpcService,
+    },
+    /// An NPC did not open what was asked.
+    NpcRefused {
+        /// The NPC.
+        npc: EntityId,
+        /// Why, in words.
+        reason: String,
+    },
+    /// The store or storage that was open is closed: the character asked,
+    /// or the game ended it.
+    NpcClosed,
     /// A buy was accepted. The bag and the gold are told after it.
     Bought {
         /// The item's id.
@@ -668,6 +685,17 @@ pub enum Action {
         /// The skill's id in the game's skill table.
         skill: i64,
     },
+    /// Have an NPC open its store or its storage, as a player does before
+    /// trading there. A character has one open at a time: a link closes the
+    /// one before first.
+    OpenNpc {
+        /// The NPC.
+        npc: EntityId,
+        /// What to open.
+        service: NpcService,
+    },
+    /// Close what an NPC opened.
+    CloseNpc,
     /// Buy an item at a shop, by its id in the game's item table.
     Buy {
         /// The item's id.
@@ -703,6 +731,15 @@ pub enum Action {
         /// Where the character lies, and not at its return point.
         at_present_point: bool,
     },
+}
+
+/// What an NPC can open for a character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NpcService {
+    /// Its store: buying and selling.
+    Store,
+    /// The storage: moves in and out.
+    Storage,
 }
 
 /// Why a link could not deliver an event or perform an action.

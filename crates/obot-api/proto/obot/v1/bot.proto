@@ -313,6 +313,11 @@ message ActRequest {
     EntityId pet_follow = 23;
     // Put a pet back into its item.
     EntityId pet_recall = 24;
+    // Have an NPC open its store or storage: needed before buying, selling
+    // and moving items in or out of the storage.
+    OpenNpc open_npc = 25;
+    // Close what an NPC opened.
+    CloseNpc close_npc = 26;
   }
 }
 
@@ -365,6 +370,22 @@ message CastSkill {
 message LearnSkill {
   int64 skill = 1;
 }
+
+// What an NPC can open for the character.
+enum NpcService {
+  NPC_SERVICE_UNSPECIFIED = 0;
+  // Its store: buying and selling.
+  NPC_SERVICE_STORE = 1;
+  // The storage.
+  NPC_SERVICE_STORAGE = 2;
+}
+
+message OpenNpc {
+  EntityId npc = 1;
+  NpcService service = 2;
+}
+
+message CloseNpc {}
 
 // Buy an item at a shop, by its id in the game's item table.
 message Buy {
@@ -450,6 +471,10 @@ message Event {
     ExpGained exp_gained = 46;
     // Something to tell at once.
     Alert alert = 47;
+    NpcOpened npc_opened = 48;
+    NpcRefused npc_refused = 49;
+    // The store or storage that was open is closed.
+    NpcClosed npc_closed = 50;
   }
 }
 
@@ -589,6 +614,18 @@ message ActionSent {
   string behaviour = 1;
   ActRequest action = 2;
 }
+
+message NpcOpened {
+  EntityId npc = 1;
+  NpcService service = 2;
+}
+
+message NpcRefused {
+  EntityId npc = 1;
+  string reason = 2;
+}
+
+message NpcClosed {}
 
 message Bought {
   int64 item_id = 1;

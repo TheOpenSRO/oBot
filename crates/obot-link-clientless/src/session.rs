@@ -593,6 +593,8 @@ impl ClientlessLink {
             pending_buys: VecDeque::new(),
             pending_sells: VecDeque::new(),
             pending_item_moves: VecDeque::new(),
+            npc_talk: None,
+            pending_npc_ends: VecDeque::new(),
             pending_deposits: VecDeque::new(),
             pending_withdrawals: VecDeque::new(),
             ground: BTreeMap::new(),
@@ -655,6 +657,11 @@ pub struct ClientlessLink {
     pending_sells: VecDeque<u8>,
     /// The sales and deposits asked of a client's bridge and not answered.
     pending_item_moves: VecDeque<ItemMove>,
+    /// The NPC whose store or storage is open or was asked to be.
+    npc_talk: Option<NpcTalk>,
+    /// The ends of an NPC talk asked and not answered yet: whether the
+    /// answer is told on. The end the link asks by itself is not.
+    pending_npc_ends: VecDeque<bool>,
     /// The bag slots of the deposits asked and not answered yet.
     pending_deposits: VecDeque<u8>,
     /// The storage slots of the withdrawals asked and not answered yet.
@@ -901,6 +908,8 @@ impl ClientlessLink {
         if let Some(bridge) = self.bridge.as_mut() {
             bridge.server_knows = arrival.server_knows;
         }
+        self.npc_talk = None;
+        self.pending_npc_ends.clear();
         self.max_hp = non_negative(arrival.max_hp);
         self.events.push_back(GameEvent::SelfMoved {
             position: Position {
@@ -960,6 +969,17 @@ impl ClientlessLink {
                 slot: self.pending_uses.pop_back(),
                 reason,
             }),
+            crate::town::op::NPC_OPEN => self
+                .npc_talk
+                .take_if(|talk| talk.stage != TalkStage::Open)
+                .map(|talk| GameEvent::NpcRefused {
+                    npc: EntityId::object(i64::from(talk.npc)),
+                    reason,
+                }),
+            crate::town::op::NPC_END => self
+                .pending_npc_ends
+                .pop_back()
+                .and_then(|told| told.then_some(GameEvent::NpcClosed)),
             crate::town::op::BUY => Some(GameEvent::BuyRefused {
                 item: self.pending_buys.pop_back().map(|(item, _)| item),
                 reason,
@@ -1005,6 +1025,7 @@ impl ClientlessLink {
     /// sends a server (OpenSRO's docs/protocol/bot_bridge.md). `None`: this
     /// one is the same.
     fn act_through_bridge(&mut self, action: &Action) -> Option<Result<(), LinkError>> {
+        let open_npc = self.npc_talk.as_ref().map_or(0, |talk| talk.npc);
         let bridge = self.bridge.as_mut()?;
         match action {
             // The client stops the walk where the character stands and
@@ -1055,10 +1076,10 @@ impl ClientlessLink {
                 )
             }
             // The client's own sale and deposit, as its shop and storage
-            // windows send them. No NPC is named: OpenSRO's server sells
-            // and stores without one.
+            // windows send them. With no NPC open none is named: an older
+            // server sells and stores all the same.
             Action::Sell { slot, quantity } => Some(
-                crate::town::item_sell(*slot, *quantity, 0)
+                crate::town::item_sell(*slot, *quantity, open_npc)
                     .map_err(|e| LinkError::Failed(e.to_string()))
                     .and_then(|payload| self.send(crate::town::op::ITEM_MOVE, payload))
                     .map(|()| self.pending_item_moves.push_back(ItemMove::Sell(*slot))),
@@ -1077,7 +1098,7 @@ impl ClientlessLink {
                     )));
                 }
                 Some(
-                    crate::town::item_deposit(*slot, 0, 0)
+                    crate::town::item_deposit(*slot, 0, open_npc)
                         .map_err(|e| LinkError::Failed(e.to_string()))
                         .and_then(|payload| self.send(crate::town::op::ITEM_MOVE, payload))
                         .map(|()| {
@@ -1328,6 +1349,40 @@ impl ClientlessLink {
                     (Err(reason), skill) => self
                         .events
                         .push_back(GameEvent::SkillLearnRefused { skill, reason }),
+                }
+            }
+            crate::town::op::NPC_SELECT_RESULT => {
+                let result = crate::town::decode_npc_select(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                self.on_npc_select(result)?;
+            }
+            crate::town::op::NPC_OPEN_RESULT => {
+                let result = crate::town::decode_npc_done(&frame.data)
+                    .map_err(decode_failed(frame.opcode))?;
+                // Through a client, the player's own talk is answered here
+                // too: only the one this link asked for is told on.
+                if self
+                    .npc_talk
+                    .is_some_and(|talk| talk.stage == TalkStage::Opening)
+                {
+                    match result {
+                        Ok(()) => self.npc_opened(),
+                        Err(code) => self.npc_refused(code),
+                    }
+                }
+            }
+            crate::town::op::NPC_END_RESULT => {
+                // Answers come in the order of the requests; one to nothing
+                // asked is the server's own end, or a client's player's.
+                let told = match self.pending_npc_ends.pop_front() {
+                    Some(told) => told,
+                    None => self
+                        .npc_talk
+                        .take_if(|talk| talk.stage == TalkStage::Open)
+                        .is_some(),
+                };
+                if told {
+                    self.events.push_back(GameEvent::NpcClosed);
                 }
             }
             crate::town::op::BUY_RESULT => {
@@ -1882,6 +1937,9 @@ impl ClientlessLink {
         self.list_pages.clear();
         self.group = None;
         self.attack_target = None;
+        // The server dropped the talk with an NPC at the zone change.
+        self.npc_talk = None;
+        self.pending_npc_ends.clear();
         // The way the character faces there is not in the message.
         self.heading = None;
         self.own_at = Some(Position {
@@ -1917,6 +1975,61 @@ impl ClientlessLink {
         }
         self.send(op::READY_TO_PLAY, Vec::new())?;
         self.ask_arrival_lists()
+    }
+
+    /// The answer to a select. Through a client the select is the client's,
+    /// and only its refusal says something: the open will not follow.
+    fn on_npc_select(&mut self, result: Result<u32, u16>) -> Result<(), LinkError> {
+        let Some(talk) = self.npc_talk else {
+            return Ok(());
+        };
+        match (result, talk.stage) {
+            (Ok(npc), TalkStage::Selecting) if npc == talk.npc => {
+                self.npc_talk = Some(NpcTalk {
+                    stage: TalkStage::Opening,
+                    ..talk
+                });
+                self.send(
+                    crate::town::op::NPC_OPEN,
+                    crate::town::npc_open_request(npc, talk.service),
+                )
+            }
+            (Err(code), TalkStage::Selecting | TalkStage::Opening) => {
+                self.npc_refused(code);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn npc_opened(&mut self) {
+        if let Some(talk) = &mut self.npc_talk {
+            talk.stage = TalkStage::Open;
+            self.events.push_back(GameEvent::NpcOpened {
+                npc: EntityId::object(i64::from(talk.npc)),
+                service: talk.service,
+            });
+        }
+    }
+
+    fn npc_refused(&mut self, code: u16) {
+        if let Some(talk) = self.npc_talk.take() {
+            self.events.push_back(GameEvent::NpcRefused {
+                npc: EntityId::object(i64::from(talk.npc)),
+                reason: crate::town::npc_refusal_words(code),
+            });
+        }
+    }
+
+    /// Ends the talk with an NPC, if there is one. `told`: whether the end
+    /// is told on when it is answered.
+    fn end_npc_talk(&mut self, told: bool) -> Result<bool, LinkError> {
+        let Some(talk) = self.npc_talk.take() else {
+            return Ok(false);
+        };
+        self.send(crate::town::op::NPC_END, talk.npc.to_le_bytes().to_vec())?;
+        self.pending_npc_ends.push_back(told);
+        Ok(true)
     }
 
     /// Asks for the character's stats and its bag.
@@ -2741,6 +2854,35 @@ impl GameLink for ClientlessLink {
                 self.pending_learns.push_back(skill);
                 Ok(())
             }
+            Action::OpenNpc { npc, service } if npc.space == IdSpace::Object => {
+                let id = u32::try_from(npc.raw)
+                    .map_err(|_| LinkError::Failed(format!("{} is no NPC's id", npc.raw)))?;
+                // The server keeps one open, and refuses another meanwhile.
+                self.end_npc_talk(false)?;
+                // A client selects the NPC itself.
+                let stage = if self.bridge.is_some() {
+                    self.send(
+                        crate::town::op::NPC_OPEN,
+                        crate::town::npc_open_request(id, service),
+                    )?;
+                    TalkStage::Opening
+                } else {
+                    self.send(crate::town::op::NPC_SELECT, id.to_le_bytes().to_vec())?;
+                    TalkStage::Selecting
+                };
+                self.npc_talk = Some(NpcTalk {
+                    npc: id,
+                    service,
+                    stage,
+                });
+                Ok(())
+            }
+            Action::CloseNpc => {
+                if !self.end_npc_talk(true)? {
+                    self.events.push_back(GameEvent::NpcClosed);
+                }
+                Ok(())
+            }
             Action::Buy { item, quantity } => {
                 let payload = crate::town::buy_request(&self.character, item, quantity)
                     .map_err(|e| LinkError::Failed(e.to_string()))?;
@@ -2794,6 +2936,25 @@ impl GameLink for ClientlessLink {
             _ => Err(LinkError::Unsupported),
         }
     }
+}
+
+/// Where the talk with an NPC stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TalkStage {
+    /// The select is out.
+    Selecting,
+    /// The open is out.
+    Opening,
+    /// The store or storage is open.
+    Open,
+}
+
+/// The talk with an NPC the link asked for.
+#[derive(Debug, Clone, Copy)]
+struct NpcTalk {
+    npc: u32,
+    service: obot_core::NpcService,
+    stage: TalkStage,
 }
 
 /// A sale or a deposit asked of a client's bridge, by its bag slot.
@@ -5247,6 +5408,121 @@ mod tests {
     }
 
     #[test]
+    fn has_an_npc_open_its_store() {
+        use crate::town::op as npc;
+        let smith = 70u32.to_le_bytes();
+        // The select's answer: the NPC, no flag, one id it offers, its byte.
+        let selected =
+            |id: u8| Frame::new(npc::NPC_SELECT_RESULT, vec![1, id, 0, 0, 0, 0, 1, 1, 0]);
+        let refused = |op: u16, code: u16| {
+            let code = code.to_le_bytes();
+            Frame::new(op, vec![2, code[0], code[1]])
+        };
+        let server = serve(vec![
+            (
+                op::START,
+                vec![
+                    Frame::new(op::START_RESULT, vec![1]),
+                    Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+                ],
+            ),
+            (npc::NPC_SELECT, vec![selected(70)]),
+            (
+                npc::NPC_OPEN,
+                vec![Frame::new(npc::NPC_OPEN_RESULT, vec![1, 1])],
+            ),
+            // Another one: the first is closed by the link itself.
+            (npc::NPC_END, vec![Frame::new(npc::NPC_END_RESULT, vec![1])]),
+            (npc::NPC_SELECT, vec![selected(71)]),
+            (npc::NPC_OPEN, vec![refused(npc::NPC_OPEN_RESULT, 5)]),
+            (npc::NPC_SELECT, vec![refused(npc::NPC_SELECT_RESULT, 4)]),
+            (npc::NPC_SELECT, vec![selected(70)]),
+            (
+                npc::NPC_OPEN,
+                vec![Frame::new(npc::NPC_OPEN_RESULT, vec![1, 3])],
+            ),
+            (npc::NPC_END, vec![Frame::new(npc::NPC_END_RESULT, vec![1])]),
+        ]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+        let answer = |link: &mut ClientlessLink| {
+            let deadline = std::time::Instant::now() + TIMEOUT;
+            loop {
+                assert!(std::time::Instant::now() < deadline, "no answer came");
+                match link.poll().unwrap() {
+                    Some(
+                        event @ (GameEvent::NpcOpened { .. }
+                        | GameEvent::NpcRefused { .. }
+                        | GameEvent::NpcClosed),
+                    ) => return event,
+                    Some(_) => {}
+                    None => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        };
+        let open = |raw: i64, service| Action::OpenNpc {
+            npc: EntityId::object(raw),
+            service,
+        };
+        use obot_core::NpcService::{Storage, Store};
+
+        // Only an NPC has a store.
+        assert_eq!(
+            link.act(Action::OpenNpc {
+                npc: EntityId::monster(3),
+                service: Store
+            }),
+            Err(LinkError::Unsupported)
+        );
+        // Nothing is open: said at once, and nothing is sent.
+        link.act(Action::CloseNpc).unwrap();
+        assert_eq!(answer(&mut link), GameEvent::NpcClosed);
+        link.act(open(70, Store)).unwrap();
+        assert_eq!(
+            answer(&mut link),
+            GameEvent::NpcOpened {
+                npc: EntityId::object(70),
+                service: Store
+            }
+        );
+        link.act(open(71, Store)).unwrap();
+        assert_eq!(
+            answer(&mut link),
+            GameEvent::NpcRefused {
+                npc: EntityId::object(71),
+                reason: "the NPC does not offer that".to_owned()
+            }
+        );
+        link.act(open(72, Store)).unwrap();
+        assert_eq!(
+            answer(&mut link),
+            GameEvent::NpcRefused {
+                npc: EntityId::object(72),
+                reason: "the NPC is too far".to_owned()
+            }
+        );
+        link.act(open(70, Storage)).unwrap();
+        assert!(matches!(answer(&mut link), GameEvent::NpcOpened { .. }));
+        link.act(Action::CloseNpc).unwrap();
+        assert_eq!(answer(&mut link), GameEvent::NpcClosed);
+        drop(link);
+        let received = server.handle.join().unwrap();
+        let sent = |op: u16| -> Vec<Vec<u8>> {
+            received
+                .iter()
+                .filter(|f| f.opcode == op)
+                .map(|f| f.data.clone())
+                .collect()
+        };
+        assert_eq!(sent(npc::NPC_SELECT)[0], smith);
+        assert_eq!(
+            sent(npc::NPC_OPEN),
+            [[70, 0, 0, 0, 1], [71, 0, 0, 0, 1], [70, 0, 0, 0, 3]]
+        );
+        assert_eq!(sent(npc::NPC_END), [smith, smith]);
+    }
+
+    #[test]
     fn plays_through_a_clients_bridge() {
         use crate::bridge;
         const TOKEN: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -5292,6 +5568,17 @@ mod tests {
                     ground::op::PICK_UP,
                     "no such item on the ground in view",
                 )],
+            ),
+            // The client selects the NPC itself: its answer comes here too.
+            (
+                crate::town::op::NPC_OPEN,
+                vec![
+                    Frame::new(
+                        crate::town::op::NPC_SELECT_RESULT,
+                        vec![1, 70, 0, 0, 0, 0, 1, 1, 0],
+                    ),
+                    Frame::new(crate::town::op::NPC_OPEN_RESULT, vec![1, 1]),
+                ],
             ),
             // The client's own sale and deposit, and the server's answers
             // as the client hands them on: sold, and no gold for the fee.
@@ -5340,6 +5627,11 @@ mod tests {
             raw: 9,
         };
         link.act(Action::PickUp(herb)).unwrap();
+        link.act(Action::OpenNpc {
+            npc: EntityId::object(70),
+            service: obot_core::NpcService::Store,
+        })
+        .unwrap();
         link.act(Action::Sell {
             slot: 3,
             quantity: 1,
@@ -5411,11 +5703,17 @@ mod tests {
         skill_request.extend_from_slice(&5i64.to_le_bytes());
         skill_request.push(1);
         assert_eq!(received[8].data, skill_request);
-        // The sale: type 9, the slot plus 13, one of it, no NPC named. The
-        // deposit: type 2, the slot plus 13, the first storage slot.
-        assert_eq!(received[10].data, [9, 16, 1, 0, 0, 0, 0, 0]);
-        assert_eq!(received[11].data, [2, 17, 0, 0, 0, 0, 0]);
-        assert_eq!(received.len(), 16);
+        assert!(events.contains(&GameEvent::NpcOpened {
+            npc: EntityId::object(70),
+            service: obot_core::NpcService::Store,
+        }));
+        assert_eq!(received[10].data, [70, 0, 0, 0, 1]);
+        // The sale: type 9, the slot plus 13, one of it, the NPC that is
+        // open. The deposit: type 2, the slot plus 13, the first storage
+        // slot, the NPC.
+        assert_eq!(received[11].data, [9, 16, 1, 0, 70, 0, 0, 0]);
+        assert_eq!(received[12].data, [2, 17, 0, 70, 0, 0, 0]);
+        assert_eq!(received.len(), 17);
     }
 
     /// Bytes in memory, as inside a client's process.

@@ -221,6 +221,13 @@ pub fn entity_words(e: &pb::Entity) -> String {
     words
 }
 
+fn service_words(service: i32) -> &'static str {
+    match pb::NpcService::try_from(service) {
+        Ok(pb::NpcService::Storage) => "storage",
+        _ => "store",
+    }
+}
+
 /// An action in words.
 pub fn action_words(request: &Option<pb::ActRequest>) -> String {
     match request.as_ref().and_then(|r| r.action.as_ref()) {
@@ -234,6 +241,12 @@ pub fn action_words(request: &Option<pb::ActRequest>) -> String {
         }
         Some(A::CastSkill(cast)) => format!("use skill {} on the character", cast.skill),
         Some(A::LearnSkill(learn)) => format!("learn skill {}", learn.skill),
+        Some(A::OpenNpc(open)) => format!(
+            "have {} open its {}",
+            id_words(&open.npc),
+            service_words(open.service)
+        ),
+        Some(A::CloseNpc(_)) => "leave the NPC".to_owned(),
         Some(A::Buy(buy)) => format!("buy {} of item {}", buy.quantity, buy.item_id),
         Some(A::Sell(sell)) => format!("sell {} from slot {}", sell.quantity, sell.slot),
         Some(A::RepairAll(_)) => "repair everything".to_owned(),
@@ -326,6 +339,13 @@ pub fn event_words(event: &pb::Event) -> String {
             id_words(&ended.owner),
             ended.tokens.len()
         ),
+        Some(E::NpcOpened(open)) => format!(
+            "{} opened its {}",
+            id_words(&open.npc),
+            service_words(open.service)
+        ),
+        Some(E::NpcRefused(no)) => format!("{} did not open: {}", id_words(&no.npc), no.reason),
+        Some(E::NpcClosed(_)) => "left the NPC".to_owned(),
         Some(E::Bought(got)) => format!("bought {} of item {}", got.quantity, got.item_id),
         Some(E::BuyRefused(no)) => format!("the buy was refused: {}", no.reason),
         Some(E::Sold(sold)) => match sold.gold {

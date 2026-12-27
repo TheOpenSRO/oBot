@@ -718,7 +718,10 @@ impl World {
             GameEvent::PartyRefused { .. } => self.invitation = None,
             // What came of a trade or a revive is told by the stats and the
             // bag that follow.
-            GameEvent::Bought { .. }
+            GameEvent::NpcOpened { .. }
+            | GameEvent::NpcRefused { .. }
+            | GameEvent::NpcClosed
+            | GameEvent::Bought { .. }
             | GameEvent::BuyRefused { .. }
             | GameEvent::Sold { .. }
             | GameEvent::SellRefused { .. }

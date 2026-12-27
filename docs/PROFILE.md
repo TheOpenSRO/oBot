@@ -193,7 +193,7 @@ answer it, and oBot says that too and plays.
 | `town.repair` | Have everything worn and carried repaired at each visit. |
 | `town.worn_below` | Also go to town when an item the character wears has less than this percentage of its durability left, as the game tells it. With `town.repair` the visit has it repaired. |
 | `town.max_stacks` | Also go to town when the bag holds this many stacks. |
-| `town.npc` | Walk to this NPC before trading. An NPC of the server's own is told by the key of its kind in your game files, such as `NPC_CH_SMITH`, which needs `game.media`. It must be in view where the return scroll puts the character: when it is not within 15 seconds, the character trades where it stands. With `game.data` the walk goes by a found way, otherwise straight. |
+| `town.npc` | Walk to this NPC before trading. An NPC of the server's own is told by the key of its kind in your game files, such as `NPC_CH_SMITH`, which needs `game.media`. It must be in view where the return scroll puts the character. With `game.data` the walk goes by a found way, otherwise straight, and a wall on the straight line ends it: name an NPC you can walk to in a line, or give `game.data`. |
 | `revive` | A dead character asks to be revived, at its return point, or with `at_present_point = true` where it lies. |
 
 | `route.points` | The way back, as points of x and z. After the character was put somewhere (at its arrival, after a return scroll, after a death) it joins the route at the nearest point, if one is within 150 units, and walks it to the end without stopping to fight. It gives up when it comes no nearer to a point for 30 seconds. |
@@ -207,6 +207,13 @@ answer it, and oBot says that too and plays.
 | `pets.attack` | The fighting pet attacks each monster the character lands a blow on. Needs `game.media`, which says what kind a pet is. |
 | `pets.fetch` | The picking pet fetches the nearest thing on the ground within 500 units of the character that is the character's to take: gold only, or everything but the skipped items, as `[loot]` says, and everything when there is no `[loot]`. Gold goes to the character, most items into the pet's own bag. An item not fetched within 15 seconds, or refused (a full bag), is left; with `[loot]` the character picks up too, and the two do not share the work. Needs `game.media`. |
 | `[[plugin]]` | Once for each plugin: `wasm` is the file of a plugin compiled to WebAssembly ([PLUGINS.md](PLUGINS.md)), read from where the program is run unless the path is whole. `name` gives its behaviour another name than its own, `priority` another priority. Plugins are added after oBot's own behaviours, in the profile's order. A plugin that cannot be loaded stops the program before it logs in. Or `run` instead of `wasm`: a plugin that is a program of its own, given as the program and its arguments. `obot serve` starts it when the API is served and ends it with the bot; `name` is what it is called in the bot's lines. |
+
+In town the character has an NPC open its store before it sells or buys,
+and closes it when it is done: OpenSRO's server sells and buys only at an
+open store. It asks `town.npc` first. When that one is not named, does not
+show within 15 seconds, is not reached or has no store, it asks the
+nearest NPCs in view, up to six in one visit. When none opens a store it
+trades where it stands, which only OpenSRO 0.1.857 and older allow.
 
 A character goes to town only by return scroll. With `game.data` it finds
 its way back to `hunt.area` by itself; a way is looked for again after a

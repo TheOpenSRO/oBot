@@ -14,8 +14,16 @@
 //!   worn and carried. Its answer is a code, 0 for done, and the gold spent.
 //! - A revive names where: at the return point or where the character
 //!   lies. The request carries no name.
-//! - As read in those files, none of these requests is tied to standing by
-//!   an NPC. oBot's town behaviour walks to one all the same.
+//! - A sale, a buy and the storage's moves need the NPC's store or storage
+//!   open and the NPC within 300 units: the server refuses them otherwise
+//!   (`storageInteractionRefusal` in `npctalk.go`). Up to OpenSRO 0.1.857
+//!   none of these requests was tied to an NPC. A repair is not.
+//!
+//! Opening is the game's own NPC talk (`npctalk.go`, and the package
+//! `npctalk` for the bytes): the NPC is selected, then asked to open its
+//! store (1) or its storage (3), and the talk is ended when done. The
+//! server keeps one open for a character, and drops it without a word when
+//! the character changes zone.
 //!
 //! An OpenSRO client's own shop and storage windows sell and deposit with
 //! another message, the game's item operation (`itemop.go`), and that is
@@ -29,6 +37,8 @@
 //!   code. A sale named with an NPC the server does not find is sold all
 //!   the same: the NPC is looked at only to refuse what a specialty trader
 //!   does not buy.
+
+use obot_core::NpcService;
 
 use crate::codec::{put_string, CodecError, Reader};
 
@@ -54,6 +64,20 @@ pub mod op {
     pub const WITHDRAW: u16 = 0x005a;
     /// Server to client: the withdrawal's answer.
     pub const WITHDRAW_RESULT: u16 = 0x005b;
+    /// Client to server: select an NPC. A `u32`, its id.
+    pub const NPC_SELECT: u16 = 0x7045;
+    /// Server to client: the select's answer.
+    pub const NPC_SELECT_RESULT: u16 = 0xb045;
+    /// Client to server: have the NPC open its store or storage. The `u32`
+    /// id and a `u8`, what to open.
+    pub const NPC_OPEN: u16 = 0x7046;
+    /// Server to client: the open's answer.
+    pub const NPC_OPEN_RESULT: u16 = 0xb046;
+    /// Client to server: end the talk with the NPC. The `u32` id.
+    pub const NPC_END: u16 = 0x704b;
+    /// Server to client: the end's answer, also sent when the server ends
+    /// the talk itself.
+    pub const NPC_END_RESULT: u16 = 0xb04b;
     /// Client to server: the game's item operation, as a client's shop and
     /// storage windows send a sale and a deposit.
     pub const ITEM_MOVE: u16 = 0x7034;
@@ -75,6 +99,54 @@ pub mod repair_code {
     pub const BUSY: i32 = 0x1c0b;
     /// It cannot be repaired.
     pub const CANNOT_BE_REPAIRED: i32 = 0x1c11;
+}
+
+/// The request to have an NPC open its store or its storage
+/// ([`op::NPC_OPEN`]). [`op::NPC_SELECT`] and [`op::NPC_END`] carry the id
+/// alone.
+pub fn npc_open_request(npc: u32, service: NpcService) -> Vec<u8> {
+    let mut out = npc.to_le_bytes().to_vec();
+    out.push(match service {
+        NpcService::Store => 1,
+        NpcService::Storage => 3,
+    });
+    out
+}
+
+/// Decodes an [`op::NPC_SELECT_RESULT`] as far as this link needs it: the
+/// NPC, or the code of the refusal. What the NPC offers follows the id.
+pub fn decode_npc_select(data: &[u8]) -> Result<Result<u32, u16>, CodecError> {
+    match data {
+        [1, a, b, c, d, ..] => Ok(Ok(u32::from_le_bytes([*a, *b, *c, *d]))),
+        _ => npc_refusal(data).map(Err),
+    }
+}
+
+/// Decodes an [`op::NPC_OPEN_RESULT`] or an [`op::NPC_END_RESULT`]: done,
+/// or the code of the refusal.
+pub fn decode_npc_done(data: &[u8]) -> Result<Result<(), u16>, CodecError> {
+    match data {
+        [1, ..] => Ok(Ok(())),
+        _ => npc_refusal(data).map(Err),
+    }
+}
+
+fn npc_refusal(data: &[u8]) -> Result<u16, CodecError> {
+    match data {
+        [kind, low, high, ..] if *kind != 1 => Ok(u16::from_le_bytes([*low, *high])),
+        _ => Err(CodecError::Truncated("the NPC's answer")),
+    }
+}
+
+/// A refusal of the NPC talk in words (the codes of `npctalk`).
+pub fn npc_refusal_words(code: u16) -> String {
+    match code {
+        3 => "there is no such NPC, or it has none".to_owned(),
+        4 => "the NPC is too far".to_owned(),
+        5 => "the NPC does not offer that".to_owned(),
+        0x1c0b => "the character is busy at an NPC or with a trade".to_owned(),
+        other => format!("the game's code 0x{other:04x}"),
+    }
 }
 
 /// A quantity as the requests carry it.
@@ -172,6 +244,9 @@ pub fn item_refusal_words(code: u16) -> String {
         0x1829 => "nothing to move".to_owned(),
         0x183b => "it cannot be sold at a shop".to_owned(),
         0x1c0b => "the character is busy with a trade".to_owned(),
+        3 => "the NPC does not offer that".to_owned(),
+        4 => "the NPC is too far".to_owned(),
+        0x1c0d => "no NPC has its store or storage open".to_owned(),
         other => format!("the game's code 0x{other:04x}"),
     }
 }

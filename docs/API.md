@@ -14,9 +14,16 @@ One served bot is one character in one world.
 | `Start`, `Stop` | Lets the bot act by itself, or stops it. A stopped bot still follows the game. Both answer with the status after. |
 | `GetInventory` | The character's bag. |
 | `ListEntities` | The bodies in view: players, monsters, NPCs, items on the ground. |
-| `Act` | One action with the character: walk, stop walking, attack, pick up, use an item, use a skill on a body or on the character, learn a skill, buy, sell, repair, put into and take out of the storage, revive, say a line in the chat, form a party, invite into it, answer an invitation, leave, put a member out, have a pet attack a monster, fetch an item or follow, put a pet away. It works whether or not the bot acts by itself. |
+| `Act` | One action with the character: walk, stop walking, attack, pick up, use an item, use a skill on a body or on the character, learn a skill, have an NPC open its store or storage and close it, buy, sell, repair, put into and take out of the storage, revive, say a line in the chat, form a party, invite into it, answer an invitation, leave, put a member out, have a pet attack a monster, fetch an item or follow, put a pet away. It works whether or not the bot acts by itself. |
 | `WatchEvents` | A stream of everything that happens from the call on. Events are numbered; a gap means the watcher was too slow and lost some. |
 | `Travel` | Sends the character somewhere, across the whole map: to a place by the game's X and Y, or to where a kind of monster lives; or stops it going. While it goes the bot does nothing else by itself. The status's `travel` tells how it goes. |
+
+Buying, selling and the storage need an NPC near by that has its store or
+storage open: `open_npc` with the NPC's id and what to open (`obot ctl open
+ID`, or `open ID storage`), then the trade, then `close_npc` (`obot ctl
+close`). OpenSRO's server refuses the trade otherwise. One NPC is open at a
+time. The answers come as the events `npc_opened`, `npc_refused` and
+`npc_closed`.
 
 `Act` answers once the request was sent to the game, not once the game
 answered: what came of it arrives as events.

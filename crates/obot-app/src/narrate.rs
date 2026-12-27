@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use obot_core::{Action, Behaviour, EntityId, EntityKind, GameEvent, Gauge, IdSpace, Lane, World};
+use obot_core::{
+    Action, Behaviour, EntityId, EntityKind, GameEvent, Gauge, IdSpace, Lane, NpcService, World,
+};
 
 macro_rules! say {
     ($s:expr, $($t:tt)*) => {
@@ -179,6 +181,13 @@ impl Behaviour for Narrator {
                 let slot = slot.map_or(String::new(), |s| format!(" in slot {s}"));
                 say!(self, "the server refused using the item{slot}: {reason}");
             }
+            GameEvent::NpcOpened { npc, service } => {
+                say!(self, "{} opened its {}", id_words(*npc), service_words(*service));
+            }
+            GameEvent::NpcRefused { npc, reason } => {
+                say!(self, "{} did not open: {reason}", id_words(*npc));
+            }
+            GameEvent::NpcClosed => say!(self, "left the NPC"),
             GameEvent::Bought { item, quantity } => say!(self, "bought {quantity} of item {item}"),
             GameEvent::BuyRefused { reason, .. } => {
                 say!(self, "the server refused the buy: {reason}")
@@ -210,6 +219,13 @@ impl Behaviour for Narrator {
     }
 }
 
+fn service_words(service: NpcService) -> &'static str {
+    match service {
+        NpcService::Store => "store",
+        NpcService::Storage => "storage",
+    }
+}
+
 /// An action as a person reads it.
 pub fn action_words(action: &Action) -> String {
     match action {
@@ -229,6 +245,14 @@ pub fn action_words(action: &Action) -> String {
         }
         Action::CastSkill { skill } => format!("use skill {skill} on the character"),
         Action::LearnSkill { skill } => format!("learn skill {skill}"),
+        Action::OpenNpc { npc, service } => {
+            format!(
+                "have {} open its {}",
+                id_words(*npc),
+                service_words(*service)
+            )
+        }
+        Action::CloseNpc => "leave the NPC".to_owned(),
         Action::Buy { item, quantity } => format!("buy {quantity} of item {item}"),
         Action::Sell { slot, quantity } => format!("sell {quantity} from slot {slot}"),
         Action::Teleport { gate, to } => format!("use the teleport at point {gate} to point {to}"),

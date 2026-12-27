@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use obot_core::{
     Action, Buff, ChatChannel, Entity, EntityId, EntityKind, GameEvent, Gauge, GroundItem, IdSpace,
-    Invitation, Party, PartyFlags, Pet, PetKind, PickUpRefusal, Position, RepairRefusal, RunState,
-    World,
+    Invitation, NpcService, Party, PartyFlags, Pet, PetKind, PickUpRefusal, Position,
+    RepairRefusal, RunState, World,
 };
 
 use crate::pb;
@@ -334,6 +334,11 @@ pub fn action(action: &Action) -> Option<pb::ActRequest> {
         }),
         Action::CastSkill { skill } => A::CastSkill(pb::CastSkill { skill }),
         Action::LearnSkill { skill } => A::LearnSkill(pb::LearnSkill { skill }),
+        Action::OpenNpc { npc, service } => A::OpenNpc(pb::OpenNpc {
+            npc: Some(entity_id(npc)),
+            service: npc_service(service).into(),
+        }),
+        Action::CloseNpc => A::CloseNpc(pb::CloseNpc {}),
         Action::Buy { item, quantity } => A::Buy(pb::Buy {
             item_id: item,
             quantity,
@@ -422,6 +427,15 @@ pub fn action_from(request: &pb::ActRequest) -> Result<Action, String> {
         A::LearnSkill(learn) => Ok(Action::LearnSkill {
             skill: skill_id(learn.skill)?,
         }),
+        A::OpenNpc(open) => Ok(Action::OpenNpc {
+            npc: entity_id_from(open.npc.as_ref().ok_or("which NPC was not said")?)?,
+            service: match pb::NpcService::try_from(open.service) {
+                Ok(pb::NpcService::Store) => NpcService::Store,
+                Ok(pb::NpcService::Storage) => NpcService::Storage,
+                _ => return Err("an NPC opens its store or the storage".to_owned()),
+            },
+        }),
+        A::CloseNpc(_) => Ok(Action::CloseNpc),
         A::Buy(buy) if buy.item_id > 0 => Ok(Action::Buy {
             item: buy.item_id,
             quantity: some(buy.quantity)?,
@@ -578,6 +592,15 @@ pub fn event(event: GameEvent) -> Option<pb::event::Event> {
             slot: slot.map(u32::from),
             reason,
         })),
+        GameEvent::NpcOpened { npc, service } => Some(E::NpcOpened(pb::NpcOpened {
+            npc: Some(entity_id(npc)),
+            service: npc_service(service).into(),
+        })),
+        GameEvent::NpcRefused { npc, reason } => Some(E::NpcRefused(pb::NpcRefused {
+            npc: Some(entity_id(npc)),
+            reason,
+        })),
+        GameEvent::NpcClosed => Some(E::NpcClosed(pb::NpcClosed {})),
         GameEvent::Bought { item, quantity } => Some(E::Bought(pb::Bought {
             item_id: item,
             quantity,
@@ -657,6 +680,13 @@ pub fn event(event: GameEvent) -> Option<pb::event::Event> {
     }
 }
 
+fn npc_service(service: NpcService) -> pb::NpcService {
+    match service {
+        NpcService::Store => pb::NpcService::Store,
+        NpcService::Storage => pb::NpcService::Storage,
+    }
+}
+
 /// oBot's words for why a repair was refused.
 pub fn repair_refusal(reason: RepairRefusal) -> String {
     match reason {
@@ -711,6 +741,15 @@ mod tests {
                 slot: 3,
                 quantity: 1,
             },
+            Action::OpenNpc {
+                npc: EntityId::object(70),
+                service: NpcService::Store,
+            },
+            Action::OpenNpc {
+                npc: EntityId::object(70),
+                service: NpcService::Storage,
+            },
+            Action::CloseNpc,
             Action::RepairAll,
             Action::Deposit {
                 slot: 2,
@@ -794,6 +833,14 @@ mod tests {
             request(A::Buy(pb::Buy {
                 item_id: 4,
                 quantity: 0,
+            })),
+            request(A::OpenNpc(pb::OpenNpc {
+                npc: None,
+                service: 1,
+            })),
+            request(A::OpenNpc(pb::OpenNpc {
+                npc: Some(entity_id(EntityId::object(70))),
+                service: 0,
             })),
             request(A::Sell(pb::Sell {
                 slot: 300,

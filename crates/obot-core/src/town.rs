@@ -8,6 +8,12 @@
 //! The walk to the NPC goes by a found way when the behaviour was given
 //! a way-finder, and straight otherwise.
 //!
+//! Before it sells or buys it has an NPC open its store, as a player does,
+//! and closes it when it is done. The game does not say beforehand which
+//! NPC has a store: the named one is asked first, then the nearest ones in
+//! view, until one opens. When none does it trades where it stands, which
+//! an OpenSRO server allowed before it asked for an open store.
+//!
 //! What it needs to be told, because the game does not tell it: which
 //! items are return scrolls, and what to keep in stock. It goes only by
 //! scroll: a character without one stays where it is.
@@ -18,9 +24,9 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use crate::behaviour::{Behaviour, Lane};
-use crate::link::{Action, GameEvent};
+use crate::link::{Action, GameEvent, NpcService};
 use crate::route::{Finder, Found, Leg, Trip, Waypoint, WAY_PATIENCE};
-use crate::world::{EntityKind, Position, World};
+use crate::world::{Entity, EntityId, EntityKind, Position, World};
 
 /// How long the walk to an NPC in view may take before the character
 /// trades where it stands.
@@ -40,9 +46,21 @@ pub const NPC_PATIENCE: Duration = Duration::from_secs(15);
 /// How close to the NPC the character walks.
 pub const NPC_NEAR: f32 = 10.0;
 
+/// From how far an NPC is asked to open its store when it was not named:
+/// well inside the 300 units, height included, of OpenSRO's server
+/// (`npcInteractRange` in `npctalk.go`).
+pub const NPC_REACH: f32 = 200.0;
+
+/// How many NPCs are asked to open a store in one visit.
+const OPEN_TRIES: usize = 6;
+
 /// How long to wait before asking a walk again that the world does not
 /// show.
 const WALK_RETRY: Duration = Duration::from_secs(5);
+
+/// How long a straight walk to an NPC may bring the character no nearer
+/// before that NPC is given up: a wall is in the way.
+const NO_NEARER: Duration = Duration::from_secs(20);
 
 /// How long after a visit, or after a try that came to nothing, no other
 /// is started.
@@ -83,9 +101,23 @@ pub enum Stage {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Wait {
     Scroll,
+    Open(EntityId),
+    Close,
     Sale(i64),
     Repair,
     Buy(i64),
+}
+
+/// The store the visit trades at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Counter {
+    /// None was opened yet.
+    Shut,
+    /// An NPC has it open.
+    Open,
+    /// No NPC opens one, or it was closed again: trade where the
+    /// character stands.
+    Without,
 }
 
 /// The town behaviour. See the module text.
@@ -115,6 +147,13 @@ pub struct Town {
     /// Done in this visit, so that nothing is asked twice.
     repaired: bool,
     bought: BTreeSet<i64>,
+    counter: Counter,
+    /// The NPCs that opened no store, or were not reached, in this visit.
+    no_store: Vec<EntityId>,
+    /// An NPC that was not named, on the way to it.
+    target: Option<EntityId>,
+    /// When the character arrived in town.
+    in_town: Duration,
     unsold: BTreeSet<i64>,
     /// The bag slots sold from in this visit. The bag is told again a
     /// moment after a sale; until then it still shows the stack, which is
@@ -127,6 +166,8 @@ pub struct Town {
     /// for in this visit.
     trip: Option<Trip>,
     way_asked: bool,
+    /// The nearest a straight walk has come to the NPC, and when.
+    nearest: Option<(f32, Duration)>,
     /// Since when the way to the NPC is being looked for.
     looking: Option<Duration>,
     /// No visit starts before this.
@@ -167,12 +208,17 @@ impl Town {
             scroll_tries: 0,
             repaired: false,
             bought: BTreeSet::new(),
+            counter: Counter::Shut,
+            no_store: Vec::new(),
+            target: None,
+            in_town: Duration::ZERO,
             unsold: BTreeSet::new(),
             sold: BTreeSet::new(),
             walked_at: None,
             finder: None,
             trip: None,
             way_asked: false,
+            nearest: None,
             looking: None,
             rest_until: None,
             visits: 0,
@@ -268,6 +314,7 @@ impl Town {
         self.walked_at = None;
         self.trip = None;
         self.way_asked = false;
+        self.nearest = None;
         self.looking = None;
     }
 
@@ -275,6 +322,9 @@ impl Town {
         self.rest_until = Some(now + how_long);
         self.scroll_working = false;
         self.scroll_tries = 0;
+        self.counter = Counter::Shut;
+        self.no_store.clear();
+        self.target = None;
         self.enter(Stage::Idle, now);
     }
 
@@ -298,6 +348,20 @@ impl Town {
                 (GameEvent::ItemUseRefused { .. }, Some(Wait::Scroll)) => {
                     self.scroll_tries += 1;
                     self.waiting = None;
+                }
+                (GameEvent::NpcOpened { npc, .. }, Some(Wait::Open(asked))) if npc == asked => {
+                    self.counter = Counter::Open;
+                    self.waiting = None;
+                }
+                (GameEvent::NpcRefused { npc, .. }, Some(Wait::Open(asked))) if npc == asked => {
+                    self.no_store.push(asked);
+                    self.waiting = None;
+                }
+                (GameEvent::NpcClosed, Some(Wait::Close)) => self.waiting = None,
+                // The game closed it, or the player did: it is opened again
+                // when there is more to trade.
+                (GameEvent::NpcClosed, _) if self.counter == Counter::Open => {
+                    self.counter = Counter::Shut;
                 }
                 (GameEvent::Sold { slot, .. }, Some(Wait::Sale(_))) => {
                     self.sold.extend(slot);
@@ -351,26 +415,95 @@ impl Town {
         }
     }
 
-    fn walk(&mut self, world: &World, me: Position, now: Duration) -> Option<Action> {
-        let wanted = self.npc.as_deref();
-        let npc = world.entities().find(|e| {
+    /// The NPC of the name the behaviour was given, when it is in view.
+    fn named<'w>(&self, world: &'w World) -> Option<&'w Entity> {
+        let wanted = self.npc.as_deref()?;
+        world.entities().find(|e| {
             e.kind == EntityKind::Npc
-                && wanted.is_some_and(|name| {
-                    e.name
-                        .as_deref()
-                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                && e.name
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(wanted))
+        })
+    }
+
+    /// The NPC to ask for its store next: the named one, then the nearest
+    /// that was not asked yet.
+    fn next_store<'w>(&self, world: &'w World, me: Position) -> Option<&'w Entity> {
+        let fresh = |e: &&Entity| !self.no_store.contains(&e.id);
+        self.named(world).filter(fresh).or_else(|| {
+            world
+                .entities()
+                .filter(|e| e.kind == EntityKind::Npc)
+                .filter(fresh)
+                .min_by(|a, b| {
+                    flat_distance(me, a.position).total_cmp(&flat_distance(me, b.position))
                 })
-        });
+        })
+    }
+
+    /// Sees to it that a store is open before a sale or a buy. `Err` is
+    /// what to do meanwhile; `Ok`, go on.
+    fn at_counter(
+        &mut self,
+        world: &World,
+        me: Position,
+        now: Duration,
+    ) -> Result<(), Option<Action>> {
+        if self.counter != Counter::Shut {
+            return Ok(());
+        }
+        if self.no_store.len() >= OPEN_TRIES {
+            self.counter = Counter::Without;
+            return Ok(());
+        }
+        let Some(npc) = self.next_store(world, me) else {
+            // The NPCs come into view a moment after the arrival.
+            if now.saturating_sub(self.in_town) < NPC_PATIENCE {
+                return Err(None);
+            }
+            self.counter = Counter::Without;
+            return Ok(());
+        };
+        let (npc, away) = (npc.id, flat_distance(me, npc.position));
+        if away <= NPC_REACH {
+            let open = Action::OpenNpc {
+                npc,
+                service: NpcService::Store,
+            };
+            return Err(self.ask(Wait::Open(npc), open, now));
+        }
+        if now.saturating_sub(self.in_town) >= WALK_PATIENCE {
+            self.counter = Counter::Without;
+            return Ok(());
+        }
+        self.target = Some(npc);
+        self.enter(Stage::Walking, now);
+        Err(None)
+    }
+
+    fn walk(&mut self, world: &World, me: Position, now: Duration) -> Option<Action> {
+        let (npc, near) = match self.target {
+            Some(id) => (world.entity(id), NPC_REACH),
+            None => (self.named(world), NPC_NEAR),
+        };
         let Some(npc) = npc else {
-            // No NPC was named, or it is not in view: trade here.
-            if wanted.is_none() || now.saturating_sub(self.since) >= NPC_PATIENCE {
+            // No NPC was named, or it is not in view: trade here, at
+            // whichever NPC has a store.
+            if self.target.is_some()
+                || self.npc.is_none()
+                || now.saturating_sub(self.since) >= NPC_PATIENCE
+            {
+                self.target = None;
                 self.enter(Stage::Trading, now);
             }
             return None;
         };
-        if flat_distance(me, npc.position) <= NPC_NEAR
-            || now.saturating_sub(self.since) >= WALK_PATIENCE
-        {
+        let away = flat_distance(me, npc.position);
+        if away <= near || now.saturating_sub(self.since) >= WALK_PATIENCE {
+            if away > NPC_REACH {
+                self.no_store.push(npc.id);
+            }
+            self.target = None;
             self.enter(Stage::Trading, now);
             return None;
         }
@@ -405,6 +538,19 @@ impl Town {
                 Leg::Done | Leg::Stuck => self.trip = None,
             }
         }
+        match self.nearest {
+            Some((least, since)) if away > least - 1.0 => {
+                if now.saturating_sub(since) >= NO_NEARER {
+                    if away > NPC_REACH {
+                        self.no_store.push(npc.id);
+                    }
+                    self.target = None;
+                    self.enter(Stage::Trading, now);
+                    return None;
+                }
+            }
+            _ => self.nearest = Some((away, now)),
+        }
         let shown = world
             .destination()
             .is_some_and(|d| flat_distance(d, npc.position) <= 1.0);
@@ -422,7 +568,7 @@ impl Town {
         }))
     }
 
-    fn trade(&mut self, world: &World, now: Duration) -> Option<Action> {
+    fn trade(&mut self, world: &World, me: Position, now: Duration) -> Option<Action> {
         if let Some((wait, at)) = self.waiting {
             if now.saturating_sub(at) < ANSWER_WITHIN {
                 return None;
@@ -432,7 +578,8 @@ impl Town {
                 Wait::Sale(item) => {
                     self.unsold.insert(item);
                 }
-                Wait::Buy(_) | Wait::Repair | Wait::Scroll => {}
+                Wait::Open(npc) => self.no_store.push(npc),
+                Wait::Buy(_) | Wait::Repair | Wait::Scroll | Wait::Close => {}
             }
             self.waiting = None;
         }
@@ -442,6 +589,9 @@ impl Town {
                 && !self.sold.contains(slot)
         });
         if let Some((slot, stack)) = for_sale {
+            if let Err(meanwhile) = self.at_counter(world, me, now) {
+                return meanwhile;
+            }
             let sale = Action::Sell {
                 slot,
                 quantity: stack.quantity,
@@ -458,12 +608,19 @@ impl Town {
             .copied()
             .find(|s| !self.bought.contains(&s.item) && Self::count(world, s.item) < s.up_to);
         if let Some(stock) = wanted {
+            if let Err(meanwhile) = self.at_counter(world, me, now) {
+                return meanwhile;
+            }
             self.bought.insert(stock.item);
             let buy = Action::Buy {
                 item: stock.item,
                 quantity: stock.up_to - Self::count(world, stock.item),
             };
             return self.ask(Wait::Buy(stock.item), buy, now);
+        }
+        if self.counter == Counter::Open {
+            self.counter = Counter::Without;
+            return self.ask(Wait::Close, Action::CloseNpc, now);
         }
         // Done. Whether the visit helped shows once the bag is told again;
         // until then nothing new is started.
@@ -497,6 +654,9 @@ impl Behaviour for Town {
             GameEvent::EnteredWorld { .. }
             | GameEvent::ItemUsed { .. }
             | GameEvent::ItemUseRefused { .. }
+            | GameEvent::NpcOpened { .. }
+            | GameEvent::NpcRefused { .. }
+            | GameEvent::NpcClosed
             | GameEvent::Sold { .. }
             | GameEvent::SellRefused { .. }
             | GameEvent::Repaired { .. }
@@ -550,12 +710,13 @@ impl Behaviour for Town {
             Stage::Leaving if arrived => {
                 self.scroll_working = false;
                 self.scroll_tries = 0;
+                self.in_town = now;
                 self.enter(Stage::Walking, now);
                 None
             }
             Stage::Leaving => self.leave(world, now),
             Stage::Walking => self.walk(world, me, now),
-            Stage::Trading => self.trade(world, now),
+            Stage::Trading => self.trade(world, me, now),
         }
     }
 }
@@ -676,6 +837,218 @@ mod tests {
         );
     }
 
+    const SMITH: EntityId = EntityId {
+        space: crate::world::IdSpace::Object,
+        raw: 70,
+    };
+
+    /// An NPC with no name comes into view.
+    fn npc(raw: i64, x: f32) -> GameEvent {
+        GameEvent::EntityAppeared {
+            id: EntityId::object(raw),
+            kind: EntityKind::Npc,
+            position: at(x, 0.0),
+        }
+    }
+
+    fn open(raw: i64) -> Option<Action> {
+        Some(Action::OpenNpc {
+            npc: EntityId::object(raw),
+            service: NpcService::Store,
+        })
+    }
+
+    fn opened(raw: i64) -> GameEvent {
+        GameEvent::NpcOpened {
+            npc: EntityId::object(raw),
+            service: NpcService::Store,
+        }
+    }
+
+    fn no_store(raw: i64) -> GameEvent {
+        GameEvent::NpcRefused {
+            npc: EntityId::object(raw),
+            reason: "it does not offer that".to_owned(),
+        }
+    }
+
+    /// A character that just arrived in town at 0, 0 by its scroll, at 30
+    /// seconds, with one thing to sell and potions to buy.
+    fn in_town(town: Town) -> (World, Town) {
+        let (mut world, _) = start(&[(0, POTION, 4), (1, SCROLL, 2), (2, JUNK, 3)]);
+        let mut town = town;
+        tell(
+            &mut world,
+            &mut town,
+            bag(&[(0, POTION, 4), (1, SCROLL, 2), (2, JUNK, 3)]),
+        );
+        town.decide(&world, secs(0.0));
+        tell(&mut world, &mut town, GameEvent::ItemUsed { slot: Some(1) });
+        tell(&mut world, &mut town, entered(0.0, 0.0));
+        town.decide(&world, secs(30.0));
+        (world, town)
+    }
+
+    fn shopper() -> Town {
+        Town::new()
+            .with_scrolls([SCROLL])
+            .with_stock(Stock {
+                item: POTION,
+                at_least: 5,
+                up_to: 50,
+            })
+            .selling([JUNK])
+    }
+
+    const SALE: Option<Action> = Some(Action::Sell {
+        slot: 2,
+        quantity: 3,
+    });
+
+    #[test]
+    fn asks_the_next_npc_when_one_has_no_store() {
+        let (mut world, mut town) = in_town(shopper());
+        // Far first: the nearest is asked first all the same.
+        tell(&mut world, &mut town, npc(72, 90.0));
+        tell(&mut world, &mut town, npc(71, 20.0));
+        town.decide(&world, secs(30.1));
+        assert_eq!(town.decide(&world, secs(30.2)), open(71));
+        assert_eq!(town.decide(&world, secs(30.3)), None);
+        tell(&mut world, &mut town, no_store(71));
+        assert_eq!(town.decide(&world, secs(30.4)), open(72));
+        // An answer that does not come is a no as well.
+        assert_eq!(town.decide(&world, secs(35.3)), None);
+        // Nobody is left to ask, but another may come into view yet.
+        assert_eq!(town.decide(&world, secs(35.5)), None);
+        tell(&mut world, &mut town, npc(73, 50.0));
+        assert_eq!(town.decide(&world, secs(36.0)), open(73));
+        tell(&mut world, &mut town, opened(73));
+        assert_eq!(town.decide(&world, secs(36.1)), SALE);
+    }
+
+    #[test]
+    fn asks_the_named_npc_first_and_others_when_it_has_no_store() {
+        let (mut world, mut town) = in_town(shopper().at_npc("Guard"));
+        tell(&mut world, &mut town, npc(71, 4.0));
+        tell(&mut world, &mut town, npc(72, 8.0));
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::EntityNamed {
+                id: EntityId::object(72),
+                name: "Guard".to_owned(),
+            },
+        );
+        assert_eq!(town.decide(&world, secs(30.1)), None);
+        assert_eq!(town.decide(&world, secs(30.2)), open(72));
+        tell(&mut world, &mut town, no_store(72));
+        assert_eq!(town.decide(&world, secs(30.3)), open(71));
+        tell(&mut world, &mut town, opened(71));
+        assert_eq!(town.decide(&world, secs(30.4)), SALE);
+    }
+
+    #[test]
+    fn walks_into_reach_of_an_npc_that_was_not_named() {
+        let (mut world, mut town) = in_town(shopper());
+        tell(&mut world, &mut town, npc(71, 900.0));
+        town.decide(&world, secs(30.1));
+        assert_eq!(town.decide(&world, secs(30.2)), None);
+        assert_eq!(town.stage(), Stage::Walking);
+        assert_eq!(
+            town.decide(&world, secs(30.3)),
+            Some(Action::MoveTo(at(900.0, 0.0)))
+        );
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::SelfMoved {
+                position: at(720.0, 0.0),
+            },
+        );
+        assert_eq!(town.decide(&world, secs(33.0)), None);
+        assert_eq!(town.stage(), Stage::Trading);
+        assert_eq!(town.decide(&world, secs(33.1)), open(71));
+    }
+
+    #[test]
+    fn an_npc_it_does_not_reach_is_given_up() {
+        let (mut world, mut town) = in_town(shopper());
+        tell(&mut world, &mut town, npc(71, 900.0));
+        town.decide(&world, secs(30.1));
+        town.decide(&world, secs(30.2));
+        assert_eq!(town.stage(), Stage::Walking);
+        assert_eq!(town.decide(&world, secs(151.0)), None);
+        assert_eq!(town.stage(), Stage::Trading);
+        // It trades where it stands.
+        assert_eq!(town.decide(&world, secs(151.1)), SALE);
+    }
+
+    #[test]
+    fn a_wall_on_the_way_to_one_npc_sends_it_to_another() {
+        let (mut world, mut town) = in_town(shopper());
+        tell(&mut world, &mut town, npc(71, 500.0));
+        tell(&mut world, &mut town, npc(72, -600.0));
+        town.decide(&world, secs(30.1));
+        town.decide(&world, secs(30.2));
+        assert_eq!(
+            town.decide(&world, secs(30.3)),
+            Some(Action::MoveTo(at(500.0, 0.0)))
+        );
+        // It comes some way, and no farther.
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::SelfMoved {
+                position: at(50.0, 0.0),
+            },
+        );
+        town.decide(&world, secs(35.0));
+        town.decide(&world, secs(54.0));
+        assert_eq!(town.stage(), Stage::Walking);
+        assert_eq!(town.decide(&world, secs(55.1)), None);
+        assert_eq!(town.stage(), Stage::Trading);
+        assert_eq!(town.decide(&world, secs(55.2)), None);
+        assert_eq!(
+            town.decide(&world, secs(55.3)),
+            Some(Action::MoveTo(at(-600.0, 0.0)))
+        );
+    }
+
+    #[test]
+    fn asks_no_more_than_some_npcs() {
+        let (mut world, mut town) = in_town(shopper());
+        for raw in 71..90 {
+            tell(&mut world, &mut town, npc(raw, raw as f32));
+        }
+        town.decide(&world, secs(30.1));
+        for raw in 71..77 {
+            assert_eq!(town.decide(&world, secs(30.2)), open(raw));
+            tell(&mut world, &mut town, no_store(raw));
+        }
+        assert_eq!(town.decide(&world, secs(30.3)), SALE);
+    }
+
+    #[test]
+    fn a_store_that_was_closed_on_it_is_opened_again() {
+        let (mut world, mut town) = in_town(shopper());
+        tell(&mut world, &mut town, npc(71, 20.0));
+        town.decide(&world, secs(30.1));
+        assert_eq!(town.decide(&world, secs(30.2)), open(71));
+        tell(&mut world, &mut town, opened(71));
+        assert_eq!(town.decide(&world, secs(30.3)), SALE);
+        tell(&mut world, &mut town, GameEvent::NpcClosed);
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::Sold {
+                slot: Some(2),
+                gold: None,
+            },
+        );
+        // For the potions.
+        assert_eq!(town.decide(&world, secs(30.4)), open(71));
+    }
+
     #[test]
     fn a_whole_visit() {
         let (mut world, mut town) = start(&[(0, POTION, 4), (1, SCROLL, 2), (2, JUNK, 3)]);
@@ -691,11 +1064,16 @@ mod tests {
         assert_eq!(town.decide(&world, secs(29.0)), None);
         assert_eq!(town.stage(), Stage::Leaving);
 
-        // In town. No NPC was named: trade here.
+        // In town. No NPC was named: trade at one that is near.
         tell(&mut world, &mut town, entered(0.0, 0.0));
         assert_eq!(town.decide(&world, secs(30.0)), None);
         assert_eq!(town.decide(&world, secs(30.1)), None);
         assert_eq!(town.stage(), Stage::Trading);
+        // None is in view yet.
+        assert_eq!(town.decide(&world, secs(30.11)), None);
+        tell(&mut world, &mut town, npc(SMITH.raw, 30.0));
+        assert_eq!(town.decide(&world, secs(30.12)), open(SMITH.raw));
+        tell(&mut world, &mut town, opened(SMITH.raw));
         assert_eq!(
             town.decide(&world, secs(30.2)),
             Some(Action::Sell {
@@ -743,6 +1121,11 @@ mod tests {
             },
         );
         // Done, even before the bag is told again: nothing is bought twice.
+        // The store is closed, and once that is answered the visit is over.
+        assert_eq!(town.decide(&world, secs(30.55)), Some(Action::CloseNpc));
+        assert_eq!(town.decide(&world, secs(30.57)), None);
+        assert_eq!(town.stage(), Stage::Trading);
+        tell(&mut world, &mut town, GameEvent::NpcClosed);
         assert_eq!(town.decide(&world, secs(30.6)), None);
         assert_eq!(town.stage(), Stage::Idle);
         assert_eq!(town.visits(), 1);
@@ -869,8 +1252,10 @@ mod tests {
         tell(&mut world, &mut town, entered(0.0, 0.0));
         town.decide(&world, secs(30.0));
         town.decide(&world, secs(30.1));
+        // No NPC comes into view: after a while it buys where it stands.
+        assert_eq!(town.decide(&world, secs(44.9)), None);
         assert_eq!(
-            town.decide(&world, secs(30.2)),
+            town.decide(&world, secs(45.0)),
             Some(Action::Buy {
                 item: POTION,
                 quantity: 49
@@ -884,15 +1269,15 @@ mod tests {
                 reason: "insufficient gold".to_owned(),
             },
         );
-        assert_eq!(town.decide(&world, secs(30.3)), None);
+        assert_eq!(town.decide(&world, secs(45.1)), None);
         assert_eq!(town.visits(), 1);
         // Rested, and still short: no scroll is spent on it.
-        assert_eq!(town.decide(&world, secs(100.0)), None);
+        assert_eq!(town.decide(&world, secs(110.0)), None);
         assert_eq!(town.stage(), Stage::Idle);
         assert_eq!(town.decide(&world, secs(600.0)), None);
         // Much later it tries again.
         assert_eq!(
-            town.decide(&world, secs(701.0)),
+            town.decide(&world, secs(711.0)),
             Some(Action::UseItem { slot: 1 })
         );
     }

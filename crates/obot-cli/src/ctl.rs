@@ -65,6 +65,14 @@ fn bag_slot(what: &str, text: &str) -> Result<u32, String> {
         .map_err(|_| format!("{what} takes a slot, not '{text}'"))
 }
 
+/// The order to an NPC to open what it has.
+fn open_npc(raw: i64, service: pb::NpcService) -> A {
+    A::OpenNpc(pb::OpenNpc {
+        npc: Some(player(raw)),
+        service: service.into(),
+    })
+}
+
 fn monster(raw: i64) -> pb::EntityId {
     pb::EntityId {
         space: pb::IdSpace::Monster.into(),
@@ -167,6 +175,13 @@ impl Ask {
             ["learn", skill] => Ok(act(A::LearnSkill(pb::LearnSkill {
                 skill: id("learn", skill)?,
             }))),
+            ["open", npc] | ["open", npc, "store"] => {
+                Ok(act(open_npc(id("open", npc)?, pb::NpcService::Store)))
+            }
+            ["open", npc, "storage"] => {
+                Ok(act(open_npc(id("open", npc)?, pb::NpcService::Storage)))
+            }
+            ["close"] => Ok(act(A::CloseNpc(pb::CloseNpc {}))),
             ["buy", item, quantity] => Ok(act(A::Buy(pb::Buy {
                 item_id: id("buy", item)?,
                 quantity: count("buy", quantity)?,

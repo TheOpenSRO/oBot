@@ -53,8 +53,8 @@ pub use gates::{GateLink, GatePoint, Gates, Hop, Traveller};
 pub use hunt::Hunt;
 pub use link::Durability;
 pub use link::{
-    Action, ChatChannel, GameEvent, GameLink, LinkError, LinkKind, PartyLeave, PetItemState,
-    PickUpRefusal, RepairRefusal,
+    Action, ChatChannel, GameEvent, GameLink, LinkError, LinkKind, NpcService, PartyLeave,
+    PetItemState, PickUpRefusal, RepairRefusal,
 };
 pub use loot::Loot;
 pub use party::{Accept, PartyKeeper};

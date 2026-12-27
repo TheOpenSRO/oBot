@@ -172,7 +172,7 @@ fn usage() -> String {
          walk X,Z | halt | attack MONSTER | skill ID MONSTER | cast ID\n  \
          goto X Y [hunt RADIUS] | goto monster NAME | goto area NAME | goto stop\n  \
          learn ID | use SLOT | pickup ITEM\n  \
-         buy ITEM QUANTITY | sell SLOT QUANTITY | repair\n  \
+         open NPC [store|storage] | close | buy ITEM QUANTITY | sell SLOT QUANTITY | repair\n  \
          deposit SLOT QUANTITY | withdraw SLOT QUANTITY | revive [here]\n  \
          say TEXT | whisper NAME TEXT | party say TEXT\n  \
          party form PLAYER [exp] [items] [open] | party invite PLAYER\n  \
