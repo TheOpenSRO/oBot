@@ -3947,13 +3947,17 @@ mod tests {
         assert!(first > Instant::now());
         while link.poll().unwrap().is_some() {}
         assert_eq!(link.beat_at, Some(first));
+        // The server hangs up after the second, which that very poll may see.
+        let mut gone = false;
         for _ in 0..2 {
             let now = Instant::now();
             link.beat_at = Some(now);
-            link.poll().unwrap();
+            gone = link.poll().unwrap() == Some(GameEvent::Disconnected);
             assert!(link.beat_at.is_some_and(|at| at >= now + HEARTBEAT_EVERY));
         }
-        drain(&mut link);
+        if !gone {
+            drain(&mut link);
+        }
 
         let received = server.handle.join().unwrap();
         assert_eq!(received[1].data, [0xFF; 4]);
