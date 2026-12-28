@@ -611,6 +611,7 @@ impl ClientlessLink {
             }),
             height_from: None,
             entered,
+            beat_at: bridge.is_none().then(|| Instant::now() + HEARTBEAT_EVERY),
             bridge,
         }
     }
@@ -631,6 +632,12 @@ fn buff_owner(id: i64, monster: bool) -> EntityId {
 fn non_negative(v: i32) -> u32 {
     u32::try_from(v).unwrap_or(0)
 }
+
+/// How often the link tells the server that it is there, as the game's
+/// client does (OpenSRO's `heartbeat.gd`). A proxy may close a connection
+/// that sends nothing: OpenFilter does after 15 minutes, and a character that
+/// stands still has nothing else to send.
+const HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
 
 /// A character in the world over OpenSRO's wire, with no game client.
 pub struct ClientlessLink {
@@ -693,6 +700,9 @@ pub struct ClientlessLink {
     spawn_problems: Vec<String>,
     /// Set when the link plays through a client's bot bridge.
     bridge: Option<BridgeState>,
+    /// When the next heartbeat is due. None through a client's bridge: the
+    /// connection to the server is the client's, and so is its heartbeat.
+    beat_at: Option<Instant>,
     /// The character's id, once the server has sent it.
     me: Option<i64>,
     /// The wire angle the character faces, as far as the link knows: from
@@ -1924,6 +1934,7 @@ impl ClientlessLink {
                     .map_err(decode_failed(frame.opcode))?;
                 self.on_despawn(uid);
             }
+            op::PING_ECHO => {}
             other => self.count_unhandled(other),
         }
         Ok(())
@@ -2631,6 +2642,17 @@ impl ClientlessLink {
         })
     }
 
+    /// Sends the heartbeat when it is due. A failed write closes the link,
+    /// and [`GameEvent::Disconnected`] tells it.
+    fn beat(&mut self) {
+        let now = Instant::now();
+        if self.closed || self.beat_at.is_none_or(|at| now < at) {
+            return;
+        }
+        self.beat_at = Some(now + HEARTBEAT_EVERY);
+        let _ = self.send(op::PING, messages::HEARTBEAT.to_vec());
+    }
+
     /// Translates every whole frame the reader holds.
     fn drain_reader(&mut self) -> Result<(), LinkError> {
         loop {
@@ -2706,6 +2728,7 @@ impl GameLink for ClientlessLink {
     }
 
     fn poll(&mut self) -> Result<Option<GameEvent>, LinkError> {
+        self.beat();
         if self.events.is_empty() {
             self.pump()?;
         }
@@ -3900,6 +3923,47 @@ mod tests {
         let unhandled = link.unhandled();
         assert_eq!(unhandled.get(&0x00D8), Some(&1));
         assert_eq!(unhandled.get(&0x3305), Some(&2));
+    }
+
+    #[test]
+    fn tells_the_server_that_it_is_there() {
+        let beat = Frame::new(op::PING_ECHO, messages::HEARTBEAT.to_vec());
+        let server = serve(vec![
+            (
+                op::START,
+                vec![
+                    Frame::new(op::START_RESULT, vec![1]),
+                    Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
+                ],
+            ),
+            (op::PING, vec![beat.clone()]),
+            (op::PING, vec![beat]),
+        ]);
+        let session = Session::connect(server.addr, TIMEOUT).unwrap();
+        let mut link = session.enter_world("Bo").unwrap();
+
+        // Not at once, and then once each time it is due.
+        let first = link.beat_at.expect("a heartbeat of its own");
+        assert!(first > Instant::now());
+        while link.poll().unwrap().is_some() {}
+        assert_eq!(link.beat_at, Some(first));
+        for _ in 0..2 {
+            let now = Instant::now();
+            link.beat_at = Some(now);
+            link.poll().unwrap();
+            assert!(link.beat_at.is_some_and(|at| at >= now + HEARTBEAT_EVERY));
+        }
+        drain(&mut link);
+
+        let received = server.handle.join().unwrap();
+        assert_eq!(received[1].data, [0xFF; 4]);
+        assert_eq!(received[2].data, [0xFF; 4]);
+        // The echo says nothing new, and is not a message it does not know.
+        assert!(link.unhandled().is_empty());
+
+        // Closed: nothing is written any more.
+        link.beat_at = Some(Instant::now());
+        assert!(link.poll().unwrap().is_none());
     }
 
     #[test]
@@ -5647,6 +5711,8 @@ mod tests {
         let session = Session::connect(client.addr, TIMEOUT).unwrap();
         let mut link = session.attach(TOKEN, Some("Asha")).unwrap();
         assert_eq!(link.kind(), LinkKind::Bridge);
+        // The client has its own heartbeat.
+        assert!(link.beat_at.is_none());
         assert_eq!(link.server_knows_of_the_bot(), Some(true));
         assert_eq!(link.entered().zone, "field");
 

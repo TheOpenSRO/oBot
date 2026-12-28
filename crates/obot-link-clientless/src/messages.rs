@@ -39,7 +39,17 @@ pub mod op {
     /// Server to client: whether the start was accepted. An accepted start
     /// is followed by [`ENTER_WORLD_RESULT`].
     pub const START_RESULT: u16 = 0xB001;
+    /// Client to server: the connection's own check (`ping.go`), a `u32`
+    /// the server sends back. The server ends a connection that sent one and
+    /// then nothing for a minute.
+    pub const PING: u16 = 0x00FC;
+    /// Server to client: the answer to [`PING`], its four bytes.
+    pub const PING_ECHO: u16 = 0x00FD;
 }
+
+/// The payload of the [`op::PING`]s that only say the connection lives: the
+/// number the game's client sends in its own (`heartbeat.gd`).
+pub const HEARTBEAT: [u8; 4] = [0xFF; 4];
 
 /// The payload of [`op::LOGIN`] and [`op::REGISTER`]: the user name, then
 /// the password, each a string.
