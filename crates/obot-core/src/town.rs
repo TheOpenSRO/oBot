@@ -19,10 +19,10 @@
 //! store is opened ([`GameEvent::NpcOpened`]). The nearest one that does is
 //! gone to. With none in view it goes where the player's game files put one
 //! ([`Town::with_smiths_at`]), and without those the stores of the NPCs that
-//! did not say are opened to learn it. When none is found the repair is
-//! asked for
-//! where the character stands: an OpenSRO server up to 0.1.860 grants it
-//! anywhere, a later one refuses it, and the visit goes on.
+//! did not say are opened to learn it. When none is found, or no worn item
+//! is known to need it, the repair is asked for where the character stands:
+//! an OpenSRO server up to 0.1.860 grants it anywhere, a later one refuses
+//! it, and the visit goes on.
 //!
 //! What it needs to be told, because the game does not tell it: which
 //! items are return scrolls, and what to keep in stock. It goes only by
@@ -799,8 +799,11 @@ impl Town {
             return self.ask(Wait::Sale(stack.item_id), sale, now);
         }
         if self.repair && !self.repaired {
-            if let Err(meanwhile) = self.at_smith(world, me, now) {
-                return meanwhile;
+            // No walk for gear that is whole.
+            if world.most_worn().is_some_and(|(_, left)| left < 100) {
+                if let Err(meanwhile) = self.at_smith(world, me, now) {
+                    return meanwhile;
+                }
             }
             self.repaired = true;
             return self.ask(Wait::Repair, Action::RepairAll, now);
@@ -1096,6 +1099,7 @@ mod tests {
             &mut town,
             bag(&[(0, POTION, 4), (1, SCROLL, 2), (2, JUNK, 3)]),
         );
+        tell(&mut world, &mut town, worn(20));
         town.decide(&world, secs(0.0));
         tell(&mut world, &mut town, GameEvent::ItemUsed { slot: Some(1) });
         tell(&mut world, &mut town, entered(0.0, 0.0));
@@ -1286,6 +1290,15 @@ mod tests {
         quantity: 46,
     });
 
+    /// A worn item with `current` of 40 left.
+    fn worn(current: i32) -> GameEvent {
+        GameEvent::WornDurability(vec![crate::link::Durability {
+            slot: 6,
+            current,
+            max: 40,
+        }])
+    }
+
     fn sold() -> GameEvent {
         GameEvent::Sold {
             slot: Some(2),
@@ -1453,6 +1466,37 @@ mod tests {
     }
 
     #[test]
+    fn makes_no_walk_to_a_smith_for_gear_that_is_whole() {
+        // Whole, or its durability is not known.
+        for gear in [worn(40), GameEvent::WornDurability(Vec::new())] {
+            let (mut world, mut town) = in_town(shopper().repairing());
+            tell(&mut world, &mut town, gear);
+            tell(&mut world, &mut town, npc(71, 20.0));
+            tell(&mut world, &mut town, npc(72, 900.0));
+            let smith = GameEvent::NpcOffers {
+                npc: EntityId::object(72),
+                repairs: true,
+            };
+            tell(&mut world, &mut town, smith);
+            town.decide(&world, secs(30.1));
+            assert_eq!(town.decide(&world, secs(30.2)), open(71));
+            tell(&mut world, &mut town, opened(71));
+            assert_eq!(town.decide(&world, secs(30.3)), SALE);
+            tell(&mut world, &mut town, sold());
+            // What it carries may be worn: a server up to 0.1.860 repairs that.
+            assert_eq!(town.decide(&world, secs(30.4)), Some(Action::RepairAll));
+            tell(
+                &mut world,
+                &mut town,
+                GameEvent::RepairRefused {
+                    reason: RepairRefusal::NoSmith,
+                },
+            );
+            assert_eq!(town.decide(&world, secs(30.5)), BUY);
+        }
+    }
+
+    #[test]
     fn asks_for_the_repair_where_it_stands_when_no_npc_repairs() {
         let (mut world, mut town) = in_town(shopper().repairing());
         tell(&mut world, &mut town, npc(71, 20.0));
@@ -1560,13 +1604,6 @@ mod tests {
 
     #[test]
     fn a_broken_item_starts_a_visit_when_it_repairs() {
-        let worn = |current| {
-            GameEvent::WornDurability(vec![crate::link::Durability {
-                slot: 6,
-                current,
-                max: 40,
-            }])
-        };
         let (mut world, mut town) = start(&[(0, POTION, 5), (1, SCROLL, 3)]);
         tell(&mut world, &mut town, worn(1));
         assert_eq!(town.decide(&world, secs(0.0)), None);
