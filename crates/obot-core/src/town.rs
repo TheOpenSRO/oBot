@@ -14,17 +14,28 @@
 //! view, until one opens. When none does it trades where it stands, which
 //! an OpenSRO server allowed before it asked for an open store.
 //!
+//! A repair needs an NPC that repairs, a smith as a rule. An NPC says whether
+//! it does when it comes into view ([`GameEvent::NpcOffers`]) and when its
+//! store is opened ([`GameEvent::NpcOpened`]). The nearest one that does is
+//! gone to. With none in view it goes where the player's game files put one
+//! ([`Town::with_smiths_at`]), and without those the stores of the NPCs that
+//! did not say are opened to learn it. When none is found the repair is
+//! asked for
+//! where the character stands: an OpenSRO server up to 0.1.860 grants it
+//! anywhere, a later one refuses it, and the visit goes on.
+//!
 //! What it needs to be told, because the game does not tell it: which
 //! items are return scrolls, and what to keep in stock. It goes only by
 //! scroll: a character without one stays where it is.
 //!
 //! The waits here are oBot's own choices.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use crate::behaviour::{Behaviour, Lane};
 use crate::link::{Action, GameEvent, NpcService};
+use crate::place::from_game;
 use crate::route::{Finder, Found, Leg, Trip, Waypoint, WAY_PATIENCE};
 use crate::world::{Entity, EntityId, EntityKind, Position, World};
 
@@ -53,6 +64,18 @@ pub const NPC_REACH: f32 = 200.0;
 
 /// How many NPCs are asked to open a store in one visit.
 const OPEN_TRIES: usize = 6;
+
+/// How long an NPC that repairs is looked for in one visit. The time does
+/// not count against the walk to a store.
+pub const SMITH_PATIENCE: Duration = Duration::from_secs(90);
+
+/// How far a place where an NPC repairs may be to be walked to: across a
+/// town, not to the next one.
+pub const SMITH_FAR: f32 = 3000.0;
+
+/// How many NPCs are asked in one visit whether they repair. The next visit
+/// goes on with the others.
+const SMITH_TRIES: usize = 12;
 
 /// How long to wait before asking a walk again that the world does not
 /// show.
@@ -148,8 +171,26 @@ pub struct Town {
     repaired: bool,
     bought: BTreeSet<i64>,
     counter: Counter,
+    /// The NPC that has its store open repairs too.
+    repairs_here: bool,
     /// The NPCs that opened no store, or were not reached, in this visit.
     no_store: Vec<EntityId>,
+    /// How many of them were asked for a store to trade at, and for a repair.
+    store_tries: usize,
+    smith_tries: usize,
+    /// The NPC being asked or walked to is wanted for the repair.
+    for_repair: bool,
+    /// Since when an NPC that repairs is being looked for in this visit.
+    smith_since: Option<Duration>,
+    /// Whether an NPC repairs, for those that said so. Kept from visit to
+    /// visit; the ids hold for one connection.
+    smiths: HashMap<EntityId, bool>,
+    /// The game's X and Y of the places where an NPC repairs.
+    smiths_at: Vec<(f32, f32)>,
+    /// Of those, the one being walked to, and the ones done with in this
+    /// visit.
+    heading: Option<usize>,
+    been: Vec<usize>,
     /// An NPC that was not named, on the way to it.
     target: Option<EntityId>,
     /// When the character arrived in town.
@@ -209,7 +250,16 @@ impl Town {
             repaired: false,
             bought: BTreeSet::new(),
             counter: Counter::Shut,
+            repairs_here: false,
             no_store: Vec::new(),
+            store_tries: 0,
+            smith_tries: 0,
+            for_repair: false,
+            smith_since: None,
+            smiths: HashMap::new(),
+            smiths_at: Vec::new(),
+            heading: None,
+            been: Vec::new(),
             target: None,
             in_town: Duration::ZERO,
             unsold: BTreeSet::new(),
@@ -257,9 +307,17 @@ impl Town {
         self
     }
 
-    /// Has everything repaired at each visit.
+    /// Has everything repaired at each visit, and starts one when a worn
+    /// item is broken.
     pub fn repairing(mut self) -> Self {
         self.repair = true;
+        self
+    }
+
+    /// Goes to one of these places for a repair, the game's X and Y of
+    /// NPCs that repair, when no such NPC is in view.
+    pub fn with_smiths_at(mut self, places: impl IntoIterator<Item = (f32, f32)>) -> Self {
+        self.smiths_at.extend(places);
         self
     }
 
@@ -305,6 +363,7 @@ impl Town {
             || self
                 .worn_below
                 .is_some_and(|below| world.most_worn().is_some_and(|(_, left)| left < below))
+            || (self.repair && world.most_worn().is_some_and(|(_, left)| left == 0))
     }
 
     fn enter(&mut self, stage: Stage, now: Duration) {
@@ -322,8 +381,19 @@ impl Town {
         self.rest_until = Some(now + how_long);
         self.scroll_working = false;
         self.scroll_tries = 0;
+        self.repaired = false;
+        self.bought.clear();
+        self.unsold.clear();
+        self.sold.clear();
         self.counter = Counter::Shut;
+        self.repairs_here = false;
         self.no_store.clear();
+        self.store_tries = 0;
+        self.smith_tries = 0;
+        self.for_repair = false;
+        self.smith_since = None;
+        self.heading = None;
+        self.been.clear();
         self.target = None;
         self.enter(Stage::Idle, now);
     }
@@ -349,12 +419,19 @@ impl Town {
                     self.scroll_tries += 1;
                     self.waiting = None;
                 }
-                (GameEvent::NpcOpened { npc, .. }, Some(Wait::Open(asked))) if npc == asked => {
+                (GameEvent::NpcOpened { npc, repairs, .. }, Some(Wait::Open(asked)))
+                    if npc == asked =>
+                {
                     self.counter = Counter::Open;
+                    self.repairs_here = repairs;
+                    self.smiths.insert(npc, repairs);
+                    if self.for_repair && !repairs {
+                        self.smith_tries += 1;
+                    }
                     self.waiting = None;
                 }
                 (GameEvent::NpcRefused { npc, .. }, Some(Wait::Open(asked))) if npc == asked => {
-                    self.no_store.push(asked);
+                    self.pass_over(asked);
                     self.waiting = None;
                 }
                 (GameEvent::NpcClosed, Some(Wait::Close)) => self.waiting = None,
@@ -441,6 +518,119 @@ impl Town {
         })
     }
 
+    /// The NPC to go to for the repair next: one known to repair, then the
+    /// nearest of those that were not asked yet.
+    fn next_smith<'w>(&self, world: &'w World, me: Position) -> Option<&'w Entity> {
+        let known = |e: &Entity| self.smiths.get(&e.id).copied();
+        world
+            .entities()
+            .filter(|e| e.kind == EntityKind::Npc)
+            .filter(|e| !self.no_store.contains(&e.id) && known(e) != Some(false))
+            .min_by(|a, b| {
+                let key = |e: &Entity| (known(e).is_none(), flat_distance(me, e.position));
+                let (a, b) = (key(a), key(b));
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+            })
+    }
+
+    /// Where the place `index` of [`Self::smiths_at`] is in the frame.
+    fn smith_place(&self, world: &World, index: usize) -> Option<(f32, f32)> {
+        let &(x, y) = self.smiths_at.get(index)?;
+        from_game(world.frame(), x, y)
+    }
+
+    /// The nearest place where an NPC repairs that is not done with.
+    fn next_place(&self, world: &World, me: Position) -> Option<usize> {
+        (0..self.smiths_at.len())
+            .filter(|index| !self.been.contains(index))
+            .filter_map(|index| {
+                let (x, z) = self.smith_place(world, index)?;
+                let away = (x - me.x).hypot(z - me.z);
+                (away <= SMITH_FAR).then_some((index, away))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(index, _)| index)
+    }
+
+    /// The walk to an NPC or to a place is over, `reached` or not.
+    fn arrive(&mut self, goal: Option<EntityId>, reached: bool, now: Duration) {
+        if let (Some(npc), false) = (goal, reached) {
+            self.pass_over(npc);
+        }
+        // A place is looked at once.
+        self.been.extend(self.heading.take());
+        self.target = None;
+        self.enter(Stage::Trading, now);
+    }
+
+    /// An NPC opened no store or was not reached: not again in this visit.
+    fn pass_over(&mut self, npc: EntityId) {
+        self.no_store.push(npc);
+        if self.for_repair {
+            self.smith_tries += 1;
+        } else {
+            self.store_tries += 1;
+        }
+    }
+
+    /// Sees to it that an NPC that repairs has its store open. `Err` is
+    /// what to do meanwhile; `Ok`, ask for the repair: there, or where the
+    /// character stands when no such NPC was found.
+    fn at_smith(
+        &mut self,
+        world: &World,
+        me: Position,
+        now: Duration,
+    ) -> Result<(), Option<Action>> {
+        let since = *self.smith_since.get_or_insert(now);
+        let looked = now.saturating_sub(since);
+        let found = self.counter == Counter::Open && self.repairs_here;
+        let next = if found || looked >= SMITH_PATIENCE || self.smith_tries >= SMITH_TRIES {
+            None
+        } else {
+            let npc = self.next_smith(world, me);
+            let sure = npc.is_some_and(|npc| self.smiths.contains_key(&npc.id));
+            if let (false, Some(place)) = (sure, self.next_place(world, me)) {
+                if self.counter == Counter::Open {
+                    self.counter = Counter::Shut;
+                    return Err(self.ask(Wait::Close, Action::CloseNpc, now));
+                }
+                self.for_repair = true;
+                self.heading = Some(place);
+                self.enter(Stage::Walking, now);
+                return Err(None);
+            }
+            match npc {
+                Some(npc) => Some((npc.id, flat_distance(me, npc.position))),
+                // The NPCs come into view a moment after the arrival.
+                None if now.saturating_sub(self.in_town) < NPC_PATIENCE => return Err(None),
+                None => None,
+            }
+        };
+        let Some((npc, away)) = next else {
+            self.smith_since = None;
+            self.for_repair = false;
+            self.in_town += looked;
+            return Ok(());
+        };
+        if self.counter == Counter::Open {
+            // One NPC at a time, and none on the walk.
+            self.counter = Counter::Shut;
+            return Err(self.ask(Wait::Close, Action::CloseNpc, now));
+        }
+        self.for_repair = true;
+        if away <= NPC_REACH {
+            let open = Action::OpenNpc {
+                npc,
+                service: NpcService::Store,
+            };
+            return Err(self.ask(Wait::Open(npc), open, now));
+        }
+        self.target = Some(npc);
+        self.enter(Stage::Walking, now);
+        Err(None)
+    }
+
     /// Sees to it that a store is open before a sale or a buy. `Err` is
     /// what to do meanwhile; `Ok`, go on.
     fn at_counter(
@@ -452,7 +642,8 @@ impl Town {
         if self.counter != Counter::Shut {
             return Ok(());
         }
-        if self.no_store.len() >= OPEN_TRIES {
+        self.for_repair = false;
+        if self.store_tries >= OPEN_TRIES {
             self.counter = Counter::Without;
             return Ok(());
         }
@@ -482,37 +673,48 @@ impl Town {
     }
 
     fn walk(&mut self, world: &World, me: Position, now: Duration) -> Option<Action> {
-        let (npc, near) = match self.target {
-            Some(id) => (world.entity(id), NPC_REACH),
-            None => (self.named(world), NPC_NEAR),
-        };
-        let Some(npc) = npc else {
-            // No NPC was named, or it is not in view: trade here, at
-            // whichever NPC has a store.
-            if self.target.is_some()
-                || self.npc.is_none()
-                || now.saturating_sub(self.since) >= NPC_PATIENCE
-            {
-                self.target = None;
-                self.enter(Stage::Trading, now);
-            }
-            return None;
-        };
-        let away = flat_distance(me, npc.position);
-        if away <= near || now.saturating_sub(self.since) >= WALK_PATIENCE {
-            if away > NPC_REACH {
-                self.no_store.push(npc.id);
-            }
-            self.target = None;
+        if self.heading.is_some()
+            && self
+                .next_smith(world, me)
+                .is_some_and(|npc| self.smiths.contains_key(&npc.id))
+        {
+            // One that repairs is in view: to that one.
+            self.heading = None;
             self.enter(Stage::Trading, now);
             return None;
         }
+        let npc = |e: &Entity| (Some(e.id), (e.position.x, e.position.z));
+        let (goal, near) = match (self.heading, self.target) {
+            (Some(place), _) => {
+                let place = self.smith_place(world, place);
+                (place.map(|at| (None, at)), NPC_NEAR)
+            }
+            (None, Some(id)) => (world.entity(id).map(npc), NPC_REACH),
+            (None, None) => (self.named(world).map(npc), NPC_NEAR),
+        };
+        let Some((npc, (x, z))) = goal else {
+            // No NPC was named, or it is not in view: trade here, at
+            // whichever NPC has a store.
+            if self.target.is_some()
+                || self.heading.is_some()
+                || self.npc.is_none()
+                || now.saturating_sub(self.since) >= NPC_PATIENCE
+            {
+                self.arrive(None, false, now);
+            }
+            return None;
+        };
+        let away = (x - me.x).hypot(z - me.z);
+        let late = match self.smith_since.filter(|_| self.for_repair) {
+            Some(since) => now.saturating_sub(since) >= SMITH_PATIENCE,
+            None => now.saturating_sub(self.since) >= WALK_PATIENCE,
+        };
+        if away <= near || late {
+            self.arrive(npc, away <= NPC_REACH, now);
+            return None;
+        }
         if let (Some(finder), false) = (&self.finder, self.way_asked) {
-            let to = Waypoint {
-                x: npc.position.x,
-                z: npc.position.z,
-                y: None,
-            };
+            let to = Waypoint { x, z, y: None };
             match finder.way(world.frame(), me, to) {
                 Found::Looking => {
                     // It stands while the way is looked for, a while;
@@ -541,11 +743,7 @@ impl Town {
         match self.nearest {
             Some((least, since)) if away > least - 1.0 => {
                 if now.saturating_sub(since) >= NO_NEARER {
-                    if away > NPC_REACH {
-                        self.no_store.push(npc.id);
-                    }
-                    self.target = None;
-                    self.enter(Stage::Trading, now);
+                    self.arrive(npc, away <= NPC_REACH, now);
                     return None;
                 }
             }
@@ -553,7 +751,7 @@ impl Town {
         }
         let shown = world
             .destination()
-            .is_some_and(|d| flat_distance(d, npc.position) <= 1.0);
+            .is_some_and(|d| (x - d.x).hypot(z - d.z) <= 1.0);
         let due = self
             .walked_at
             .is_none_or(|at| !shown && now.saturating_sub(at) >= WALK_RETRY);
@@ -561,11 +759,7 @@ impl Town {
             return None;
         }
         self.walked_at = Some(now);
-        Some(Action::MoveTo(Position {
-            x: npc.position.x,
-            y: me.y,
-            z: npc.position.z,
-        }))
+        Some(Action::MoveTo(Position { x, y: me.y, z }))
     }
 
     fn trade(&mut self, world: &World, me: Position, now: Duration) -> Option<Action> {
@@ -579,7 +773,7 @@ impl Town {
                     self.unsold.insert(item);
                 }
                 Wait::Open(npc) => {
-                    self.no_store.push(npc);
+                    self.pass_over(npc);
                     // The store may open yet, and a character with an NPC
                     // open can use no item. The game takes the end after
                     // the open, so it closes that one too.
@@ -605,6 +799,9 @@ impl Town {
             return self.ask(Wait::Sale(stack.item_id), sale, now);
         }
         if self.repair && !self.repaired {
+            if let Err(meanwhile) = self.at_smith(world, me, now) {
+                return meanwhile;
+            }
             self.repaired = true;
             return self.ask(Wait::Repair, Action::RepairAll, now);
         }
@@ -632,10 +829,6 @@ impl Town {
         // until then nothing new is started.
         self.visits += 1;
         self.just_visited = true;
-        self.repaired = false;
-        self.bought.clear();
-        self.unsold.clear();
-        self.sold.clear();
         self.rest(REST, now);
         None
     }
@@ -657,6 +850,11 @@ impl Behaviour for Town {
     fn on_event(&mut self, _world: &World, event: &GameEvent) {
         match event {
             GameEvent::Inventory(_) => self.bag_known = true,
+            GameEvent::NpcOffers { npc, repairs } => {
+                self.smiths.insert(*npc, *repairs);
+            }
+            // The game may number its NPCs anew.
+            GameEvent::Connected => self.smiths.clear(),
             GameEvent::EnteredWorld { .. }
             | GameEvent::ItemUsed { .. }
             | GameEvent::ItemUseRefused { .. }
@@ -868,6 +1066,16 @@ mod tests {
         GameEvent::NpcOpened {
             npc: EntityId::object(raw),
             service: NpcService::Store,
+            repairs: false,
+        }
+    }
+
+    /// The store of an NPC that repairs as well.
+    fn opened_smith(raw: i64) -> GameEvent {
+        GameEvent::NpcOpened {
+            npc: EntityId::object(raw),
+            service: NpcService::Store,
+            repairs: true,
         }
     }
 
@@ -1073,6 +1281,346 @@ mod tests {
         assert_eq!(town.decide(&world, secs(30.4)), open(71));
     }
 
+    const BUY: Option<Action> = Some(Action::Buy {
+        item: POTION,
+        quantity: 46,
+    });
+
+    fn sold() -> GameEvent {
+        GameEvent::Sold {
+            slot: Some(2),
+            gold: None,
+        }
+    }
+
+    fn repaired() -> GameEvent {
+        GameEvent::Repaired { gold_spent: 9 }
+    }
+
+    /// Lets a visit that has bought everything end, and leaves the
+    /// character well stocked.
+    fn finish(world: &mut World, town: &mut Town, at: f32) {
+        let bought = GameEvent::Bought {
+            item: POTION,
+            quantity: 46,
+        };
+        tell(world, town, bought);
+        assert_eq!(town.decide(world, secs(at)), Some(Action::CloseNpc));
+        tell(world, town, GameEvent::NpcClosed);
+        assert_eq!(town.decide(world, secs(at + 0.1)), None);
+        assert_eq!(town.stage(), Stage::Idle);
+        tell(world, town, bag(&[(0, POTION, 50), (1, SCROLL, 5)]));
+        assert_eq!(town.decide(world, secs(at + 0.2)), None);
+    }
+
+    #[test]
+    fn goes_on_to_an_npc_that_repairs_and_remembers_it() {
+        let (mut world, mut town) = in_town(shopper().repairing());
+        tell(&mut world, &mut town, npc(71, 20.0));
+        tell(&mut world, &mut town, npc(72, 90.0));
+        town.decide(&world, secs(30.1));
+        assert_eq!(town.decide(&world, secs(30.2)), open(71));
+        tell(&mut world, &mut town, opened(71));
+        assert_eq!(town.decide(&world, secs(30.3)), SALE);
+        tell(&mut world, &mut town, sold());
+        // That one does not repair: it is left before the next is asked.
+        assert_eq!(town.decide(&world, secs(30.4)), Some(Action::CloseNpc));
+        tell(&mut world, &mut town, GameEvent::NpcClosed);
+        assert_eq!(town.decide(&world, secs(30.5)), open(72));
+        tell(&mut world, &mut town, opened_smith(72));
+        assert_eq!(town.decide(&world, secs(30.6)), Some(Action::RepairAll));
+        tell(&mut world, &mut town, repaired());
+        // Its store is open: it buys there.
+        assert_eq!(town.decide(&world, secs(30.7)), BUY);
+        finish(&mut world, &mut town, 31.0);
+
+        // Rested, and it has enough.
+        assert_eq!(town.decide(&world, secs(150.0)), None);
+
+        // The next visit goes to that one at once, though 71 is nearer.
+        tell(
+            &mut world,
+            &mut town,
+            bag(&[(0, POTION, 4), (1, SCROLL, 5)]),
+        );
+        assert_eq!(
+            town.decide(&world, secs(200.0)),
+            Some(Action::UseItem { slot: 1 })
+        );
+        tell(&mut world, &mut town, GameEvent::ItemUsed { slot: Some(1) });
+        tell(&mut world, &mut town, entered(0.0, 0.0));
+        tell(&mut world, &mut town, npc(71, 20.0));
+        tell(&mut world, &mut town, npc(72, 90.0));
+        town.decide(&world, secs(230.0));
+        town.decide(&world, secs(230.1));
+        assert_eq!(town.decide(&world, secs(230.2)), open(72));
+
+        // Another connection: the ids may mean others.
+        tell(&mut world, &mut town, GameEvent::Connected);
+        assert!(town.smiths.is_empty());
+    }
+
+    #[test]
+    fn goes_straight_to_the_npc_that_said_it_repairs() {
+        let offers = |raw, repairs| GameEvent::NpcOffers {
+            npc: EntityId::object(raw),
+            repairs,
+        };
+        let (mut world, mut town) = in_town(shopper().repairing());
+        for (raw, x, repairs) in [(71, 20.0, false), (73, 40.0, false), (72, 900.0, true)] {
+            tell(&mut world, &mut town, npc(raw, x));
+            tell(&mut world, &mut town, offers(raw, repairs));
+        }
+        town.decide(&world, secs(30.1));
+        assert_eq!(town.decide(&world, secs(30.2)), open(71));
+        tell(&mut world, &mut town, opened(71));
+        assert_eq!(town.decide(&world, secs(30.3)), SALE);
+        tell(&mut world, &mut town, sold());
+        assert_eq!(town.decide(&world, secs(30.4)), Some(Action::CloseNpc));
+        tell(&mut world, &mut town, GameEvent::NpcClosed);
+        // Past 73, which does not.
+        assert_eq!(town.decide(&world, secs(30.5)), None);
+        assert_eq!(town.stage(), Stage::Walking);
+        assert_eq!(town.target, Some(EntityId::object(72)));
+        tell(&mut world, &mut town, entered(880.0, 0.0));
+        for (raw, x, repairs) in [(73, 40.0, false), (72, 900.0, true)] {
+            tell(&mut world, &mut town, npc(raw, x));
+            tell(&mut world, &mut town, offers(raw, repairs));
+        }
+        assert_eq!(town.decide(&world, secs(40.0)), None);
+        assert_eq!(town.decide(&world, secs(40.1)), open(72));
+        tell(&mut world, &mut town, opened_smith(72));
+        assert_eq!(town.decide(&world, secs(40.2)), Some(Action::RepairAll));
+        tell(&mut world, &mut town, repaired());
+        assert_eq!(town.decide(&world, secs(40.3)), BUY);
+    }
+
+    #[test]
+    fn goes_where_the_game_files_put_one_that_repairs() {
+        let frame = |x| GameEvent::EnteredWorld {
+            zone: "town".to_owned(),
+            frame: "97/168".to_owned(),
+            position: at(x, 0.0),
+        };
+        // The next town's, the one here, and one a little farther.
+        let places = [(6432.0, 9000.0), (6532.0, 1056.0), (6582.0, 1056.0)];
+        let shopper = shopper().repairing().with_smiths_at(places);
+        let (mut world, mut town) = in_town(shopper);
+        tell(&mut world, &mut town, frame(0.0));
+        let near = |raw, x, repairs| {
+            let offers = GameEvent::NpcOffers {
+                npc: EntityId::object(raw),
+                repairs,
+            };
+            [npc(raw, x), offers]
+        };
+        for event in near(71, 20.0, false) {
+            tell(&mut world, &mut town, event);
+        }
+        town.decide(&world, secs(30.1));
+        assert_eq!(town.decide(&world, secs(30.2)), open(71));
+        tell(&mut world, &mut town, opened(71));
+        assert_eq!(town.decide(&world, secs(30.3)), SALE);
+        tell(&mut world, &mut town, sold());
+        assert_eq!(town.decide(&world, secs(30.4)), Some(Action::CloseNpc));
+        tell(&mut world, &mut town, GameEvent::NpcClosed);
+        assert_eq!(town.decide(&world, secs(30.5)), None);
+        assert_eq!(town.heading, Some(1));
+        assert_eq!(
+            town.decide(&world, secs(30.6)),
+            Some(Action::MoveTo(at(1000.0, 0.0)))
+        );
+        // There, and nobody is: on to the other place.
+        tell(&mut world, &mut town, frame(990.0));
+        assert_eq!(town.decide(&world, secs(40.0)), None);
+        assert_eq!(town.been, [1]);
+        assert_eq!(town.decide(&world, secs(40.1)), None);
+        assert_eq!(town.heading, Some(2));
+        // One comes into view on the way: to that one.
+        for event in near(72, 1300.0, true) {
+            tell(&mut world, &mut town, event);
+        }
+        assert_eq!(town.decide(&world, secs(40.2)), None);
+        assert_eq!(town.decide(&world, secs(40.3)), None);
+        assert_eq!(
+            (town.heading, town.target),
+            (None, Some(EntityId::object(72)))
+        );
+        assert_eq!(
+            town.decide(&world, secs(40.4)),
+            Some(Action::MoveTo(at(1300.0, 0.0)))
+        );
+    }
+
+    #[test]
+    fn asks_for_the_repair_where_it_stands_when_no_npc_repairs() {
+        let (mut world, mut town) = in_town(shopper().repairing());
+        tell(&mut world, &mut town, npc(71, 20.0));
+        town.decide(&world, secs(30.1));
+        assert_eq!(town.decide(&world, secs(30.2)), open(71));
+        tell(&mut world, &mut town, opened(71));
+        assert_eq!(town.decide(&world, secs(30.3)), SALE);
+        tell(&mut world, &mut town, sold());
+        // A smith may come into view yet.
+        assert_eq!(town.decide(&world, secs(30.4)), None);
+        assert_eq!(town.decide(&world, secs(44.9)), None);
+        assert_eq!(town.decide(&world, secs(45.1)), Some(Action::RepairAll));
+        // An OpenSRO server after 0.1.860 says no; the visit goes on.
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::RepairRefused {
+                reason: RepairRefusal::NoSmith,
+            },
+        );
+        assert_eq!(town.decide(&world, secs(45.2)), BUY);
+        finish(&mut world, &mut town, 46.0);
+    }
+
+    #[test]
+    fn buys_all_the_same_when_the_smith_cannot_be_reached() {
+        let (mut world, mut town) = in_town(shopper().repairing());
+        tell(&mut world, &mut town, npc(71, 20.0));
+        tell(&mut world, &mut town, npc(72, 900.0));
+        town.decide(&world, secs(30.1));
+        assert_eq!(town.decide(&world, secs(30.2)), open(71));
+        tell(&mut world, &mut town, opened(71));
+        assert_eq!(town.decide(&world, secs(30.3)), SALE);
+        tell(&mut world, &mut town, sold());
+        assert_eq!(town.decide(&world, secs(30.4)), Some(Action::CloseNpc));
+        tell(&mut world, &mut town, GameEvent::NpcClosed);
+        // It walks, and comes no nearer: a wall.
+        assert_eq!(town.decide(&world, secs(30.5)), None);
+        assert_eq!(town.stage(), Stage::Walking);
+        assert!(matches!(
+            town.decide(&world, secs(30.6)),
+            Some(Action::MoveTo(_))
+        ));
+        town.decide(&world, secs(51.0));
+        assert_eq!(town.stage(), Stage::Trading);
+        // Nobody else is there: it asks where it stands, and then goes back
+        // to the store for the potions.
+        assert_eq!(town.decide(&world, secs(51.1)), Some(Action::RepairAll));
+        tell(&mut world, &mut town, repaired());
+        assert_eq!(town.decide(&world, secs(51.2)), open(71));
+        tell(&mut world, &mut town, opened(71));
+        assert_eq!(town.decide(&world, secs(51.3)), BUY);
+        finish(&mut world, &mut town, 52.0);
+    }
+
+    #[test]
+    fn asks_only_so_many_npcs_for_the_repair() {
+        let (mut world, mut town) = in_town(shopper().repairing());
+        for raw in 0..20_i16 {
+            tell(
+                &mut world,
+                &mut town,
+                npc(100 + i64::from(raw), 5.0 + f32::from(raw)),
+            );
+        }
+        town.decide(&world, secs(30.05));
+        assert_eq!(town.decide(&world, secs(30.06)), open(100));
+        tell(&mut world, &mut town, opened(100));
+        assert_eq!(town.decide(&world, secs(30.07)), SALE);
+        tell(&mut world, &mut town, sold());
+        assert_eq!(town.decide(&world, secs(30.08)), Some(Action::CloseNpc));
+        tell(&mut world, &mut town, GameEvent::NpcClosed);
+        for raw in 0..SMITH_TRIES {
+            let raw = 101 + i64::try_from(raw).unwrap();
+            assert_eq!(town.decide(&world, secs(30.1)), open(raw));
+            tell(&mut world, &mut town, no_store(raw));
+        }
+        assert_eq!(town.decide(&world, secs(30.2)), Some(Action::RepairAll));
+        tell(&mut world, &mut town, repaired());
+        // Those were not asked for a store to trade at: there is one still.
+        assert_eq!(town.decide(&world, secs(30.3)), open(100));
+        tell(&mut world, &mut town, opened(100));
+        assert_eq!(town.decide(&world, secs(30.4)), BUY);
+    }
+
+    #[test]
+    fn a_repair_it_cannot_pay_does_not_end_the_visit() {
+        let (mut world, mut town) = in_town(shopper().repairing());
+        tell(&mut world, &mut town, npc(72, 20.0));
+        town.decide(&world, secs(30.1));
+        assert_eq!(town.decide(&world, secs(30.2)), open(72));
+        tell(&mut world, &mut town, opened_smith(72));
+        assert_eq!(town.decide(&world, secs(30.3)), SALE);
+        tell(&mut world, &mut town, sold());
+        assert_eq!(town.decide(&world, secs(30.4)), Some(Action::RepairAll));
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::RepairRefused {
+                reason: RepairRefusal::NotEnoughGold,
+            },
+        );
+        assert_eq!(town.decide(&world, secs(30.5)), BUY);
+    }
+
+    #[test]
+    fn a_broken_item_starts_a_visit_when_it_repairs() {
+        let worn = |current| {
+            GameEvent::WornDurability(vec![crate::link::Durability {
+                slot: 6,
+                current,
+                max: 40,
+            }])
+        };
+        let (mut world, mut town) = start(&[(0, POTION, 5), (1, SCROLL, 3)]);
+        tell(&mut world, &mut town, worn(1));
+        assert_eq!(town.decide(&world, secs(0.0)), None);
+        tell(&mut world, &mut town, worn(0));
+        let scroll = Some(Action::UseItem { slot: 1 });
+        assert_eq!(town.decide(&world, secs(1.0)), scroll);
+        tell(&mut world, &mut town, GameEvent::ItemUsed { slot: Some(1) });
+        tell(&mut world, &mut town, entered(0.0, 0.0));
+        tell(&mut world, &mut town, npc(72, 20.0));
+        town.decide(&world, secs(30.0));
+        town.decide(&world, secs(30.1));
+        assert_eq!(town.decide(&world, secs(30.2)), open(72));
+        tell(&mut world, &mut town, opened_smith(72));
+        assert_eq!(town.decide(&world, secs(30.3)), Some(Action::RepairAll));
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::RepairRefused {
+                reason: RepairRefusal::NotEnoughGold,
+            },
+        );
+        // It has potions left, but buys up to its stock in passing.
+        assert!(matches!(
+            town.decide(&world, secs(30.4)),
+            Some(Action::Buy { .. })
+        ));
+        tell(
+            &mut world,
+            &mut town,
+            GameEvent::BuyRefused {
+                item: None,
+                reason: "no gold".to_owned(),
+            },
+        );
+        assert_eq!(town.decide(&world, secs(30.5)), Some(Action::CloseNpc));
+        tell(&mut world, &mut town, GameEvent::NpcClosed);
+        assert_eq!(town.decide(&world, secs(30.6)), None);
+        // Still broken: it does not run to town again and again.
+        assert_eq!(town.decide(&world, secs(100.0)), None);
+        assert_eq!(town.decide(&world, secs(600.0)), None);
+        assert_eq!(town.decide(&world, secs(800.0)), scroll);
+
+        // Without the wish to repair it is no reason to go.
+        let (mut world, _) = start(&[(0, POTION, 5), (1, SCROLL, 1)]);
+        let mut town = shopper();
+        tell(
+            &mut world,
+            &mut town,
+            bag(&[(0, POTION, 5), (1, SCROLL, 1)]),
+        );
+        tell(&mut world, &mut town, worn(0));
+        assert_eq!(town.decide(&world, secs(0.0)), None);
+    }
+
     #[test]
     fn a_whole_visit() {
         let (mut world, mut town) = start(&[(0, POTION, 4), (1, SCROLL, 2), (2, JUNK, 3)]);
@@ -1097,7 +1645,7 @@ mod tests {
         assert_eq!(town.decide(&world, secs(30.11)), None);
         tell(&mut world, &mut town, npc(SMITH.raw, 30.0));
         assert_eq!(town.decide(&world, secs(30.12)), open(SMITH.raw));
-        tell(&mut world, &mut town, opened(SMITH.raw));
+        tell(&mut world, &mut town, opened_smith(SMITH.raw));
         assert_eq!(
             town.decide(&world, secs(30.2)),
             Some(Action::Sell {

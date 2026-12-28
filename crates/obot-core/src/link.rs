@@ -445,12 +445,21 @@ pub enum GameEvent {
         /// Its id.
         id: EntityId,
     },
+    /// An NPC came into view and said what it offers.
+    NpcOffers {
+        /// The NPC.
+        npc: EntityId,
+        /// It repairs.
+        repairs: bool,
+    },
     /// An NPC's store or storage was opened for the character.
     NpcOpened {
         /// The NPC.
         npc: EntityId,
         /// What it opened.
         service: NpcService,
+        /// It repairs as well.
+        repairs: bool,
     },
     /// An NPC did not open what was asked.
     NpcRefused {
@@ -764,6 +773,10 @@ pub enum RepairRefusal {
     CannotBeRepaired,
     /// The character is busy with something else.
     Busy,
+    /// No NPC that repairs is open.
+    NoSmith,
+    /// The NPC that is open is out of reach.
+    TooFar,
     /// Another code of the game's.
     Other(i32),
 }

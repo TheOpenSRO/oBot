@@ -592,9 +592,14 @@ pub fn event(event: GameEvent) -> Option<pb::event::Event> {
             slot: slot.map(u32::from),
             reason,
         })),
-        GameEvent::NpcOpened { npc, service } => Some(E::NpcOpened(pb::NpcOpened {
+        GameEvent::NpcOpened {
+            npc,
+            service,
+            repairs,
+        } => Some(E::NpcOpened(pb::NpcOpened {
             npc: Some(entity_id(npc)),
             service: npc_service(service).into(),
+            repairs,
         })),
         GameEvent::NpcRefused { npc, reason } => Some(E::NpcRefused(pb::NpcRefused {
             npc: Some(entity_id(npc)),
@@ -694,6 +699,8 @@ pub fn repair_refusal(reason: RepairRefusal) -> String {
         RepairRefusal::NothingToRepair => "nothing to repair".to_owned(),
         RepairRefusal::CannotBeRepaired => "cannot be repaired".to_owned(),
         RepairRefusal::Busy => "busy".to_owned(),
+        RepairRefusal::NoSmith => "no NPC that repairs is open".to_owned(),
+        RepairRefusal::TooFar => "the NPC is too far".to_owned(),
         RepairRefusal::Other(code) => format!("code {code}"),
     }
 }

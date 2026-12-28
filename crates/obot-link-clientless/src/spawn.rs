@@ -764,7 +764,7 @@ pub(crate) mod tests {
             Some(name) => {
                 b.push(NPC_FLAG_NAME | NPC_FLAG_INTERACTIONS);
                 s(&mut b, name);
-                b.extend_from_slice(&[2, 7, 8]);
+                b.extend_from_slice(&[2, 4, 7]);
             }
             None => b.push(0),
         }
@@ -954,7 +954,7 @@ pub(crate) mod tests {
         r.finish().unwrap();
         assert_eq!((n.ref_id, n.body.uid), (NPC_REF, 7));
         assert_eq!(n.name.as_deref(), Some("Smith"));
-        assert_eq!(n.interactions, [7, 8]);
+        assert_eq!(n.interactions, [4, 7]);
 
         let data = npc_bytes(8, 0x0102, (5.0, 6.0, 7.0), None);
         let mut r = Reader::new(&data);

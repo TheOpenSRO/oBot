@@ -1500,6 +1500,8 @@ impl ClientlessLink {
                         repair_code::NOTHING_TO_REPAIR => RepairRefusal::NothingToRepair,
                         repair_code::CANNOT_BE_REPAIRED => RepairRefusal::CannotBeRepaired,
                         repair_code::BUSY => RepairRefusal::Busy,
+                        repair_code::NO_SMITH => RepairRefusal::NoSmith,
+                        repair_code::TOO_FAR => RepairRefusal::TooFar,
                         other => RepairRefusal::Other(other),
                     };
                     self.events.push_back(GameEvent::RepairRefused { reason });
@@ -1978,20 +1980,27 @@ impl ClientlessLink {
     }
 
     /// The answer to a select. Through a client the select is the client's,
-    /// and only its refusal says something: the open will not follow.
-    fn on_npc_select(&mut self, result: Result<u32, u16>) -> Result<(), LinkError> {
+    /// and the open goes out without this link.
+    fn on_npc_select(
+        &mut self,
+        result: Result<crate::town::SelectedNpc, u16>,
+    ) -> Result<(), LinkError> {
         let Some(talk) = self.npc_talk else {
             return Ok(());
         };
         match (result, talk.stage) {
-            (Ok(npc), TalkStage::Selecting) if npc == talk.npc => {
+            (Ok(chosen), TalkStage::Selecting | TalkStage::Opening) if chosen.npc == talk.npc => {
                 self.npc_talk = Some(NpcTalk {
                     stage: TalkStage::Opening,
+                    repairs: chosen.repairs,
                     ..talk
                 });
+                if talk.stage == TalkStage::Opening {
+                    return Ok(());
+                }
                 self.send(
                     crate::town::op::NPC_OPEN,
-                    crate::town::npc_open_request(npc, talk.service),
+                    crate::town::npc_open_request(talk.npc, talk.service),
                 )
             }
             (Err(code), TalkStage::Selecting | TalkStage::Opening) => {
@@ -2008,6 +2017,7 @@ impl ClientlessLink {
             self.events.push_back(GameEvent::NpcOpened {
                 npc: EntityId::object(i64::from(talk.npc)),
                 service: talk.service,
+                repairs: talk.repairs,
             });
         }
     }
@@ -2453,6 +2463,12 @@ impl ClientlessLink {
         if let Some(name) = name {
             self.events.push_back(GameEvent::EntityNamed { id, name });
         }
+        if let Record::Npc(npc) = record {
+            self.events.push_back(GameEvent::NpcOffers {
+                npc: id,
+                repairs: npc.interactions.contains(&crate::town::OFFERS_REPAIR),
+            });
+        }
         // A body that spawned on its way somewhere says where it is going.
         if let Mover::ToField {
             region, x, y, z, ..
@@ -2874,6 +2890,7 @@ impl GameLink for ClientlessLink {
                     npc: id,
                     service,
                     stage,
+                    repairs: false,
                 });
                 Ok(())
             }
@@ -2955,6 +2972,8 @@ struct NpcTalk {
     npc: u32,
     service: obot_core::NpcService,
     stage: TalkStage,
+    /// It said that it repairs when it was selected.
+    repairs: bool,
 }
 
 /// A sale or a deposit asked of a client's bridge, by its bag slot.
@@ -4423,10 +4442,18 @@ mod tests {
                     id: EntityId::object(7),
                     name: "Smith".to_owned(),
                 },
+                GameEvent::NpcOffers {
+                    npc: EntityId::object(7),
+                    repairs: true,
+                },
                 GameEvent::EntityAppeared {
                     id: EntityId::object(8),
                     kind: EntityKind::Npc,
                     position: at(1.0, 1.0, 0.0),
+                },
+                GameEvent::NpcOffers {
+                    npc: EntityId::object(8),
+                    repairs: false,
                 },
                 GameEvent::EntityGone {
                     id: EntityId::object(7)
@@ -4504,6 +4531,10 @@ mod tests {
                         y: 1.0,
                         z: 0.0
                     },
+                },
+                GameEvent::NpcOffers {
+                    npc: EntityId::object(7),
+                    repairs: false,
                 },
                 GameEvent::EntityGone {
                     id: EntityId::object(7)
@@ -5414,6 +5445,9 @@ mod tests {
         // The select's answer: the NPC, no flag, one id it offers, its byte.
         let selected =
             |id: u8| Frame::new(npc::NPC_SELECT_RESULT, vec![1, id, 0, 0, 0, 0, 1, 1, 0]);
+        // A smith: a store and repairs.
+        let selected_smith =
+            |id: u8| Frame::new(npc::NPC_SELECT_RESULT, vec![1, id, 0, 0, 0, 0, 2, 1, 4, 0]);
         let refused = |op: u16, code: u16| {
             let code = code.to_le_bytes();
             Frame::new(op, vec![2, code[0], code[1]])
@@ -5426,7 +5460,7 @@ mod tests {
                     Frame::new(op::ENTER_WORLD_RESULT, entered_payload(&[], Some("1/2"))),
                 ],
             ),
-            (npc::NPC_SELECT, vec![selected(70)]),
+            (npc::NPC_SELECT, vec![selected_smith(70)]),
             (
                 npc::NPC_OPEN,
                 vec![Frame::new(npc::NPC_OPEN_RESULT, vec![1, 1])],
@@ -5482,7 +5516,8 @@ mod tests {
             answer(&mut link),
             GameEvent::NpcOpened {
                 npc: EntityId::object(70),
-                service: Store
+                service: Store,
+                repairs: true
             }
         );
         link.act(open(71, Store)).unwrap();
@@ -5575,7 +5610,7 @@ mod tests {
                 vec![
                     Frame::new(
                         crate::town::op::NPC_SELECT_RESULT,
-                        vec![1, 70, 0, 0, 0, 0, 1, 1, 0],
+                        vec![1, 70, 0, 0, 0, 0, 2, 1, 4, 0],
                     ),
                     Frame::new(crate::town::op::NPC_OPEN_RESULT, vec![1, 1]),
                 ],
@@ -5706,6 +5741,7 @@ mod tests {
         assert!(events.contains(&GameEvent::NpcOpened {
             npc: EntityId::object(70),
             service: obot_core::NpcService::Store,
+            repairs: true,
         }));
         assert_eq!(received[10].data, [70, 0, 0, 0, 1]);
         // The sale: type 9, the slot plus 13, one of it, the NPC that is

@@ -16,6 +16,29 @@ const MONSTER: [u8; 3] = [1, 2, 1];
 /// taken as; the rest are counted.
 const NAMED: usize = 4;
 
+/// Parts of the code names of the NPCs that repair: a town's smith and its
+/// armour seller. OpenSRO gives the repair to the towns' NPCs of these names
+/// (`server/internal/npcspawn/interactions.go`), and to a fortress's smith,
+/// which is left out: it serves the fortress's owner.
+const REPAIRS: [&str; 2] = ["_SMITH", "_ARMOR"];
+
+/// The game's X and Y of the NPCs of the towns that repair.
+pub fn smiths(tables: &Tables) -> Vec<(f32, f32)> {
+    tables
+        .places
+        .iter()
+        .filter(|place| {
+            tables.objects.get(place.object).is_some_and(|row| {
+                let code = row.code_name.as_str();
+                code.starts_with("NPC_")
+                    && !code.contains("FORTRESS")
+                    && REPAIRS.iter().any(|part| code.contains(part))
+            })
+        })
+        .filter_map(|place| from_region(place.region, place.x, place.z))
+        .collect()
+}
+
 /// A kind of monster and where it is put.
 #[derive(Debug, Clone, Default)]
 struct Kind {
@@ -217,6 +240,8 @@ mod tests {
             (3, "NPC_CH_WOLF_TAMER", [1, 2, 2, 0]),
             (4, "MOB_DUNGEON_WOLF", [1, 2, 1, 1]),
             (5, "MOB_CH_MANGNYANG", [1, 2, 1, 1]),
+            (6, "NPC_CH_SMITH", [1, 2, 2, 0]),
+            (7, "NPC_CH_FORTRESS_SMITH1", [1, 2, 2, 0]),
         ] {
             objects.insert(ObjectRow {
                 id,
@@ -249,6 +274,8 @@ mod tests {
                 place(3, (97 << 8) | 168, 0.0, 0.0),
                 place(4, (130 << 8) | 1, 0.0, 0.0),
                 place(5, (97 << 8) | 168, 0.0, 0.0),
+                place(6, (97 << 8) | 168, 1010.0, 690.0),
+                place(7, (97 << 8) | 168, 0.0, 0.0),
             ],
             object_names: [
                 ("SN_MOB_CH_WOLF", "Wolf"),
@@ -258,6 +285,11 @@ mod tests {
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .into(),
         }
+    }
+
+    #[test]
+    fn finds_the_npcs_that_repair() {
+        assert_eq!(smiths(&tables()), [(6437.0, 1029.0)]);
     }
 
     #[test]

@@ -181,7 +181,7 @@ impl Behaviour for Narrator {
                 let slot = slot.map_or(String::new(), |s| format!(" in slot {s}"));
                 say!(self, "the server refused using the item{slot}: {reason}");
             }
-            GameEvent::NpcOpened { npc, service } => {
+            GameEvent::NpcOpened { npc, service, .. } => {
                 say!(self, "{} opened its {}", id_words(*npc), service_words(*service));
             }
             GameEvent::NpcRefused { npc, reason } => {

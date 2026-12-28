@@ -392,7 +392,9 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                     });
                 }
                 if wanted.repair {
-                    town = town.repairing();
+                    town = town
+                        .repairing()
+                        .with_smiths_at(crate::atlas::smiths(tables));
                 }
                 if let Some(stacks) = wanted.max_stacks {
                     town = town.when_stacks(usize::try_from(stacks).unwrap_or(usize::MAX));

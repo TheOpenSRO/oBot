@@ -618,6 +618,8 @@ message ActionSent {
 message NpcOpened {
   EntityId npc = 1;
   NpcService service = 2;
+  // It repairs as well.
+  bool repairs = 3;
 }
 
 message NpcRefused {

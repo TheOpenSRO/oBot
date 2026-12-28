@@ -190,7 +190,7 @@ answer it, and oBot says that too and plays.
 
 | `town.stock` | Items to keep: with fewer than `at_least` the character uses a return scroll, and in town buys up to `up_to`. Put the return scroll itself in the stock, or the character has none for the next visit. Needs `game.media`, which says which items are return scrolls. |
 | `town.sell` | Item ids to sell at each visit. |
-| `town.repair` | Have everything worn and carried repaired at each visit. |
+| `town.repair` | Have everything worn and carried repaired at each visit, at an NPC that repairs: one in view, or the nearest smith or armour seller your game files put in that town (up to 300 of the minimap's units away). When none is reached it asks where it stands, which OpenSRO servers up to 0.1.860 allow. A worn item with no durability left starts a visit. |
 | `town.worn_below` | Also go to town when an item the character wears has less than this percentage of its durability left, as the game tells it. With `town.repair` the visit has it repaired. |
 | `town.max_stacks` | Also go to town when the bag holds this many stacks. |
 | `town.npc` | Walk to this NPC before trading. An NPC of the server's own is told by the key of its kind in your game files, such as `NPC_CH_SMITH`, which needs `game.media`. It must be in view where the return scroll puts the character. With `game.data` the walk goes by a found way, otherwise straight, and a wall on the straight line ends it: name an NPC you can walk to in a line, or give `game.data`. |

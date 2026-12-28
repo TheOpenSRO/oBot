@@ -17,7 +17,9 @@
 //! - A sale, a buy and the storage's moves need the NPC's store or storage
 //!   open and the NPC within 300 units: the server refuses them otherwise
 //!   (`storageInteractionRefusal` in `npctalk.go`). Up to OpenSRO 0.1.857
-//!   none of these requests was tied to an NPC. A repair is not.
+//!   none of these requests was tied to an NPC. A repair is not up to
+//!   0.1.860; after it, it needs an open NPC that offers it (4), and is
+//!   refused with 5 without one and 4 out of reach.
 //!
 //! Opening is the game's own NPC talk (`npctalk.go`, and the package
 //! `npctalk` for the bytes): the NPC is selected, then asked to open its
@@ -99,6 +101,10 @@ pub mod repair_code {
     pub const BUSY: i32 = 0x1c0b;
     /// It cannot be repaired.
     pub const CANNOT_BE_REPAIRED: i32 = 0x1c11;
+    /// The NPC is out of reach.
+    pub const TOO_FAR: i32 = 4;
+    /// No NPC that repairs is open.
+    pub const NO_SMITH: i32 = 5;
 }
 
 /// The request to have an NPC open its store or its storage
@@ -113,11 +119,41 @@ pub fn npc_open_request(npc: u32, service: NpcService) -> Vec<u8> {
     out
 }
 
+/// What an NPC offers when it repairs, among the numbers of its spawn record
+/// and of its select's answer (1 is the store, 3 the storage).
+pub const OFFERS_REPAIR: u8 = 4;
+
+/// An NPC that was selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectedNpc {
+    /// Its id.
+    pub npc: u32,
+    /// Whether it repairs.
+    pub repairs: bool,
+}
+
 /// Decodes an [`op::NPC_SELECT_RESULT`] as far as this link needs it: the
-/// NPC, or the code of the refusal. What the NPC offers follows the id.
-pub fn decode_npc_select(data: &[u8]) -> Result<Result<u32, u16>, CodecError> {
+/// NPC, or the code of the refusal. After the id come a `u8` of flags, a
+/// `u32` when its lowest bit is set, and a `u8` count of the numbers, a
+/// `u8` each, that say what the NPC offers (`EncodeSelectNPC` in the
+/// package `npctalk`).
+pub fn decode_npc_select(data: &[u8]) -> Result<Result<SelectedNpc, u16>, CodecError> {
     match data {
-        [1, a, b, c, d, ..] => Ok(Ok(u32::from_le_bytes([*a, *b, *c, *d]))),
+        [1, a, b, c, d, rest @ ..] => {
+            let rest = match rest {
+                [flags, rest @ ..] if flags & 1 != 0 => rest.get(4..).unwrap_or_default(),
+                [_, rest @ ..] => rest,
+                [] => rest,
+            };
+            let offers = match rest {
+                [count, offers @ ..] => offers.get(..usize::from(*count)).unwrap_or(offers),
+                [] => rest,
+            };
+            Ok(Ok(SelectedNpc {
+                npc: u32::from_le_bytes([*a, *b, *c, *d]),
+                repairs: offers.contains(&OFFERS_REPAIR),
+            }))
+        }
         _ => npc_refusal(data).map(Err),
     }
 }
