@@ -26,6 +26,7 @@ skills = [{ name = "Strike Smash" }, { id = 41, reuse_seconds = 4.0 }]
 
 [buffs]
 skills = ["Castle Shield", 113]
+emergency = [{ skill = "Group Healing", health_below = 50 }]
 
 [loot]
 gold_only = false
@@ -172,6 +173,7 @@ answer it, and oBot says that too and plays.
 | `hunt.skills` | Skills to use on the monster, the preferred first: each `{ id = 3 }`, its id in the game's skill table, or `{ name = "Strike Smash" }`, its name as the game shows it or its code name (`SKILL_...`), in any case. A name stands for every level of the skill, and the highest the character knows is used: OpenSRO's server keeps every level a character learned. A name needs `game.media`, which holds the names; oBot tells at the start how many levels it found. `reuse_seconds` goes before the reuse time in the game files. |
 | `hunt.skills[].rank` | Give a skill a dedicated list with `rank = "champion"`, `"giant"`, `"unique"`, `"titan"` or `"elite"`. For example, `skills = [{id = 3}, {id = 7, rank = "giant"}]` uses 7 for giants and 3 otherwise. A rank without its own list uses the general list. Skills shared across lists keep one cooldown, using the first entry's reuse time. |
 | `buffs.skills` | Skills whose buff is kept on the character, each an id (`113`) or a name (`"Castle Shield"`), as for `hunt.skills`. |
+| `buffs.emergency` | Buffs cast only while a condition holds, each a table with `skill` (an id or a name) and at least one of `health_below` (percent of health under which it is cast), `mana_below` (percent of mana) and `attackers` (monsters that struck the character in the last 10 seconds). For example `[{ skill = "Group Healing", health_below = 50 }, { skill = 301, mana_below = 20 }]`. Cast when any of its conditions holds and its buff is not on the character; left alone otherwise. |
 | An imbue in either list | An imbue (such as `"Ice River Force"`) is told by the game files, and is no buff to keep up and no attack: the hunt casts it at a monster it fights or that is within 100 units, before the blow, and again when it has ended. One imbue runs at a time: with several, the first that is ready is cast. It needs `[hunt]`; with a `rank`, it is cast for monsters of that rank only. |
 | `loot` | With hunting on, the character fights first. After a fight it can grab one drop within reach before choosing another monster. It walks to drops when there is no target. Pet fetching is independent. |
 | `loot.radius` | Limit new pickup orders from oBot to a circle around your character. With `radius = 15.0`, oBot only sends you or your picking pet after drops within 15 minimap units, including gold. Use a positive number or omit it for the usual range. The character's view and pet's normal reach still apply. An existing fetch can finish outside the circle. The game's own pet auto-pickup runs separately. |

@@ -61,7 +61,7 @@ out: OpenSRO supports the bot directly.
 - [x] Monster preferences by type and name, skip lists and weaker attackers first. A clientless session on a test server preferred a giant or a named party monster, switched when a normal monster struck and then returned to its first target. Separate runs checked the default behavior and skip priority.
 - [x] Kill-steal switch: `hunt.leave_taken`, on by default, leaves a monster another player is fighting (it struck them, or they used a skill on it); live with two characters on a lane server
 - [x] Protect the whole party while hunting or wait for attacks on one named member. Tested with two characters on an isolated server through the clientless link.
-- [ ] Buffs: keep up, recast while attacking, emergency buffs at low HP or MP or many attackers, cure bad status
+- [ ] Buffs: keep up, recast while attacking, emergency buffs at low HP or MP or many attackers, cure bad status (**Built:** own buffs kept up, cast again while fighting when one ends; emergency buffs from `[buffs] emergency` when health is under a percentage, mana is under a percentage, or a number of monsters have struck the character of late; bad statuses cured by the `[potions]` pills. Not built: party buffs, buffs cast on other players)
 - [ ] Party buffs per player, within a radius
 - [ ] Resurrect party members; heal a member, the group, or self at thresholds
 - [ ] Lure: walk out and back, cast a lure skill, stop conditions by party state and monster count

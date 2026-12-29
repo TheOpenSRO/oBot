@@ -47,7 +47,7 @@ pub use alerts::{Alert, AlertKind, Alerter};
 pub use areas::{Areas, NamedArea};
 pub use behaviour::{Behaviour, Lane};
 pub use berserk::Berserk;
-pub use buffs::Buffs;
+pub use buffs::{Buffs, When};
 pub use engine::{Bot, RunState, StepReport};
 pub use gates::{GateLink, GatePoint, Gates, Hop, Traveller};
 pub use hunt::Hunt;

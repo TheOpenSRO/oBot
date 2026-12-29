@@ -125,7 +125,7 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
             named.push((name, ids.to_vec()));
         }
     };
-    if !profile.buffs.skills.is_empty() {
+    if !profile.buffs.skills.is_empty() || !profile.buffs.emergency.is_empty() {
         let mut buffs = Buffs::new();
         for skill in &profile.buffs.skills {
             let (ids, tell) = match skill {
@@ -140,6 +140,30 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
             }
             for id in &ids {
                 buffs = buffs.with_skill(*id);
+                if let Some((_, mana)) = facts(*id, &mut notes, tell) {
+                    buffs = buffs.skill_mana(*id, mana);
+                }
+            }
+            buffs = buffs.same_skill(&ids);
+        }
+        for emergency in &profile.buffs.emergency {
+            let (ids, tell) = match &emergency.skill {
+                SkillRef::Id(id) => (vec![*id], true),
+                SkillRef::Name(name) => (skill_ids(tables, name, &mut notes), false),
+            };
+            remember(&emergency.skill, &ids);
+            if is_imbue(&ids) {
+                notes.push(imbue_note(&emergency.skill, profile.hunt.is_some()));
+                imbues.push((ids, &[]));
+                continue;
+            }
+            let when = obot_core::When {
+                health_below: emergency.health_below,
+                mana_below: emergency.mana_below,
+                attackers: emergency.attackers,
+            };
+            for id in &ids {
+                buffs = buffs.with_emergency(*id, when);
                 if let Some((_, mana)) = facts(*id, &mut notes, tell) {
                     buffs = buffs.skill_mana(*id, mana);
                 }

@@ -382,6 +382,25 @@ pub struct BuffsProfile {
     /// The skills whose buffs to keep on the character, by id or name.
     #[serde(default)]
     pub skills: Vec<SkillRef>,
+    /// Buffs cast only while one of their conditions holds, such as a
+    /// healing skill when health is low.
+    #[serde(default)]
+    pub emergency: Vec<EmergencyBuffProfile>,
+}
+
+/// A buff to cast only while one of its conditions holds.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmergencyBuffProfile {
+    /// The skill, by id or name.
+    pub skill: SkillRef,
+    /// Cast when the character's health is under this percentage of its
+    /// most.
+    pub health_below: Option<u32>,
+    /// Cast when the character's mana is under this percentage of its most.
+    pub mana_below: Option<u32>,
+    /// Cast when this many monsters have struck the character of late.
+    pub attackers: Option<u32>,
 }
 
 /// Picking up.
@@ -914,10 +933,40 @@ impl Profile {
                 SkillRef::Name(name) => named("a name in buffs.skills", name)?,
             }
         }
+        for emergency in &self.buffs.emergency {
+            match &emergency.skill {
+                SkillRef::Id(skill_id) => id("buffs.emergency", *skill_id)?,
+                SkillRef::Name(name) => named("a name in buffs.emergency", name)?,
+            }
+            if emergency.health_below.is_none()
+                && emergency.mana_below.is_none()
+                && emergency.attackers.is_none()
+            {
+                return Err(
+                    "the profile: a buff in buffs.emergency needs at least one of health_below, mana_below and attackers"
+                        .to_owned(),
+                );
+            }
+            let percent = |p: u32| (1..=100).contains(&p);
+            if emergency.health_below.is_some_and(|p| !percent(p))
+                || emergency.mana_below.is_some_and(|p| !percent(p))
+            {
+                return Err(
+                    "the profile: buffs.emergency health_below and mana_below are percentages from 1 to 100"
+                        .to_owned(),
+                );
+            }
+            if emergency.attackers == Some(0) {
+                return Err(
+                    "the profile: buffs.emergency attackers is one or more monsters".to_owned(),
+                );
+            }
+        }
         let by_name = self
             .buffs
             .skills
             .iter()
+            .chain(self.buffs.emergency.iter().map(|e| &e.skill))
             .any(|s| matches!(s, SkillRef::Name(_)))
             || self
                 .hunt
@@ -1232,6 +1281,24 @@ mod tests {
             "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n[session]\nreogn = true\n",
         );
         assert!(typo.is_err());
+    }
+
+    #[test]
+    fn an_emergency_buff_needs_a_condition_and_a_skill() {
+        let parse = |extra: &str| {
+            Profile::parse(&format!(
+                "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n[buffs]\nemergency = [{extra}]\n"
+            ))
+        };
+        let good = parse("{ skill = 301, health_below = 50 }").unwrap();
+        assert_eq!(good.buffs.emergency.len(), 1);
+        assert_eq!(good.buffs.emergency[0].skill, SkillRef::Id(301));
+        assert_eq!(good.buffs.emergency[0].health_below, Some(50));
+        assert!(parse("{ skill = 301 }").is_err());
+        assert!(parse("{ skill = 301, health_below = 0 }").is_err());
+        assert!(parse("{ skill = 301, attackers = 0 }").is_err());
+        // A name needs the game files that hold it.
+        assert!(parse("{ skill = \"Group Healing\", mana_below = 20 }").is_err());
     }
 
     #[test]
