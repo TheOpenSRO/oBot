@@ -11,6 +11,10 @@
 //! data = "/path/to/Data.pk2"    # the map, for finding ways
 //! map = "/path/to/Map.pk2"      # its list of the map's objects
 //!
+//! [session]
+//! relog = true               # log in again when the connection ends
+//! relog_delay_seconds = 5.0  # how long to wait before it
+//!
 //! [hunt]
 //! monsters = "any"           # the default; or one monster's name
 //! area = { x = -200.0, z = -880.0, radius = 250.0 }
@@ -128,6 +132,10 @@ pub struct Profile {
     /// The player's own game files.
     #[serde(default)]
     pub game: Game,
+    /// What the program does around the connection: logging in again
+    /// when the game is lost.
+    #[serde(default)]
+    pub session: SessionProfile,
     /// Hunting; absent for none.
     pub hunt: Option<HuntProfile>,
     /// The buffs to keep up.
@@ -174,6 +182,32 @@ pub struct BridgeProfile {
 
 fn default_bridge_addr() -> String {
     format!("127.0.0.1:{}", obot_link_clientless::bridge::DEFAULT_PORT)
+}
+
+/// What the program does around the connection itself.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionProfile {
+    /// Log in again after the connection ends, or after a login that
+    /// fails, instead of ending the program.
+    #[serde(default)]
+    pub relog: bool,
+    /// Seconds to wait before logging in again.
+    #[serde(default = "default_relog_delay")]
+    pub relog_delay_seconds: f32,
+}
+
+fn default_relog_delay() -> f32 {
+    5.0
+}
+
+impl Default for SessionProfile {
+    fn default() -> Self {
+        SessionProfile {
+            relog: false,
+            relog_delay_seconds: default_relog_delay(),
+        }
+    }
 }
 
 /// Where and as whom to play.
@@ -331,6 +365,16 @@ pub enum SkillRef {
     Name(String),
 }
 
+/// An item, by its id in the game's item table or by its name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum ItemRef {
+    /// Its id in the game's item table.
+    Id(i64),
+    /// Its name, as the game shows it or as its code name.
+    Name(String),
+}
+
 /// The buffs to keep up.
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -349,15 +393,18 @@ pub struct LootProfile {
     /// Take gold and leave every item.
     #[serde(default)]
     pub gold_only: bool,
-    /// The ids of items to leave lying.
+    /// Items to leave lying, by id or by name.
     #[serde(default)]
-    pub skip: Vec<i64>,
+    pub skip: Vec<ItemRef>,
     /// Kinds of item to leave lying: "equipment", "potions",
     /// "return_scrolls", "other".
     #[serde(default)]
     pub leave: Vec<String>,
     /// Leave equipment under this degree.
     pub degree_at_least: Option<u32>,
+    /// Leave equipment of a rarity under this, in OpenSRO's item rarities:
+    /// 0 normal, 2 Seal, 3 set, 6 Seal set.
+    pub rarity_at_least: Option<u8>,
     /// Pick up a Seal item whatever `leave` and `degree_at_least` say.
     #[serde(default = "yes")]
     pub seals: bool,
@@ -440,9 +487,9 @@ pub struct TownProfile {
     /// What to keep in stock. Running short of one starts a visit.
     #[serde(default)]
     pub stock: Vec<StockProfile>,
-    /// The ids of the items to sell at each visit.
+    /// The items to sell at each visit, by id or by name.
     #[serde(default)]
-    pub sell: Vec<i64>,
+    pub sell: Vec<ItemRef>,
     /// Also go when the bag holds this many stacks or more.
     pub max_stacks: Option<u32>,
     /// Also go when a worn item has less than this share of its durability
@@ -489,6 +536,14 @@ pub struct AlertsProfile {
 }
 
 impl Profile {
+    /// How long to wait before logging in again, when the profile relogs
+    /// after the connection ends; `None` when it does not relog.
+    pub fn relog_delay(&self) -> Option<std::time::Duration> {
+        self.session
+            .relog
+            .then(|| std::time::Duration::from_secs_f32(self.session.relog_delay_seconds))
+    }
+
     /// What tells the profile's alerts.
     pub fn alerter(&self) -> obot_core::Alerter {
         let off = self
@@ -722,6 +777,12 @@ impl Profile {
         if let Some(device) = &self.server.device {
             named("server.device", device)?;
         }
+        let delay = self.session.relog_delay_seconds;
+        if !delay.is_finite() || delay < 0.0 {
+            return Err(
+                "the profile: session.relog_delay_seconds takes zero or more seconds".to_owned(),
+            );
+        }
         let id = |what: &str, id: i64| {
             if id > 0 {
                 Ok(())
@@ -868,6 +929,20 @@ impl Profile {
                     .to_owned(),
             );
         }
+        let item_names = self
+            .loot
+            .as_ref()
+            .is_some_and(|l| l.skip.iter().any(|i| matches!(i, ItemRef::Name(_))))
+            || self
+                .town
+                .as_ref()
+                .is_some_and(|t| t.sell.iter().any(|i| matches!(i, ItemRef::Name(_))));
+        if item_names && self.game.media.is_none() {
+            return Err(
+                "the profile: an item given by its name needs game.media, which holds the names"
+                    .to_owned(),
+            );
+        }
         if let Some(loot) = &self.loot {
             if let Some(radius) = loot.radius {
                 if radius <= 0.0 || !(radius * obot_core::place::GAME_UNIT).is_finite() {
@@ -875,7 +950,10 @@ impl Profile {
                 }
             }
             for item in &loot.skip {
-                id("loot.skip", *item)?;
+                match item {
+                    ItemRef::Id(item_id) => id("loot.skip", *item_id)?,
+                    ItemRef::Name(name) => named("a name in loot.skip", name)?,
+                }
             }
             for kind in &loot.leave {
                 if crate::tables::ItemKind::named(kind).is_none() {
@@ -887,10 +965,18 @@ impl Profile {
             if loot.degree_at_least.is_some_and(|d| !(1..=30).contains(&d)) {
                 return Err("the profile: loot.degree_at_least is a degree from 1 to 30".to_owned());
             }
-            let filtered = !loot.leave.is_empty() || loot.degree_at_least.is_some();
+            if loot.rarity_at_least.is_some_and(|r| r > 6) {
+                return Err(
+                    "the profile: loot.rarity_at_least is a rarity from 0 to 6 (0 normal, 2 Seal, 3 set, 6 Seal set)"
+                        .to_owned(),
+                );
+            }
+            let filtered = !loot.leave.is_empty()
+                || loot.degree_at_least.is_some()
+                || loot.rarity_at_least.is_some();
             if filtered && self.game.media.is_none() {
                 return Err(
-                    "the profile: loot.leave and loot.degree_at_least need game.media, which says what each item is"
+                    "the profile: loot.leave, loot.degree_at_least and loot.rarity_at_least need game.media, which says what each item is"
                         .to_owned(),
                 );
             }
@@ -996,7 +1082,10 @@ impl Profile {
                 }
             }
             for item in &town.sell {
-                id("town.sell", *item)?;
+                match item {
+                    ItemRef::Id(item_id) => id("town.sell", *item_id)?,
+                    ItemRef::Name(name) => named("a name in town.sell", name)?,
+                }
             }
             if town.max_stacks == Some(0) {
                 return Err("the profile: town.max_stacks is 1 or more".to_owned());
@@ -1079,7 +1168,10 @@ mod tests {
         let profile = Profile::parse_embedded(&text, "Bo", Some("m.pk2"), None).unwrap();
         let loot = profile.loot.unwrap();
         assert_eq!(loot.radius, Some(12.5));
-        assert_eq!((loot.skip, loot.degree_at_least), (vec![4, 9], Some(8)));
+        assert_eq!(
+            (loot.skip, loot.degree_at_least),
+            (vec![ItemRef::Id(4), ItemRef::Id(9)], Some(8))
+        );
         assert_eq!(profile.potions.unwrap().health_below, Some(60));
         assert_eq!(profile.hunt.unwrap().area.unwrap().radius, 40.0);
         // What the window does not know of is kept.
@@ -1108,6 +1200,38 @@ mod tests {
         assert_eq!(good.hunt.unwrap().area.unwrap().dungeon, Some(32772));
         assert!(parse("x=5\ny=9\ndungeon=32772").is_err());
         assert!(parse("x=5\nz=9\ndungeon=100").is_err());
+    }
+
+    #[test]
+    fn the_session_table_says_whether_to_relog() {
+        let profile = Profile::parse(
+            "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n[session]\nrelog = true\nrelog_delay_seconds = 2.5\n",
+        )
+        .unwrap();
+        assert_eq!(
+            profile.relog_delay(),
+            Some(std::time::Duration::from_secs_f32(2.5))
+        );
+
+        // Without the table, or with relog off, the program ends when the
+        // connection does.
+        let plain = Profile::parse("[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n").unwrap();
+        assert_eq!(plain.relog_delay(), None);
+        let off = Profile::parse(
+            "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n[session]\nrelog = false\nrelog_delay_seconds = 2.0\n",
+        )
+        .unwrap();
+        assert_eq!(off.relog_delay(), None);
+
+        // A negative delay is refused, and an unknown key with it.
+        let negative = Profile::parse(
+            "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n[session]\nrelog = true\nrelog_delay_seconds = -1.0\n",
+        );
+        assert!(negative.is_err());
+        let typo = Profile::parse(
+            "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n[session]\nreogn = true\n",
+        );
+        assert!(typo.is_err());
     }
 
     #[test]
@@ -1178,7 +1302,7 @@ mod tests {
         assert_eq!(profile.buffs.skills, [SkillRef::Id(113)]);
         let loot = profile.loot.unwrap();
         assert_eq!(loot.radius, None);
-        assert_eq!((loot.gold_only, loot.skip), (false, vec![4]));
+        assert_eq!((loot.gold_only, loot.skip), (false, vec![ItemRef::Id(4)]));
         assert_eq!(
             (
                 loot.leave.len(),
@@ -1274,7 +1398,10 @@ mod tests {
                 up_to: 50
             }]
         );
-        assert_eq!((town.sell, town.max_stacks), (vec![900], Some(40)));
+        assert_eq!(
+            (town.sell, town.max_stacks),
+            (vec![ItemRef::Id(900)], Some(40))
+        );
         assert_eq!(town.worn_below, Some(20));
         assert_eq!(profile.revive, Some(ReviveProfile::default()));
         let base = "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n";

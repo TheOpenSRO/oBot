@@ -17,7 +17,7 @@ out: OpenSRO supports the bot directly.
 ## Session
 
 - [ ] Log in, pick or create a character, enter the world (clientless: logging in, listing, picking and entering work against a running server; creating a character is encoded but not offered by any command)
-- [ ] Relog after a disconnect; start the bot on login; return to town on login
+- [ ] Relog after a disconnect; start the bot on login; return to town on login (**Built:** `[session] relog` logs in again after the connection ends or a login that fails, in `obot run` and `obot serve`, waiting `relog_delay_seconds`; a served bot comes back in the state it had, and the API stays up across the login. Built: `obot run` starts the bot on login. Not built: return to town on login)
 - [x] Clientless play (hunting, the town loop, parties, pets and chat run against a running server with no client)
 - [x] The bot says to the server that it is a bot, and plays by the operator's policy (clientless: declared before every registration and login; refused, accepted and unanswered all run against a running server)
 - [x] The device id OpenSRO's client sends, from a token file the profile names (`server.device`)
@@ -77,8 +77,8 @@ out: OpenSRO supports the bot directly.
 
 ## Items
 
-- [ ] Pick filter over the whole item table: pick, sell, store, store in guild storage, drop, per item and per category
-- [ ] Filter by rarity, plus value and blue attributes
+- [ ] Pick filter over the whole item table: pick, sell, store, store in guild storage, drop, per item and per category (**Built:** leave by kind, by degree, by rarity, by item id or by item name and code name; `town.sell` takes item ids or names. Not built: store, guild storage, drop and pickup-before-fighting)
+- [ ] Filter by rarity, plus value and blue attributes (**Built:** equipment rarity, `loot.rarity_at_least`. Not built: value and blue attributes)
 - [ ] Pick own, party or anyone's drops; pick before fighting
 - [ ] Store gold above an amount; take gold when short
 - [ ] Sort the inventory; merge and split stacks

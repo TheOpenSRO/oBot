@@ -15,6 +15,10 @@ media = "/path/to/Media.pk2"
 data = "/path/to/Data.pk2"
 map = "/path/to/Map.pk2"
 
+[session]
+relog = true               # log in again after the connection ends
+relog_delay_seconds = 5.0  # seconds to wait before it
+
 [hunt]
 monsters = "any"           # the default; or one monster's name
 area = { x = -200.0, z = -880.0, radius = 250.0 }
@@ -144,6 +148,8 @@ answer it, and oBot says that too and plays.
 |---|---|
 | `server.addr` | The server. |
 | `server.user`, `server.character` | The account and the character to enter the world as. |
+| `session.relog` | Off by default. With it, `obot run` and `obot serve` log in again after the connection ends, or after a login that fails, instead of ending the program: the same profile, the same game files, and the character back in the world. `obot serve` keeps its API open while it does. A served bot goes back to what it was, running or stopped, and the stay counts across the logins. |
+| `session.relog_delay_seconds` | Seconds to wait before logging in again. Defaults to 5. |
 | `server.device` | A file that holds this installation's device token. oBot makes it, with a random token, when it does not exist, and tells the server the device id the token gives, as OpenSRO's own client does (OpenSRO's `docs/protocol/device_id.md`). An operator can limit the accounts logged in from one device, ban a device, or require an id: without this key oBot sends none, and a server that requires one refuses the login. Keep the file: a new token is a new device. Bots that share the file are one device to the server. The token is 64 characters of `0-9a-f`; it is never printed, only the first twelve characters of the id it gives. |
 | `game.media` | The `Media.pk2` of your own game files. With it oBot reads a skill's reuse time and mana cost, and which items are potions. oBot ships no game data. |
 | `game.packs` | The packs that lie over your game files, as in OpenSRO's client: each a `.pk3`, `.zip` or `.pk2`, or a folder of loose files, a later one over an earlier one. A file is read from the last that has it. Inside the game the game's own packs are used when the profile names none. |
@@ -170,10 +176,11 @@ answer it, and oBot says that too and plays.
 | `loot` | With hunting on, the character fights first. After a fight it can grab one drop within reach before choosing another monster. It walks to drops when there is no target. Pet fetching is independent. |
 | `loot.radius` | Limit new pickup orders from oBot to a circle around your character. With `radius = 15.0`, oBot only sends you or your picking pet after drops within 15 minimap units, including gold. Use a positive number or omit it for the usual range. The character's view and pet's normal reach still apply. An existing fetch can finish outside the circle. The game's own pet auto-pickup runs separately. |
 | `loot.gold_only` | Pick up gold and leave every item. |
-| `loot.skip` | Item ids to leave lying. |
+| `loot.skip` | Items to leave lying: ids, or names as the game shows them or as their code names (a name needs `game.media`). |
 | `loot.leave` | Kinds of item to leave lying: `"equipment"`, `"potions"` (those that restore health or mana), `"return_scrolls"`, `"other"` (everything else). Gold is always picked up. Needs `game.media`. |
 | `loot.degree_at_least` | Leave equipment under this degree. Needs `game.media`. |
-| `loot.seals` | `true` (the default): a Seal item is picked up whatever `loot.leave` and `loot.degree_at_least` say. |
+| `loot.rarity_at_least` | Leave equipment of a rarity under this, in OpenSRO's item rarities: 0 normal, 2 Seal, 3 set, 6 Seal set. Needs `game.media`. |
+| `loot.seals` | `true` (the default): a Seal item is picked up whatever `loot.leave`, `loot.degree_at_least` and `loot.rarity_at_least` say. |
 | `loot.by` | Who picks up: `"both"` (the default: the character, and the picking pet with `[pets] fetch`), or `"pet"`: the picking pet alone while it is out, and the character only while it is not. Needs `[pets] fetch = true`. |
 | `revive.scroll` | `true`: read a resurrection scroll first, once a death, when the bag holds one. Needs `game.media`. |
 | `revive.wait_seconds` | Lie this many seconds before reviving, for another player to revive the character. |
@@ -189,7 +196,7 @@ answer it, and oBot says that too and plays.
 | `potions.pet_revival` | `true`: bring a dead pet back with a revival potion, used on the pet's item in the bag. |
 
 | `town.stock` | Items to keep: with fewer than `at_least` the character uses a return scroll, and in town buys up to `up_to`. Put the return scroll itself in the stock, or the character has none for the next visit. Needs `game.media`, which says which items are return scrolls. |
-| `town.sell` | Item ids to sell at each visit. |
+| `town.sell` | Items to sell at each visit: ids, or names as the game shows them or as their code names (a name needs `game.media`). |
 | `town.repair` | Have everything worn and carried repaired at each visit, at an NPC that repairs: one in view, or the nearest smith or armour seller your game files put in that town (up to 300 of the minimap's units away). When none is reached, or nothing worn has lost durability, it asks where it stands, which OpenSRO servers up to 0.1.860 allow. Items in the bag are repaired too, but only the worn ones decide whether it goes to a smith. A worn item with no durability left starts a visit. |
 | `town.worn_below` | Also go to town when an item the character wears has less than this percentage of its durability left, as the game tells it. With `town.repair` the visit has it repaired. |
 | `town.max_stacks` | Also go to town when the bag holds this many stacks. |

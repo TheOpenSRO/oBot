@@ -125,56 +125,88 @@ pub(crate) fn serve(args: &[String]) -> Result<(), String> {
         .block_on(TcpListener::bind(addr))
         .map_err(|e| format!("the API cannot listen on {addr}: {e}"))?;
 
-    let (mut bot, notes, desk) = obot_app::enter(&args.profile, &password, args.timeout)?;
-    for note in notes {
-        println!("{note}");
-    }
     let (hub, mut pump) = obot_api::hub();
-    pump.attach(&mut bot);
-    pump.alerting(desk.alerter.clone());
-    pump.travelling(desk.orders.clone(), move |to| match to {
-        Destination::Place { x, y } => Ok(desk.go_to(*x, *y)),
-        Destination::Monster(name) => desk.go_to_monster(name),
-        Destination::Hunt { x, y, radius } => Ok(desk.go_to_hunt(*x, *y, *radius)),
-        Destination::Area(name) => desk.go_to_area(name),
-        Destination::Stop => {
-            desk.stop();
-            Ok("stopping".to_owned())
-        }
-    });
     let (stop, stopped) = oneshot::channel::<()>();
     let server = runtime.spawn(obot_api::serve(listener, hub, token, async {
         let _ = stopped.await;
     }));
     println!("the API is served on {addr}");
     let mut programs = Programs::start(&args.profile, addr)?;
-    if args.switch("--stopped") {
-        println!("the bot waits to be started");
-    } else {
-        bot.start();
-    }
 
+    let relog = args.profile.relog_delay();
     let start = Instant::now();
+    // The bot runs unless the API was started stopped; after a relog it
+    // keeps the state it had when the connection ended.
+    let mut running = !args.switch("--stopped");
     let mut result = loop {
-        let now = start.elapsed();
-        pump.before_step(&mut bot);
-        let report = match bot.step(now) {
-            Ok(report) => report,
-            Err(e) => break Err(e.to_string()),
+        let entered = obot_app::enter(&args.profile, &password, args.timeout);
+        let (mut bot, notes, desk) = match entered {
+            Ok(entered) => entered,
+            Err(why) => match relog {
+                Some(delay) if args.stay.is_none_or(|stay| start.elapsed() < stay) => {
+                    println!("{why}; logging in again in {:.0} s", delay.as_secs_f32());
+                    thread::sleep(delay);
+                    continue;
+                }
+                _ => break Err(why),
+            },
         };
-        pump.after_step(&bot, &report, now);
-        if !bot.world().connected() {
-            break Err("the connection ended".to_owned());
+        for note in notes {
+            println!("{note}");
         }
-        if server.is_finished() {
-            break Err("the API stopped".to_owned());
+        pump.attach(&mut bot);
+        pump.alerting(desk.alerter.clone());
+        pump.travelling(desk.orders.clone(), move |to| match to {
+            Destination::Place { x, y } => Ok(desk.go_to(*x, *y)),
+            Destination::Monster(name) => desk.go_to_monster(name),
+            Destination::Hunt { x, y, radius } => Ok(desk.go_to_hunt(*x, *y, *radius)),
+            Destination::Area(name) => desk.go_to_area(name),
+            Destination::Stop => {
+                desk.stop();
+                Ok("stopping".to_owned())
+            }
+        });
+        if running {
+            bot.start();
+        } else {
+            println!("the bot waits to be started");
         }
-        programs.look();
-        if args.stay.is_some_and(|stay| now >= stay) {
-            println!("stayed {:.1} s", now.as_secs_f32());
-            break Ok(());
+        let connected = Instant::now();
+        let ended = loop {
+            let now = connected.elapsed();
+            pump.before_step(&mut bot);
+            let report = match bot.step(now) {
+                Ok(report) => report,
+                Err(e) => break Err(e.to_string()),
+            };
+            pump.after_step(&bot, &report, now);
+            if !bot.world().connected() {
+                break Err("the connection ended".to_owned());
+            }
+            if server.is_finished() {
+                break Err("the API stopped".to_owned());
+            }
+            programs.look();
+            if args.stay.is_some_and(|stay| start.elapsed() >= stay) {
+                println!("stayed {:.1} s", start.elapsed().as_secs_f32());
+                break Ok(());
+            }
+            thread::sleep(STEP);
+        };
+        match ended {
+            Ok(()) => break Ok(()),
+            Err(why) if server.is_finished() => break Err(why),
+            Err(why) => {
+                running = bot.state() == obot_core::RunState::Running;
+                match relog {
+                    Some(delay) if args.stay.is_none_or(|stay| start.elapsed() < stay) => {
+                        println!("{why}; logging in again in {:.0} s", delay.as_secs_f32());
+                        thread::sleep(delay);
+                    }
+                    _ => break Err(why),
+                }
+            }
         }
-        thread::sleep(STEP);
     };
     if server.is_finished() {
         if let Ok(Err(why)) = runtime.block_on(server) {
