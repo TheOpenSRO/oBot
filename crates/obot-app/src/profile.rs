@@ -159,6 +159,8 @@ pub struct Profile {
     /// Going where the bot is told to.
     #[serde(default)]
     pub travel: TravelProfile,
+    /// A script the bot runs, step by step.
+    pub script: Option<ScriptProfile>,
     /// What is told at once; absent for every kind.
     pub alerts: Option<AlertsProfile>,
     /// Plugins, in the order they are added to the bot.
@@ -578,6 +580,21 @@ impl Profile {
     }
 }
 
+/// A script the bot runs, step by step.
+///
+/// One command a line: `walk X Y`, `wait SECONDS`, `cast SKILL`,
+/// `use ITEM`, `say TEXT`, `stop`. See [`crate::script`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptProfile {
+    /// The script's lines, one command each.
+    #[serde(default)]
+    pub lines: Vec<String>,
+    /// A file whose lines are the script's lines, read when the bot is set
+    /// up; its path is from where the program runs.
+    pub file: Option<String>,
+}
+
 /// Going where the bot is told to.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -795,6 +812,18 @@ impl Profile {
         named("server.character", &self.server.character)?;
         if let Some(device) = &self.server.device {
             named("server.device", device)?;
+        }
+        if let Some(script) = &self.script {
+            if script.lines.is_empty() && script.file.is_none() {
+                return Err("the profile: [script] needs lines or a file".to_owned());
+            }
+            if script
+                .file
+                .as_deref()
+                .is_some_and(|file| file.trim().is_empty())
+            {
+                return Err("the profile: script.file is empty".to_owned());
+            }
         }
         let delay = self.session.relog_delay_seconds;
         if !delay.is_finite() || delay < 0.0 {
@@ -1299,6 +1328,20 @@ mod tests {
         assert!(parse("{ skill = 301, attackers = 0 }").is_err());
         // A name needs the game files that hold it.
         assert!(parse("{ skill = \"Group Healing\", mana_below = 20 }").is_err());
+    }
+
+    #[test]
+    fn a_script_needs_lines_or_a_file() {
+        let parse = |extra: &str| {
+            Profile::parse(&format!(
+                "[server]\nuser = \"ann\"\ncharacter = \"Bo\"\n{extra}"
+            ))
+        };
+        let good = parse("[script]\nlines = [\"walk 1 2\"]\n").unwrap();
+        assert_eq!(good.script.unwrap().lines, ["walk 1 2"]);
+        assert!(parse("[script]\nlines = []\n").is_err());
+        assert!(parse("[script]\nfile = \"\"\n").is_err());
+        assert!(parse("[script]\nfile = \"farm.txt\"\n").is_ok());
     }
 
     #[test]

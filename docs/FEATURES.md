@@ -159,7 +159,7 @@ storage, grocery, protector), storage take-only and store-only, consignment,
 `stall`, run another script, `quest`, the job trade commands, `stop`,
 `disconnect`, `profile`, and any command a plugin registers.
 
-OPEN: whether oBot reads other bots' script files as they are.
+**Built:** a script from `[script] lines` or `file`, one command a line: `walk X Y`, `wait SECONDS`, `cast SKILL`, `use ITEM`, `say TEXT` and `stop`; skills and items by id or by name. While it runs it holds the body lane. Not built: the rest of the list, and other bots' script files (OPEN).
 
 ## Plugins
 

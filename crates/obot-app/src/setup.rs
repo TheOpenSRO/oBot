@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use obot_core::{
     Accept, Behaviour, Berserk, Bot, Buffs, Finder, Hunt, Loot, Orders, PartyFlags, PartyKeeper,
-    Pets, Position, Protect, Revive, Route, Stock, TimeLimit, Town, Travel, Waypoint,
+    Pets, Position, Protect, Revive, Route, Script, Stock, TimeLimit, Town, Travel, Waypoint,
 };
 use obot_link_clientless::{ClientlessLink, Session};
 
@@ -171,6 +171,24 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
             buffs = buffs.same_skill(&ids);
         }
         out.push(Box::new(buffs));
+    }
+    if let Some(wanted) = &profile.script {
+        let mut lines = wanted.lines.clone();
+        if let Some(path) = &wanted.file {
+            match std::fs::read_to_string(path) {
+                Ok(text) => lines.extend(text.lines().map(str::to_owned)),
+                Err(why) => {
+                    notes.push(format!("the script file '{path}' could not be read: {why}"))
+                }
+            }
+        }
+        let steps = crate::script::parse(&lines, tables, &mut notes);
+        if steps.is_empty() {
+            notes.push("the script has no steps".to_owned());
+        } else {
+            notes.push(format!("the script has {} step(s)", steps.len()));
+            out.push(Box::new(Script::new(steps)));
+        }
     }
     if let Some(wanted) = &profile.hunt {
         fn target_ranks(names: &[String]) -> impl Iterator<Item = u8> + '_ {
