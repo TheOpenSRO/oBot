@@ -78,7 +78,7 @@ impl ProfileArgs {
 }
 
 /// Runs the bot of a profile until the stay is over, or until the
-/// connection ends.
+/// connection ends; with `[session] relog` it logs in again instead.
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let args = ProfileArgs::parse(args, &[], &[])?;
     if let Some((name, _)) = args.profile.plugins.iter().find_map(|p| p.program()) {
@@ -92,25 +92,43 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     } else {
         read_password()?
     };
-    let (mut bot, notes, desk) = obot_app::enter(&args.profile, &password, args.timeout)?;
+    let relog = args.profile.relog_delay();
+    let start = Instant::now();
+    loop {
+        match session(&args, &password, start) {
+            Ok(()) => return Ok(()),
+            Err(why) => match relog {
+                Some(delay) if args.stay.is_none_or(|stay| start.elapsed() < stay) => {
+                    println!("{why}; logging in again in {:.0} s", delay.as_secs_f32());
+                    thread::sleep(delay);
+                }
+                _ => return Err(why),
+            },
+        }
+    }
+}
+
+/// One connection: logs in, runs the bot until the stay is over (returns
+/// `Ok`) or the connection ends (returns `Err`).
+fn session(args: &ProfileArgs, password: &str, start: Instant) -> Result<(), String> {
+    let (mut bot, notes, desk) = obot_app::enter(&args.profile, password, args.timeout)?;
     for note in notes {
         println!("{note}");
     }
     bot.add_behaviour(Box::new(Narrator::printing()));
     bot.add_behaviour(Box::new(obot_app::alerts::Listener::printing(desk.alerter)));
     bot.start();
-    let start = Instant::now();
+    let connected = Instant::now();
     loop {
-        let elapsed = start.elapsed();
-        let report = bot.step(elapsed).map_err(|e| e.to_string())?;
+        let report = bot.step(connected.elapsed()).map_err(|e| e.to_string())?;
         for (name, action) in &report.sent {
             println!("{name}: {}", action_words(action));
         }
         if !bot.world().connected() {
             return Err("the connection ended".to_owned());
         }
-        if args.stay.is_some_and(|stay| elapsed >= stay) {
-            println!("stayed {:.1} s", elapsed.as_secs_f32());
+        if args.stay.is_some_and(|stay| start.elapsed() >= stay) {
+            println!("stayed {:.1} s", start.elapsed().as_secs_f32());
             return Ok(());
         }
         thread::sleep(STEP);

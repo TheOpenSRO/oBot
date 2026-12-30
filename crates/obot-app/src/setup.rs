@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use obot_core::{
     Accept, Behaviour, Berserk, Bot, Buffs, Finder, Hunt, Loot, Orders, PartyFlags, PartyKeeper,
-    Pets, Position, Protect, Revive, Route, Stock, TimeLimit, Town, Travel, Waypoint,
+    Pets, Position, Protect, Revive, Route, Script, Stock, TimeLimit, Town, Travel, Waypoint,
 };
 use obot_link_clientless::{ClientlessLink, Session};
 
 use crate::atlas::{Atlas, Desk};
 use crate::map::{Background, MapFiles, Pathfinder};
-use crate::profile::{Profile, SkillRef};
+use crate::profile::{ItemRef, Profile, SkillRef};
 use crate::tables::Tables;
 
 /// The behaviours a profile asks for, and what there is to tell about
@@ -125,7 +125,7 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
             named.push((name, ids.to_vec()));
         }
     };
-    if !profile.buffs.skills.is_empty() {
+    if !profile.buffs.skills.is_empty() || !profile.buffs.emergency.is_empty() {
         let mut buffs = Buffs::new();
         for skill in &profile.buffs.skills {
             let (ids, tell) = match skill {
@@ -146,7 +146,49 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
             }
             buffs = buffs.same_skill(&ids);
         }
+        for emergency in &profile.buffs.emergency {
+            let (ids, tell) = match &emergency.skill {
+                SkillRef::Id(id) => (vec![*id], true),
+                SkillRef::Name(name) => (skill_ids(tables, name, &mut notes), false),
+            };
+            remember(&emergency.skill, &ids);
+            if is_imbue(&ids) {
+                notes.push(imbue_note(&emergency.skill, profile.hunt.is_some()));
+                imbues.push((ids, &[]));
+                continue;
+            }
+            let when = obot_core::When {
+                health_below: emergency.health_below,
+                mana_below: emergency.mana_below,
+                attackers: emergency.attackers,
+            };
+            for id in &ids {
+                buffs = buffs.with_emergency(*id, when);
+                if let Some((_, mana)) = facts(*id, &mut notes, tell) {
+                    buffs = buffs.skill_mana(*id, mana);
+                }
+            }
+            buffs = buffs.same_skill(&ids);
+        }
         out.push(Box::new(buffs));
+    }
+    if let Some(wanted) = &profile.script {
+        let mut lines = wanted.lines.clone();
+        if let Some(path) = &wanted.file {
+            match std::fs::read_to_string(path) {
+                Ok(text) => lines.extend(text.lines().map(str::to_owned)),
+                Err(why) => {
+                    notes.push(format!("the script file '{path}' could not be read: {why}"))
+                }
+            }
+        }
+        let steps = crate::script::parse(&lines, tables, &mut notes);
+        if steps.is_empty() {
+            notes.push("the script has no steps".to_owned());
+        } else {
+            notes.push(format!("the script has {} step(s)", steps.len()));
+            out.push(Box::new(Script::new(steps)));
+        }
     }
     if let Some(wanted) = &profile.hunt {
         fn target_ranks(names: &[String]) -> impl Iterator<Item = u8> + '_ {
@@ -284,19 +326,36 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
             ));
         }
     }
-    // The items left lying: those named, and those of the kinds and degrees
-    // the filter leaves. The pet fetches by the same list.
+    // The items left lying: those named, and those of the kinds, degrees
+    // and rarities the filter leaves. The pet fetches by the same list.
     let left: Vec<i64> = match &profile.loot {
         Some(wanted) => {
-            let mut left = wanted.skip.clone();
+            let mut left = Vec::new();
+            for item in &wanted.skip {
+                match item {
+                    ItemRef::Id(item_id) => left.push(*item_id),
+                    ItemRef::Name(name) => {
+                        if let Some(tables) = tables {
+                            let found = tables.items_named(name);
+                            if found.is_empty() {
+                                notes.push(format!(
+                                    "no item is named \"{name}\" in your game files"
+                                ));
+                            }
+                            left.extend(found);
+                        }
+                    }
+                }
+            }
             let kinds: Vec<_> = wanted
                 .leave
                 .iter()
                 .filter_map(|kind| crate::tables::ItemKind::named(kind))
                 .collect();
             let degree = wanted.degree_at_least.unwrap_or(0);
-            if let (Some(tables), true) = (tables, !kinds.is_empty() || degree > 0) {
-                let filtered = tables.items_left(&kinds, degree, wanted.seals);
+            let rarity = wanted.rarity_at_least.unwrap_or(0);
+            if let (Some(tables), true) = (tables, !kinds.is_empty() || degree > 0 || rarity > 0) {
+                let filtered = tables.items_left(&kinds, degree, rarity, wanted.seals);
                 notes.push(format!(
                     "the loot filter leaves {} kind(s) of item lying",
                     filtered.len()
@@ -381,9 +440,24 @@ pub fn behaviours(profile: &Profile, tables: Option<&Tables>, finder: Option<Fin
                     "your game files name {} return scroll(s)",
                     scrolls.len()
                 ));
+                let mut sell: Vec<i64> = Vec::new();
+                for item in &wanted.sell {
+                    match item {
+                        ItemRef::Id(item_id) => sell.push(*item_id),
+                        ItemRef::Name(name) => {
+                            let found = tables.items_named(name);
+                            if found.is_empty() {
+                                notes.push(format!(
+                                    "no item is named \"{name}\" in your game files"
+                                ));
+                            }
+                            sell.extend(found);
+                        }
+                    }
+                }
                 let mut town = Town::new()
                     .with_scrolls(scrolls)
-                    .selling(wanted.sell.iter().copied());
+                    .selling(sell.iter().copied());
                 for stock in &wanted.stock {
                     town = town.with_stock(Stock {
                         item: stock.item,

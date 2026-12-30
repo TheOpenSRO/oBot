@@ -15,6 +15,10 @@ media = "/path/to/Media.pk2"
 data = "/path/to/Data.pk2"
 map = "/path/to/Map.pk2"
 
+[session]
+relog = true               # log in again after the connection ends
+relog_delay_seconds = 5.0  # seconds to wait before it
+
 [hunt]
 monsters = "any"           # the default; or one monster's name
 area = { x = -200.0, z = -880.0, radius = 250.0 }
@@ -22,6 +26,7 @@ skills = [{ name = "Strike Smash" }, { id = 41, reuse_seconds = 4.0 }]
 
 [buffs]
 skills = ["Castle Shield", 113]
+emergency = [{ skill = "Group Healing", health_below = 50 }]
 
 [loot]
 gold_only = false
@@ -43,6 +48,9 @@ at_present_point = false
 
 [route]
 points = [[0.0, 0.0], [150.0, -300.0], [-200.0, -880.0]]
+
+[script]
+lines = ["walk 6437 1029", "wait 2", "cast 113", "use 4", "say hello", "stop"]
 
 [travel]
 teleports = true
@@ -144,6 +152,8 @@ answer it, and oBot says that too and plays.
 |---|---|
 | `server.addr` | The server. |
 | `server.user`, `server.character` | The account and the character to enter the world as. |
+| `session.relog` | Off by default. With it, `obot run` and `obot serve` log in again after the connection ends, or after a login that fails, instead of ending the program: the same profile, the same game files, and the character back in the world. `obot serve` keeps its API open while it does. A served bot goes back to what it was, running or stopped, and the stay counts across the logins. |
+| `session.relog_delay_seconds` | Seconds to wait before logging in again. Defaults to 5. |
 | `server.device` | A file that holds this installation's device token. oBot makes it, with a random token, when it does not exist, and tells the server the device id the token gives, as OpenSRO's own client does (OpenSRO's `docs/protocol/device_id.md`). An operator can limit the accounts logged in from one device, ban a device, or require an id: without this key oBot sends none, and a server that requires one refuses the login. Keep the file: a new token is a new device. Bots that share the file are one device to the server. The token is 64 characters of `0-9a-f`; it is never printed, only the first twelve characters of the id it gives. |
 | `game.media` | The `Media.pk2` of your own game files. With it oBot reads a skill's reuse time and mana cost, and which items are potions. oBot ships no game data. |
 | `game.packs` | The packs that lie over your game files, as in OpenSRO's client: each a `.pk3`, `.zip` or `.pk2`, or a folder of loose files, a later one over an earlier one. A file is read from the last that has it. Inside the game the game's own packs are used when the profile names none. |
@@ -166,14 +176,18 @@ answer it, and oBot says that too and plays.
 | `hunt.skills` | Skills to use on the monster, the preferred first: each `{ id = 3 }`, its id in the game's skill table, or `{ name = "Strike Smash" }`, its name as the game shows it or its code name (`SKILL_...`), in any case. A name stands for every level of the skill, and the highest the character knows is used: OpenSRO's server keeps every level a character learned. A name needs `game.media`, which holds the names; oBot tells at the start how many levels it found. `reuse_seconds` goes before the reuse time in the game files. |
 | `hunt.skills[].rank` | Give a skill a dedicated list with `rank = "champion"`, `"giant"`, `"unique"`, `"titan"` or `"elite"`. For example, `skills = [{id = 3}, {id = 7, rank = "giant"}]` uses 7 for giants and 3 otherwise. A rank without its own list uses the general list. Skills shared across lists keep one cooldown, using the first entry's reuse time. |
 | `buffs.skills` | Skills whose buff is kept on the character, each an id (`113`) or a name (`"Castle Shield"`), as for `hunt.skills`. |
+| `script.lines` | A script the bot runs step by step, one command a line: `walk X Y` (walk to the game's X and Y, as the minimap shows them), `wait SECONDS` (stand that long; a fraction is taken), `cast SKILL` (cast a skill on the character), `use ITEM` (use the first bag slot holding the item), `say TEXT` (say a line in the nearby chat) and `stop` (end the script; the lines after it are not read). A skill and an item are given by id or by name, as for `hunt.skills` (a name needs `game.media`). Empty lines and lines starting with `#` are skipped. While the script has steps left it holds the body lane, so the hunt, the town loop and looting leave the character alone; a walk is taken as arrived when the character stands within 8 world units of the point, a step that gets no answer within 10 seconds is left behind. |
+| `script.file` | A file whose lines are the script's lines, read when the bot is set up; its path is from where the program runs. Both may be given: the file's lines come after `lines`. |
+| `buffs.emergency` | Buffs cast only while a condition holds, each a table with `skill` (an id or a name) and at least one of `health_below` (percent of health under which it is cast), `mana_below` (percent of mana) and `attackers` (monsters that struck the character in the last 10 seconds). For example `[{ skill = "Group Healing", health_below = 50 }, { skill = 301, mana_below = 20 }]`. Cast when any of its conditions holds and its buff is not on the character; left alone otherwise. |
 | An imbue in either list | An imbue (such as `"Ice River Force"`) is told by the game files, and is no buff to keep up and no attack: the hunt casts it at a monster it fights or that is within 100 units, before the blow, and again when it has ended. One imbue runs at a time: with several, the first that is ready is cast. It needs `[hunt]`; with a `rank`, it is cast for monsters of that rank only. |
 | `loot` | With hunting on, the character fights first. After a fight it can grab one drop within reach before choosing another monster. It walks to drops when there is no target. Pet fetching is independent. |
 | `loot.radius` | Limit new pickup orders from oBot to a circle around your character. With `radius = 15.0`, oBot only sends you or your picking pet after drops within 15 minimap units, including gold. Use a positive number or omit it for the usual range. The character's view and pet's normal reach still apply. An existing fetch can finish outside the circle. The game's own pet auto-pickup runs separately. |
 | `loot.gold_only` | Pick up gold and leave every item. |
-| `loot.skip` | Item ids to leave lying. |
+| `loot.skip` | Items to leave lying: ids, or names as the game shows them or as their code names (a name needs `game.media`). |
 | `loot.leave` | Kinds of item to leave lying: `"equipment"`, `"potions"` (those that restore health or mana), `"return_scrolls"`, `"other"` (everything else). Gold is always picked up. Needs `game.media`. |
 | `loot.degree_at_least` | Leave equipment under this degree. Needs `game.media`. |
-| `loot.seals` | `true` (the default): a Seal item is picked up whatever `loot.leave` and `loot.degree_at_least` say. |
+| `loot.rarity_at_least` | Leave equipment of a rarity under this, in OpenSRO's item rarities: 0 normal, 2 Seal, 3 set, 6 Seal set. Needs `game.media`. |
+| `loot.seals` | `true` (the default): a Seal item is picked up whatever `loot.leave`, `loot.degree_at_least` and `loot.rarity_at_least` say. |
 | `loot.by` | Who picks up: `"both"` (the default: the character, and the picking pet with `[pets] fetch`), or `"pet"`: the picking pet alone while it is out, and the character only while it is not. Needs `[pets] fetch = true`. |
 | `revive.scroll` | `true`: read a resurrection scroll first, once a death, when the bag holds one. Needs `game.media`. |
 | `revive.wait_seconds` | Lie this many seconds before reviving, for another player to revive the character. |
@@ -189,7 +203,7 @@ answer it, and oBot says that too and plays.
 | `potions.pet_revival` | `true`: bring a dead pet back with a revival potion, used on the pet's item in the bag. |
 
 | `town.stock` | Items to keep: with fewer than `at_least` the character uses a return scroll, and in town buys up to `up_to`. Put the return scroll itself in the stock, or the character has none for the next visit. Needs `game.media`, which says which items are return scrolls. |
-| `town.sell` | Item ids to sell at each visit. |
+| `town.sell` | Items to sell at each visit: ids, or names as the game shows them or as their code names (a name needs `game.media`). |
 | `town.repair` | Have everything worn and carried repaired at each visit, at an NPC that repairs: one in view, or the nearest smith or armour seller your game files put in that town (up to 300 of the minimap's units away). When none is reached, or nothing worn has lost durability, it asks where it stands, which OpenSRO servers up to 0.1.860 allow. Items in the bag are repaired too, but only the worn ones decide whether it goes to a smith. A worn item with no durability left starts a visit. |
 | `town.worn_below` | Also go to town when an item the character wears has less than this percentage of its durability left, as the game tells it. With `town.repair` the visit has it repaired. |
 | `town.max_stacks` | Also go to town when the bag holds this many stacks. |

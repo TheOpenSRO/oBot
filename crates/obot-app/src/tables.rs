@@ -182,10 +182,16 @@ impl Tables {
     }
 
     /// The ids of the items a loot filter leaves lying: those of the kinds
-    /// in `leave`, and equipment under the degree `degree_at_least`; with
-    /// `seals`, a Seal item (rarity 2 or 6) is never left. See
-    /// [`ItemKind`].
-    pub fn items_left(&self, leave: &[ItemKind], degree_at_least: u32, seals: bool) -> Vec<i64> {
+    /// in `leave`, equipment under the degree `degree_at_least` and
+    /// equipment of a rarity under `rarity_at_least`; with `seals`, a Seal
+    /// item (rarity 2 or 6) is never left. See [`ItemKind`].
+    pub fn items_left(
+        &self,
+        leave: &[ItemKind],
+        degree_at_least: u32,
+        rarity_at_least: u8,
+        seals: bool,
+    ) -> Vec<i64> {
         self.items
             .iter()
             .filter(|row| {
@@ -196,8 +202,26 @@ impl Tables {
                     0
                 };
                 let low = kind == ItemKind::Equipment && degree < degree_at_least;
+                let plain = kind == ItemKind::Equipment && row.rarity < rarity_at_least;
                 let seal = matches!(row.rarity, 2 | 6);
-                (leave.contains(&kind) || low) && !(seals && seal)
+                (leave.contains(&kind) || low || plain) && !(seals && seal)
+            })
+            .map(|row| i64::from(row.id))
+            .collect()
+    }
+
+    /// The ids of the items of this name, as the game shows it or as
+    /// their code name, compared without regard to ASCII case.
+    pub fn items_named(&self, name: &str) -> Vec<i64> {
+        let name = name.trim();
+        self.items
+            .iter()
+            .filter(|row| {
+                row.code_name.eq_ignore_ascii_case(name)
+                    || self
+                        .object_names
+                        .get(&row.name_key)
+                        .is_some_and(|shown| shown.eq_ignore_ascii_case(name))
             })
             .map(|row| i64::from(row.id))
             .collect()
@@ -473,15 +497,57 @@ mod tests {
             places: Vec::new(),
             object_names: BTreeMap::new(),
         };
-        let left = |leave: &[ItemKind], degree, seals| tables.items_left(leave, degree, seals);
-        assert_eq!(left(&[], 0, true), Vec::<i64>::new());
-        assert_eq!(left(&[], 8, true), [1]);
-        assert_eq!(left(&[], 8, false), [1, 3]);
-        assert_eq!(left(&[ItemKind::Equipment], 0, true), [1, 2]);
-        assert_eq!(left(&[ItemKind::Potion, ItemKind::Other], 0, true), [4, 6]);
-        assert_eq!(left(&[ItemKind::ReturnScroll], 0, true), [5]);
+        let left = |leave: &[ItemKind], degree, rarity, seals| {
+            tables.items_left(leave, degree, rarity, seals)
+        };
+        assert_eq!(left(&[], 0, 0, true), Vec::<i64>::new());
+        assert_eq!(left(&[], 8, 0, true), [1]);
+        assert_eq!(left(&[], 8, 0, false), [1, 3]);
+        assert_eq!(left(&[ItemKind::Equipment], 0, 0, true), [1, 2]);
+        assert_eq!(
+            left(&[ItemKind::Potion, ItemKind::Other], 0, 0, true),
+            [4, 6]
+        );
+        assert_eq!(left(&[ItemKind::ReturnScroll], 0, 0, true), [5]);
+        // A rarity under the least a filter keeps; a Seal item stays with
+        // `seals` on.
+        assert_eq!(left(&[], 0, 2, true), [1, 2]);
+        assert_eq!(left(&[], 0, 6, true), [1, 2]);
+        assert_eq!(left(&[], 0, 6, false), [1, 2, 3]);
         assert_eq!(ItemKind::named("potions"), Some(ItemKind::Potion));
         assert_eq!(ItemKind::named("gold"), None);
+    }
+
+    #[test]
+    fn an_item_is_named_by_its_code_or_its_shown_name() {
+        let mut items = ObjectTable::new();
+        let mut first = row(11, [3, 1, 6, 1], 0, 1);
+        first.code_name = "ITEM_CH_SWORD_01_A".to_owned();
+        first.name_key = "SN_ITEM_CH_SWORD_01_A".to_owned();
+        items.insert(first);
+        let mut second = row(12, [3, 1, 6, 1], 0, 1);
+        second.code_name = "ITEM_CH_SWORD_02_A".to_owned();
+        second.name_key = "SN_ITEM_CH_SWORD_02_A".to_owned();
+        items.insert(second);
+        let mut object_names = BTreeMap::new();
+        object_names.insert(
+            "SN_ITEM_CH_SWORD_01_A".to_owned(),
+            "Copper Sword".to_owned(),
+        );
+        let tables = Tables {
+            problems: Vec::new(),
+            gates: Default::default(),
+            objects: ObjectTable::new(),
+            items,
+            skills: None,
+            skills_problem: None,
+            skill_names: BTreeMap::new(),
+            places: Vec::new(),
+            object_names,
+        };
+        assert_eq!(tables.items_named("ITEM_CH_SWORD_02_A"), [12]);
+        assert_eq!(tables.items_named("copper sword"), [11]);
+        assert_eq!(tables.items_named("Sword"), Vec::<i64>::new());
     }
 
     #[test]

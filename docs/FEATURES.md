@@ -17,7 +17,7 @@ out: OpenSRO supports the bot directly.
 ## Session
 
 - [ ] Log in, pick or create a character, enter the world (clientless: logging in, listing, picking and entering work against a running server; creating a character is encoded but not offered by any command)
-- [ ] Relog after a disconnect; start the bot on login; return to town on login
+- [ ] Relog after a disconnect; start the bot on login; return to town on login (**Built:** `[session] relog` logs in again after the connection ends or a login that fails, in `obot run` and `obot serve`, waiting `relog_delay_seconds`; a served bot comes back in the state it had, and the API stays up across the login. Built: `obot run` starts the bot on login. Not built: return to town on login)
 - [x] Clientless play (hunting, the town loop, parties, pets and chat run against a running server with no client)
 - [x] The bot says to the server that it is a bot, and plays by the operator's policy (clientless: declared before every registration and login; refused, accepted and unanswered all run against a running server)
 - [x] The device id OpenSRO's client sends, from a token file the profile names (`server.device`)
@@ -61,7 +61,7 @@ out: OpenSRO supports the bot directly.
 - [x] Monster preferences by type and name, skip lists and weaker attackers first. A clientless session on a test server preferred a giant or a named party monster, switched when a normal monster struck and then returned to its first target. Separate runs checked the default behavior and skip priority.
 - [x] Kill-steal switch: `hunt.leave_taken`, on by default, leaves a monster another player is fighting (it struck them, or they used a skill on it); live with two characters on a lane server
 - [x] Protect the whole party while hunting or wait for attacks on one named member. Tested with two characters on an isolated server through the clientless link.
-- [ ] Buffs: keep up, recast while attacking, emergency buffs at low HP or MP or many attackers, cure bad status
+- [ ] Buffs: keep up, recast while attacking, emergency buffs at low HP or MP or many attackers, cure bad status (**Built:** own buffs kept up, cast again while fighting when one ends; emergency buffs from `[buffs] emergency` when health is under a percentage, mana is under a percentage, or a number of monsters have struck the character of late; bad statuses cured by the `[potions]` pills. Not built: party buffs, buffs cast on other players)
 - [ ] Party buffs per player, within a radius
 - [ ] Resurrect party members; heal a member, the group, or self at thresholds
 - [ ] Lure: walk out and back, cast a lure skill, stop conditions by party state and monster count
@@ -77,8 +77,8 @@ out: OpenSRO supports the bot directly.
 
 ## Items
 
-- [ ] Pick filter over the whole item table: pick, sell, store, store in guild storage, drop, per item and per category
-- [ ] Filter by rarity, plus value and blue attributes
+- [ ] Pick filter over the whole item table: pick, sell, store, store in guild storage, drop, per item and per category (**Built:** leave by kind, by degree, by rarity, by item id or by item name and code name; `town.sell` takes item ids or names. Not built: store, guild storage, drop and pickup-before-fighting)
+- [ ] Filter by rarity, plus value and blue attributes (**Built:** equipment rarity, `loot.rarity_at_least`. Not built: value and blue attributes)
 - [ ] Pick own, party or anyone's drops; pick before fighting
 - [ ] Store gold above an amount; take gold when short
 - [ ] Sort the inventory; merge and split stacks
@@ -159,7 +159,7 @@ storage, grocery, protector), storage take-only and store-only, consignment,
 `stall`, run another script, `quest`, the job trade commands, `stop`,
 `disconnect`, `profile`, and any command a plugin registers.
 
-OPEN: whether oBot reads other bots' script files as they are.
+**Built:** a script from `[script] lines` or `file`, one command a line: `walk X Y`, `wait SECONDS`, `cast SKILL`, `use ITEM`, `say TEXT` and `stop`; skills and items by id or by name. While it runs it holds the body lane. Not built: the rest of the list, and other bots' script files (OPEN).
 
 ## Plugins
 

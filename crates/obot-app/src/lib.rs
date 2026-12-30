@@ -15,6 +15,7 @@ pub mod map;
 pub mod narrate;
 pub mod plugins;
 pub mod profile;
+pub mod script;
 pub mod setup;
 pub mod stats;
 pub mod tables;
