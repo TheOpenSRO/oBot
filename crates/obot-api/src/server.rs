@@ -7,7 +7,7 @@ use tokio::net::TcpListener;
 use tokio_stream::wrappers::{BroadcastStream, TcpListenerStream};
 use tokio_stream::{Stream, StreamExt};
 use tonic::service::Interceptor;
-use tonic::transport::Server;
+use tonic::transport::{Identity, Server, ServerTlsConfig};
 use tonic::{Request, Response, Status};
 
 use crate::convert;
@@ -115,7 +115,8 @@ impl Bot for Service {
 /// Serves one bot's API on `listener` until `shutdown` is done. Calls
 /// without `token` are refused.
 ///
-/// The connection is not encrypted: serve on the loopback address.
+/// The connection is not encrypted: serve on the loopback address, or use
+/// [`serve_tls`].
 pub async fn serve(
     listener: TcpListener,
     hub: Hub,
@@ -124,6 +125,28 @@ pub async fn serve(
 ) -> Result<(), String> {
     let service = BotServer::with_interceptor(Service { hub }, Guard(token));
     Server::builder()
+        .add_service(service)
+        .serve_with_incoming_shutdown(TcpListenerStream::new(listener), shutdown)
+        .await
+        .map_err(|e| format!("the API stopped: {e}"))
+}
+
+/// Serves one bot's API over TLS on `listener` until `shutdown` is done.
+/// Calls without `token` are refused. `cert` is the certificate chain and
+/// `key` its private key, both in PEM.
+pub async fn serve_tls(
+    listener: TcpListener,
+    hub: Hub,
+    token: Token,
+    cert: Vec<u8>,
+    key: Vec<u8>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), String> {
+    let service = BotServer::with_interceptor(Service { hub }, Guard(token));
+    let tls = ServerTlsConfig::new().identity(Identity::from_pem(cert, key));
+    Server::builder()
+        .tls_config(tls)
+        .map_err(|e| format!("the TLS configuration could not be built: {e}"))?
         .add_service(service)
         .serve_with_incoming_shutdown(TcpListenerStream::new(listener), shutdown)
         .await
@@ -330,5 +353,63 @@ mod tests {
             Some(pb::event::Event::StatusChanged(status))
                 if status.state == i32::from(pb::RunState::Running)
         ));
+    }
+
+    #[test]
+    fn serves_over_tls_to_a_client_that_trusts_the_certificate() {
+        let issued = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let cert = issued.cert.pem().into_bytes();
+        let key = issued.key_pair.serialize_pem().into_bytes();
+        let (hub, _pump) = crate::hub();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let token = Token::new(TOKEN).unwrap();
+        let server = runtime.spawn(serve_tls(
+            listener,
+            hub,
+            token.clone(),
+            cert.clone(),
+            key,
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        let seen = runtime.block_on(async {
+            let mut client = crate::connect_tls(&addr, &token, &cert, Some("localhost"))
+                .await
+                .unwrap();
+            let status = client
+                .get_status(pb::GetStatusRequest {})
+                .await
+                .unwrap()
+                .into_inner();
+            // A client that does not trust the certificate cannot get in.
+            let untrusted = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+                .unwrap()
+                .cert
+                .pem()
+                .into_bytes();
+            let stranger = crate::connect_tls(&addr, &token, &untrusted, Some("localhost")).await;
+            let refused = match stranger {
+                Ok(mut client) => client.get_status(pb::GetStatusRequest {}).await.is_err(),
+                Err(_) => true,
+            };
+            (status, refused)
+        });
+        let _ = stop.send(());
+        drop(server);
+        runtime.shutdown_timeout(Duration::from_secs(2));
+        // The client that trusts the certificate got its answer.
+        assert!(!seen.0.in_world);
+        assert!(
+            seen.1,
+            "a client that does not trust the certificate got in"
+        );
     }
 }

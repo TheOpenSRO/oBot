@@ -107,9 +107,11 @@ BUILT: the schema `obot.v1`, a server for one bot with its status, start and
 stop, the bag, the bodies in view, actions and a numbered stream of events,
 a token on every call, and a client ([API.md](API.md)). The bot keeps its
 own thread and the engine stays free of I/O: a hub between the two holds
-what the bot last knew and carries requests to it. The rest of this section
-is DECIDED and not built: the local socket, TLS, gRPC-Web, the check for
-breaking changes, and settings over the API.
+what the bot last knew and carries requests to it. TLS is BUILT: `obot serve`
+with `--tls-cert` and `--tls-key` serves any address encrypted, and a client
+with `--tls-ca` trusts the certificate. The rest of this section is DECIDED
+and not built: the local socket, gRPC-Web, the check for breaking changes,
+and settings over the API.
 
 - One schema, written as Protocol Buffers and served over gRPC, as OpenSRO's
   own protocol decision already plans for its bot API. Versioned by package

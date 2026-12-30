@@ -24,18 +24,18 @@ pub(crate) fn token() -> Result<Token, String> {
     Token::new(text.trim())
 }
 
-/// Where to serve: a loopback address, as long as the API is not
-/// encrypted.
-fn listen_addr(text: &str) -> Result<SocketAddr, String> {
+/// Where to serve: a loopback address, unless TLS carries the connection.
+fn listen_addr(text: &str, tls: bool) -> Result<SocketAddr, String> {
     let addr: SocketAddr = text.parse().map_err(|_| {
         format!("--listen takes an address and a port, such as {DEFAULT_LISTEN}, not '{text}'")
     })?;
-    if addr.ip().is_loopback() {
+    if tls || addr.ip().is_loopback() {
         Ok(addr)
     } else {
         Err(
-            "--listen takes a loopback address only: the API is not encrypted yet, and the \
-             token would cross the network in the clear"
+            "--listen takes a loopback address only without TLS: the API is not encrypted, \
+             and the token would cross the network in the clear. Give --tls-cert and --tls-key \
+             to serve other addresses"
                 .to_owned(),
         )
     }
@@ -104,8 +104,26 @@ impl Drop for Programs {
 /// Runs the bot of a profile and serves its API until the stay is over,
 /// or until the connection to the game ends.
 pub(crate) fn serve(args: &[String]) -> Result<(), String> {
-    let args = ProfileArgs::parse(args, &["--listen"], &["--stopped"])?;
-    let addr = listen_addr(args.value("--listen").unwrap_or(DEFAULT_LISTEN))?;
+    let args = ProfileArgs::parse(
+        args,
+        &["--listen", "--tls-cert", "--tls-key"],
+        &["--stopped"],
+    )?;
+    let tls = match (args.value("--tls-cert"), args.value("--tls-key")) {
+        (Some(cert), Some(key)) => {
+            let read = |what: &str, path: &str| {
+                std::fs::read(path)
+                    .map_err(|e| format!("the TLS {what} '{path}' could not be read: {e}"))
+            };
+            Some((read("certificate", cert)?, read("key", key)?))
+        }
+        (None, None) => None,
+        _ => return Err("--tls-cert and --tls-key go together".to_owned()),
+    };
+    let addr = listen_addr(
+        args.value("--listen").unwrap_or(DEFAULT_LISTEN),
+        tls.is_some(),
+    )?;
     let token = token()?;
     // Through a client's bridge there is no login: the client is logged in.
     let password = if args.profile.bridge.is_some() {
@@ -143,9 +161,21 @@ pub(crate) fn serve(args: &[String]) -> Result<(), String> {
         }
     });
     let (stop, stopped) = oneshot::channel::<()>();
-    let server = runtime.spawn(obot_api::serve(listener, hub, token, async {
-        let _ = stopped.await;
-    }));
+    let server = match tls {
+        Some((cert, key)) => runtime.spawn(obot_api::serve_tls(
+            listener,
+            hub,
+            token,
+            cert,
+            key,
+            async {
+                let _ = stopped.await;
+            },
+        )),
+        None => runtime.spawn(obot_api::serve(listener, hub, token, async {
+            let _ = stopped.await;
+        })),
+    };
     println!("the API is served on {addr}");
     let mut programs = Programs::start(&args.profile, addr)?;
     if args.switch("--stopped") {
@@ -233,9 +263,9 @@ mod tests {
     }
 
     #[test]
-    fn serves_on_the_loopback_only() {
-        assert!(listen_addr(DEFAULT_LISTEN).is_ok());
-        assert!(listen_addr("[::1]:9000").is_ok());
+    fn serves_on_the_loopback_only_without_tls() {
+        assert!(listen_addr(DEFAULT_LISTEN, false).is_ok());
+        assert!(listen_addr("[::1]:9000", false).is_ok());
         for bad in [
             "0.0.0.0:15780",
             "10.0.0.5:15780",
@@ -243,7 +273,11 @@ mod tests {
             "127.0.0.1",
             "",
         ] {
-            assert!(listen_addr(bad).is_err(), "{bad}");
+            assert!(listen_addr(bad, false).is_err(), "{bad}");
         }
+        // With TLS any address may be served.
+        assert!(listen_addr("0.0.0.0:15780", true).is_ok());
+        assert!(listen_addr("10.0.0.5:15780", true).is_ok());
+        assert!(listen_addr("localhost", true).is_err());
     }
 }
