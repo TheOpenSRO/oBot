@@ -105,10 +105,22 @@ of at least 16 characters. It is never printed.
 
 ## Where it is served
 
-By default on `127.0.0.1:15780`. Only a loopback address is taken: the API is
-not encrypted yet, so the token must not cross a network. To reach a bot on
-another machine today, carry the port over a channel that is encrypted, such
-as an SSH tunnel.
+By default on `127.0.0.1:15780`. Without TLS only a loopback address is
+taken: the API is not encrypted, so the token must not cross a network.
+
+To reach a bot on another machine, serve it over TLS: give `obot serve` the
+certificate chain and its private key in PEM, and any address is taken:
+
+```sh
+obot serve --profile my.toml --listen 0.0.0.0:15780 --tls-cert server.crt --tls-key server.key
+```
+
+A client trusts the certificate through its authority: `obot ctl --tls-ca
+ca.pem --api machine:15780 status`. `--tls-domain NAME` checks the
+certificate for that name when it is not the address's host (a certificate
+issued for `bot.example.com` reached as `10.0.0.5`). The desktop app and
+the gRPC-Web browser front end do not use TLS yet (the app connects on the
+loopback only).
 
 ## From the command line
 
@@ -118,7 +130,6 @@ X,Z`, `obot ctl goto 6437 1029`, `obot ctl goto monster wolf` and so on;
 
 ## Not built yet
 
-- TLS, and with it serving beyond the loopback address.
 - gRPC-Web for browser front ends.
 - Changing the bot's settings over the API: they come from the profile.
 - A check in CI that the schema changes only in compatible ways.

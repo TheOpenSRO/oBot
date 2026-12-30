@@ -43,12 +43,12 @@ pub mod pb {
 }
 
 #[cfg(feature = "rpc")]
-pub use client::{connect, Client};
+pub use client::{connect, connect_tls, Client};
 pub use convert::Destination;
 #[cfg(feature = "rpc")]
 pub use hub::{hub, Hub, Pump};
 #[cfg(feature = "rpc")]
-pub use server::serve;
+pub use server::{serve, serve_tls};
 #[cfg(feature = "rpc")]
 pub use token::Token;
 

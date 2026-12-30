@@ -161,13 +161,20 @@ fn usage() -> String {
          password. docs/PROFILE.md describes it\n  \
          --stay       seconds to run; without it, until the connection ends\n\n\
          obot serve --profile FILE [--listen ADDR:PORT] [--stopped]\n           \
-         [--stay SECONDS] [--timeout SECONDS]\n\n  \
+         [--tls-cert FILE --tls-key FILE] [--stay SECONDS] [--timeout SECONDS]\n\n  \
          --listen     where the API is served (default {listen}). A loopback\n               \
-         address only: the API is not encrypted yet\n  \
+         address only, unless --tls-cert and --tls-key carry the connection\n  \
+         --tls-cert   the certificate chain in PEM; with --tls-key it serves the\n               \
+         API over TLS on any address\n  \
+         --tls-key    the certificate's private key in PEM\n  \
          --stopped    the bot follows the game and waits to be started over the API\n\n  \
          The API is gRPC, obot.v1; docs/API.md describes it. Every call needs the\n  \
          token in the {token} environment variable, at least 16 characters.\n\n\
-         obot ctl [--api ADDR:PORT] COMMAND\n\n  \
+         obot ctl [--api ADDR:PORT] [--tls-ca FILE] [--tls-domain NAME] COMMAND\n\n  \
+         --tls-ca     the certificate authority in PEM to trust a served API's\n               \
+         certificate; without it the connection is plain\n  \
+         --tls-domain the name the certificate is checked for, when it is not\n               \
+         the address's host\n  \
          status | start | stop | inventory | entities | watch [SECONDS]\n  \
          walk X,Z | halt | attack MONSTER | skill ID MONSTER | cast ID\n  \
          goto X Y [hunt RADIUS] | goto monster NAME | goto area NAME | goto stop\n  \

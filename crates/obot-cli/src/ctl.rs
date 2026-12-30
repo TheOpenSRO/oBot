@@ -330,10 +330,19 @@ async fn carry_out(ask: Ask, client: &mut Client) -> Result<(), String> {
 
 /// Asks one thing of a served bot.
 pub(crate) fn ctl(args: &[String]) -> Result<(), String> {
-    let (addr, rest) = match args {
-        [flag, addr, rest @ ..] if flag == "--api" => (addr.as_str(), rest),
-        rest => (DEFAULT_LISTEN, rest),
-    };
+    let mut addr = DEFAULT_LISTEN;
+    let mut ca: Option<String> = None;
+    let mut domain: Option<String> = None;
+    let mut rest: &[String] = args;
+    while let [flag, value, tail @ ..] = rest {
+        match flag.as_str() {
+            "--api" => addr = value.as_str(),
+            "--tls-ca" => ca = Some(value.clone()),
+            "--tls-domain" => domain = Some(value.clone()),
+            _ => break,
+        }
+        rest = tail;
+    }
     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
     let ask = Ask::parse(&words)?;
     let token = token()?;
@@ -342,7 +351,15 @@ pub(crate) fn ctl(args: &[String]) -> Result<(), String> {
         .build()
         .map_err(|e| format!("the API client could not be started: {e}"))?;
     runtime.block_on(async {
-        let mut client = obot_api::connect(addr, &token).await?;
+        let mut client = match &ca {
+            Some(path) => {
+                let pem = std::fs::read(path).map_err(|e| {
+                    format!("the TLS certificate authority '{path}' could not be read: {e}")
+                })?;
+                obot_api::connect_tls(addr, &token, &pem, domain.as_deref()).await?
+            }
+            None => obot_api::connect(addr, &token).await?,
+        };
         carry_out(ask, &mut client).await
     })
 }
