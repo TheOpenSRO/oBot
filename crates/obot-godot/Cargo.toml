@@ -25,6 +25,7 @@ obot-link-clientless = { workspace = true }
 godot = { version = "=0.5.5", default-features = false, features = ["api-4-7"] }
 
 [dev-dependencies]
+wat = "1"
 obot-wire = { workspace = true }
 
 # Not the workspace's lints: they forbid `unsafe`, and Godot's entry point

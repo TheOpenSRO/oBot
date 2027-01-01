@@ -2,13 +2,16 @@
 //!
 //! The plugins loaded here are the files compiled to WebAssembly, run in a
 //! sandbox by [`obot_plugin_host`]. What such a plugin says, and why it was
-//! stopped when it was, goes to the standard error of the program, a line
-//! at a time, as `plugin NAME: ...`.
+//! stopped when it was, goes a line at a time to whoever hosts the bot
+//! ([`Host::heard`]): a program writes it to its standard error as
+//! `plugin NAME: ...`, a game shows it in its window.
 //!
 //! A plugin that is a program of its own is not loaded: the program that
 //! serves the bot's API starts it.
 
 use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use obot_core::Behaviour;
 use obot_plugin_host::{Limits, WasmPlugin};
@@ -22,6 +25,29 @@ pub const MAX_FILE: u64 = 16 << 20;
 /// take it.
 const API: &str = "api";
 
+/// Takes what a plugin says: its name and the line.
+pub type Heard = dyn Fn(&str, &str) + Send + Sync;
+
+/// What the host of a bot gives its plugins.
+#[derive(Clone)]
+pub struct Host {
+    /// The folder a plugin's path starts from when it is not a whole one.
+    /// Without it, the folder the program was started in.
+    pub folder: Option<PathBuf>,
+    /// Who hears them.
+    pub heard: Arc<Heard>,
+}
+
+impl Default for Host {
+    /// The host that is a program: its own folder, its standard error.
+    fn default() -> Host {
+        Host {
+            folder: None,
+            heard: Arc::new(|name, line| eprintln!("plugin {name}: {line}")),
+        }
+    }
+}
+
 /// Loads the plugins of a profile, in its order. `others` are the
 /// behaviours the bot has besides: a plugin may not have the name of one
 /// of them, or of another plugin, since the name is how a behaviour is
@@ -31,6 +57,7 @@ const API: &str = "api";
 pub fn load(
     profile: &Profile,
     others: &[Box<dyn Behaviour>],
+    host: &Host,
     notes: &mut Vec<String>,
 ) -> Result<Vec<Box<dyn Behaviour>>, String> {
     let mut taken: Vec<String> = others.iter().map(|b| b.name().to_owned()).collect();
@@ -41,7 +68,11 @@ pub fn load(
             continue;
         };
         let trouble = |why: String| format!("the plugin {path}: {why}");
-        let size = fs::metadata(path)
+        let file = match &host.folder {
+            Some(folder) => folder.join(path),
+            None => Path::new(path).to_path_buf(),
+        };
+        let size = fs::metadata(&file)
             .map_err(|e| trouble(e.to_string()))?
             .len();
         if size > MAX_FILE {
@@ -49,11 +80,12 @@ pub fn load(
                 "the file is {size} bytes long, and a plugin is {MAX_FILE} at most"
             )));
         }
-        let bytes = fs::read(path).map_err(|e| trouble(e.to_string()))?;
+        let bytes = fs::read(&file).map_err(|e| trouble(e.to_string()))?;
+        let heard = Arc::clone(&host.heard);
         let mut plugin = WasmPlugin::load(
             &bytes,
             Limits::default(),
-            Box::new(|name, line| eprintln!("plugin {name}: {line}")),
+            Box::new(move |name, line| heard(name, line)),
         )
         .map_err(&trouble)?;
         if let Some(name) = &wanted.name {
@@ -97,9 +129,11 @@ mod tests {
     #[test]
     fn a_plugin_that_cannot_be_loaded_is_an_error() {
         let mut notes = Vec::new();
-        assert!(load(&profile(""), &[], &mut notes).unwrap().is_empty());
+        assert!(load(&profile(""), &[], &Host::default(), &mut notes)
+            .unwrap()
+            .is_empty());
         let missing = profile("[[plugin]]\nwasm = \"/nonexistent/obot/none.wasm\"\n");
-        let Err(why) = load(&missing, &[], &mut notes) else {
+        let Err(why) = load(&missing, &[], &Host::default(), &mut notes) else {
             panic!("a missing file was loaded");
         };
         assert!(
@@ -111,7 +145,7 @@ mod tests {
             "[[plugin]]\nwasm = \"{}/src/plugins.rs\"\n",
             env!("CARGO_MANIFEST_DIR").replace('\\', "/")
         ));
-        let Err(why) = load(&not_one, &[], &mut notes) else {
+        let Err(why) = load(&not_one, &[], &Host::default(), &mut notes) else {
             panic!("a source file was loaded");
         };
         assert!(why.contains("not a WebAssembly module"), "{why}");

@@ -16,6 +16,7 @@ pub struct OBotEmbedded {
     host: Option<Embedded>,
     error: String,
     packs: Vec<String>,
+    folder: Option<std::path::PathBuf>,
 }
 
 #[godot_api]
@@ -79,6 +80,16 @@ impl OBotEmbedded {
         self.packs = packs.as_slice().iter().map(GString::to_string).collect();
     }
 
+    /// The game's own folder, for the next `start`: a plugin the profile
+    /// names by a path that is not a whole one (`plugins/hello.wasm`) is
+    /// looked for there. Empty: where the game was started.
+    #[func]
+    fn set_folder(&mut self, folder: GString) {
+        self.folder = Some(folder.to_string())
+            .filter(|f| !f.is_empty())
+            .map(Into::into);
+    }
+
     /// Makes the bot, stopped. `profile` is the profile's text, `arrival`
     /// the payload of the bridge's ARRIVAL message, `media` and `data` the
     /// paths of the client's `Media.pk2` and `Data.pk2` (empty for none).
@@ -101,6 +112,7 @@ impl OBotEmbedded {
             media.as_deref(),
             data.as_deref(),
             &self.packs,
+            self.folder.as_deref(),
         ) {
             Ok(host) => {
                 self.host = Some(host);

@@ -22,6 +22,7 @@ pub mod tables;
 pub use atlas::{Atlas, Desk};
 pub use profile::Profile;
 pub use setup::{
-    behaviours, enter, prepare, prepare_with, read_game_files, GameFiles, Prepared, Setup,
+    behaviours, enter, prepare, prepare_hosted, prepare_with, read_game_files, GameFiles, Prepared,
+    Setup,
 };
 pub use tables::Tables;

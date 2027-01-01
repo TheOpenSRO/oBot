@@ -620,6 +620,16 @@ pub fn prepare(profile: &Profile) -> Result<Prepared, String> {
 
 /// Makes a profile's behaviours and plugins from game files already read.
 pub fn prepare_with(profile: &Profile, files: GameFiles) -> Result<Prepared, String> {
+    prepare_hosted(profile, files, &crate::plugins::Host::default())
+}
+
+/// [`prepare_with`], for a host that says where plugins are and takes what
+/// they say.
+pub fn prepare_hosted(
+    profile: &Profile,
+    files: GameFiles,
+    host: &crate::plugins::Host,
+) -> Result<Prepared, String> {
     let GameFiles {
         tables,
         map,
@@ -655,7 +665,7 @@ pub fn prepare_with(profile: &Profile, files: GameFiles) -> Result<Prepared, Str
         alerter: profile.alerter(),
     };
     // Before the login: a plugin that cannot be loaded should not cost one.
-    let plugins = crate::plugins::load(profile, &setup.behaviours, &mut notes)?;
+    let plugins = crate::plugins::load(profile, &setup.behaviours, host, &mut notes)?;
     let behaviours = setup.behaviours.into_iter().chain(plugins).collect();
     Ok(Prepared {
         tables,

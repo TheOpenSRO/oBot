@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -80,6 +81,8 @@ enum Stage {
         link: Option<Box<ClientlessLink>>,
         done: Receiver<Result<GameFiles, String>>,
         profile: Box<Profile>,
+        /// Where the game's plugins are.
+        folder: Option<PathBuf>,
         /// Whether the behaviours are to act once there is a bot.
         wanted: bool,
     },
@@ -117,13 +120,16 @@ impl Embedded {
     /// client has it. `media` and `data` are the paths of the client's own
     /// `Media.pk2` and `Data.pk2`, used when the profile names none, and
     /// `packs` what the client lays over them, the later over the earlier,
-    /// used when the profile names no pack.
+    /// used when the profile names no pack. `folder` is the game's own
+    /// folder: a plugin's path that is not a whole one starts there, and not
+    /// where the game happens to have been started.
     pub fn start(
         profile: &str,
         arrival: &[u8],
         media: Option<&str>,
         data: Option<&str>,
         packs: &[String],
+        folder: Option<&Path>,
     ) -> Result<Embedded, String> {
         let arrival = Arrival::decode(arrival)
             .map_err(|e| format!("the client's word of the character could not be read: {e}"))?;
@@ -153,6 +159,7 @@ impl Embedded {
                 link: Some(Box::new(link)),
                 done,
                 profile: Box::new(profile),
+                folder: folder.map(Path::to_path_buf),
                 wanted: false,
             },
             wires,
@@ -173,13 +180,21 @@ impl Embedded {
             link,
             done,
             profile,
+            folder,
             wanted,
         } = &mut self.stage
         else {
             return Ok(());
         };
         let mut prepared = match done.try_recv() {
-            Ok(files) => obot_app::prepare_with(profile, files?)?,
+            Ok(files) => {
+                let said = self.lines.clone();
+                let host = obot_app::plugins::Host {
+                    folder: folder.take(),
+                    heard: Arc::new(move |name, line| said.say(format!("plugin {name}: {line}"))),
+                };
+                obot_app::prepare_hosted(profile, files?, &host)?
+            }
             Err(TryRecvError::Empty) => return Ok(()),
             Err(TryRecvError::Disconnected) => {
                 return Err("reading the game files ended without a word".to_owned())
@@ -553,7 +568,7 @@ mod tests {
 
     #[test]
     fn asks_the_client_for_what_a_program_beside_it_asks() {
-        let mut bot = Embedded::start("[hunt]\n\n[loot]\n", &arrival("Bo"), None, None, &[])
+        let mut bot = Embedded::start("[hunt]\n\n[loot]\n", &arrival("Bo"), None, None, &[], None)
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(!bot.running());
         // No orders to go somewhere before the bot is made.
@@ -620,11 +635,11 @@ mod tests {
     #[test]
     fn a_profile_for_a_program_is_not_the_games() {
         let with_server = "[server]\ncharacter = \"Bo\"\n";
-        let Err(why) = Embedded::start(with_server, &arrival("Bo"), None, None, &[]) else {
+        let Err(why) = Embedded::start(with_server, &arrival("Bo"), None, None, &[], None) else {
             panic!("started");
         };
         assert!(why.contains("[server]"), "{why}");
-        let Err(why) = Embedded::start("", &[1, 2], None, None, &[]) else {
+        let Err(why) = Embedded::start("", &[1, 2], None, None, &[], None) else {
             panic!("started");
         };
         assert!(why.contains("could not be read"), "{why}");
@@ -632,8 +647,15 @@ mod tests {
 
     #[test]
     fn game_files_that_cannot_be_read_end_the_bot_at_a_step() {
-        let mut bot = Embedded::start("", &arrival("Bo"), Some("/no/such/Media.pk2"), None, &[])
-            .unwrap_or_else(|e| panic!("{e}"));
+        let mut bot = Embedded::start(
+            "",
+            &arrival("Bo"),
+            Some("/no/such/Media.pk2"),
+            None,
+            &[],
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         // Asked to run before it is ready, it remembers.
         bot.set_running(true);
         assert!(bot.running());
@@ -651,6 +673,61 @@ mod tests {
             .take_lines()
             .iter()
             .any(|l| l == "reading your game files"));
+    }
+
+    /// Steps a bot until it is made, and some more; what it said.
+    fn lines_of(bot: &mut Embedded) -> Result<Vec<String>, String> {
+        let mut lines = Vec::new();
+        let mut after = 0;
+        for n in 0..5000 {
+            bot.step(Duration::from_millis(100 * n))?;
+            lines.extend(bot.take_lines());
+            after += u32::from(bot.ready());
+            if after == 5 {
+                return Ok(lines);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the bot was never made");
+    }
+
+    #[test]
+    fn a_plugin_is_found_in_the_games_folder_and_heard() {
+        // "hello", of the instant lane, which fails at its first decision.
+        let plugin = wat::parse_str(
+            r#"(module
+              (memory (export "memory") 1)
+              (data (i32.const 1024) "\0a\05hello\10\01")
+              (func (export "obot_abi") (result i32) (i32.const 1))
+              (func (export "obot_buffer") (param i32) (result i32) (i32.const 8192))
+              (func (export "obot_info") (result i64)
+                (i64.or (i64.shl (i64.const 1024) (i64.const 32)) (i64.const 9)))
+              (func (export "obot_event") (param i32) (result i64) unreachable)
+              (func (export "obot_decide") (param i32) (result i64) unreachable))"#,
+        )
+        .unwrap();
+        let game = std::env::temp_dir().join(format!("obot-plugin-{}", std::process::id()));
+        std::fs::create_dir_all(game.join("plugins")).unwrap();
+        std::fs::write(game.join("plugins/hello.wasm"), plugin).unwrap();
+        let profile = "[[plugin]]\nwasm = \"plugins/hello.wasm\"\n";
+
+        let start = |folder: Option<&Path>| {
+            let mut bot = Embedded::start(profile, &arrival("Bo"), None, None, &[], folder)
+                .unwrap_or_else(|e| panic!("{e}"));
+            bot.set_running(true);
+            bot
+        };
+        // Where the tests were started there is none.
+        let why = lines_of(&mut start(None)).unwrap_err();
+        assert!(why.starts_with("the plugin plugins/hello.wasm: "), "{why}");
+
+        let mut bot = start(Some(&game));
+        let lines = lines_of(&mut bot).unwrap();
+        std::fs::remove_dir_all(&game).unwrap();
+        assert!(bot.behaviours().iter().any(|b| b == "hello"));
+        let has = |start: &str| lines.iter().any(|l| l.starts_with(start));
+        assert!(has("plugin 'hello' is loaded from plugins/"), "{lines:?}");
+        assert!(has("plugin hello: "), "{lines:?}");
     }
 
     #[test]

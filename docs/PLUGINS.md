@@ -74,6 +74,10 @@ cargo build --release --target wasm32-unknown-unknown
 wasm = "target/wasm32-unknown-unknown/release/hello.wasm"
 ```
 
+In the bot inside TrueSRO the path starts at the game's own folder, so a
+plugin in the game's `plugins` folder is `wasm = "plugins/hello.wasm"`, and
+what the plugin says appears in the Bot window's log.
+
 The same file runs on every platform oBot runs on.
 [`crates/obot-plugin-example`](../crates/obot-plugin-example) is a whole
 plugin with its tests: it tells whoever whispers `!where` to the character
