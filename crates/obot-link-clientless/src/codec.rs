@@ -1,4 +1,4 @@
-//! Reading and writing the fields OpenSRO's payloads are made of: little
+//! Reading and writing the fields TrueSRO's payloads are made of: little
 //! endian integers and floats, and strings as a u16 byte length followed by
 //! that many bytes.
 

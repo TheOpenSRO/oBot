@@ -1,7 +1,7 @@
 //! One region of the map: its ground, the objects that stand on it, and
 //! the rule for one step of a walker.
 //!
-//! The file's layout and the rule are OpenSRO's, from its server code
+//! The file's layout and the rule are TrueSRO's, from its server code
 //! (`server/internal/navmesh`): the rule is followed step for step, with
 //! the server's own distances, so that a step judged here ends where the
 //! server ends it. What is oBot's own is only how the edges and cells are
@@ -829,7 +829,7 @@ impl Region {
     }
 
     /// The ground cells under an object a walker on it crosses the
-    /// ground's edges on, as OpenSRO's rule of a step lets it: one whose
+    /// ground's edges on, as TrueSRO's rule of a step lets it: one whose
     /// mesh does not collide with the ground, such as a bridge.
     pub(crate) fn over(&self, object: usize) -> &[usize] {
         self.over.get(&object).map_or(&[], Vec::as_slice)

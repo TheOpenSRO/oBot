@@ -1,17 +1,17 @@
 # oBot
 
-oBot is the official automation tool for [OpenSRO](https://github.com/TheOpenSRO/OpenSRO).
+oBot is the official automation tool for [TrueSRO](https://github.com/TrueSRO/TrueSRO).
 Choose a training area, set a skill rotation, and tell your character when to use
 potions, pick up drops, or head back to town for supplies.
 
-**[Download OpenSRO](https://github.com/TheOpenSRO/OpenSRO/releases/latest)** ·
-[Standalone oBot](https://github.com/TheOpenSRO/oBot/releases/latest) ·
+**[Download TrueSRO](https://github.com/TrueSRO/TrueSRO/releases/latest)** ·
+[Standalone oBot](https://github.com/TrueSRO/oBot/releases/latest) ·
 [Profile guide](docs/PROFILE.md) ·
 [Plugins](docs/PLUGINS.md)
 
 ## Start in the game
 
-**OpenSRO includes oBot.** Each server decides which kinds of automation it allows.
+**TrueSRO includes oBot.** Each server decides which kinds of automation it allows.
 
 1. Enter the world, press **Esc**, and choose **Macro** from the System menu.
 2. Open **Options** beside **Auto-Potion** and choose when to use HP and MP potions.
@@ -24,7 +24,7 @@ Closing the window leaves oBot running. Select **Stop** to take over.
 
 ## Run oBot separately
 
-[Standalone downloads](https://github.com/TheOpenSRO/oBot/releases/latest) include
+[Standalone downloads](https://github.com/TrueSRO/oBot/releases/latest) include
 the command-line tool and desktop app for Windows, macOS, and Linux (x64 and ARM64).
 
 | Mode | Profile settings |

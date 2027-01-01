@@ -2,7 +2,7 @@
 //!
 //! oBot ships no game data. A player points it at the `Media.pk2` of their
 //! own game files, and this crate reads what the bot needs from it, through
-//! OpenSRO's own readers (`opensro_native`'s plain-Rust core): the archive
+//! TrueSRO's own readers (`truesro_native`'s plain-Rust core): the archive
 //! reader and the text-table decoder the game's client uses.
 //!
 //! What it reads today: the object table, the rows that say what each object
@@ -24,17 +24,17 @@ pub use teleport::{
 };
 
 /// The table of the names of skills and equipment, as the game's client
-/// reads it (OpenSRO's client, `ui/hud/hud_panels.gd`,
+/// reads it (TrueSRO's client, `ui/hud/hud_panels.gd`,
 /// `SKILL_NAME_TABLE_PATH`).
 pub const SKILL_NAMES: &str = "textdata_equip&skill.txt";
 
 /// The column of a name table that holds the English text when it holds
-/// any (OpenSRO's client, `ui/ui_text_table.gd`, `COL_ENGLISH`).
+/// any (TrueSRO's client, `ui/ui_text_table.gd`, `COL_ENGLISH`).
 const COL_ENGLISH: usize = 8;
 /// The first column of a name table that holds a language.
 const FIRST_LANGUAGE_COL: usize = 3;
 
-/// A name table's rows: each key's text, chosen as OpenSRO's client
+/// A name table's rows: each key's text, chosen as TrueSRO's client
 /// chooses it (`ui/ui_text_table.gd`): only rows whose column 0 reads 1;
 /// the first row of a key; column 8 when it holds Latin text that is not
 /// "0", else the first such column after it, else the first from column 3.
@@ -100,7 +100,7 @@ pub struct SpawnPlace {
 }
 
 /// Reads the table of places: each row an object's id, a region's id, and
-/// the x, height and z in the region's own coordinates, as OpenSRO's
+/// the x, height and z in the region's own coordinates, as TrueSRO's
 /// `docs/WORLD_ISSUES.md` describes the table (every row five columns, no
 /// facing) and its server spawns NPCs from it (`server/cmd/server/npcs.go`).
 /// Rows that are not so are left out and counted.
@@ -114,7 +114,7 @@ pub fn spawn_places(file: &str, data: &[u8]) -> Result<(Vec<SpawnPlace>, usize),
                 object: col(0)?.parse().ok()?,
                 // Written signed: a dungeon's, whose x has its high bit
                 // set, is negative. Its low 16 bits are the id, as
-                // OpenSRO's client reads them (`npc/npc_table_reader.gd`).
+                // TrueSRO's client reads them (`npc/npc_table_reader.gd`).
                 region: u16::try_from(col(1)?.parse::<i32>().ok()? & 0xffff).ok()?,
                 x: col(2)?.parse().ok()?,
                 y: col(3)?.parse().ok()?,
@@ -129,9 +129,9 @@ pub fn spawn_places(file: &str, data: &[u8]) -> Result<(Vec<SpawnPlace>, usize),
     }
     Ok((places, skipped))
 }
-use opensro_native::core::tables;
+use truesro_native::core::tables;
 
-/// The folder of the text tables inside `Media.pk2` (OpenSRO's client,
+/// The folder of the text tables inside `Media.pk2` (TrueSRO's client,
 /// `client/scripts/npc/npc_table_reader.gd`).
 pub const TEXTDATA_DIR: &str = "server_dep\\silkroad\\textdata";
 
@@ -144,25 +144,25 @@ pub const OBJECT_INDEX: &str = "characterdata.txt";
 /// `textdata\\itemdata.txt` names, in that order").
 pub const ITEM_INDEX: &str = "itemdata.txt";
 
-/// Columns of a tab-split object row, counted from 0 (OpenSRO's
+/// Columns of a tab-split object row, counted from 0 (TrueSRO's
 /// `server/internal/species/species.go`: `ColID`, `ColCodeName`,
 /// `ColTypeID1` to `ColTypeID4`).
 const COL_ID: usize = 1;
 const COL_CODE_NAME: usize = 2;
 const COL_TYPE_ID1: usize = 9;
 /// The key of the row's name in [`OBJECT_NAMES`], `_RefObjCommon` column 5
-/// (OpenSRO's `server/cmd/export-refdata`, `tbName`: "the name string id
+/// (TrueSRO's `server/cmd/export-refdata`, `tbName`: "the name string id
 /// (SN_NPC_*) at 5", in the prefix every object row shares; its server
 /// names a monster by that key's text, `server/cmd/server/main.go`,
 /// `monsterSpecs`).
 const COL_NAME_KEY: usize = 5;
-/// The rarity, `_RefObjCommon` column 15 (OpenSRO's
+/// The rarity, `_RefObjCommon` column 15 (TrueSRO's
 /// `server/cmd/export-refdata`, `fRarity`).
 const COL_RARITY: usize = 15;
 /// An item's class, itemdata column 61 (`server/cmd/export-refdata`,
 /// `fItemClass`).
 const COL_ITEM_CLASS: usize = 61;
-/// A body's most health, characterdata column 59 (OpenSRO's
+/// A body's most health, characterdata column 59 (TrueSRO's
 /// `server/internal/species/species.go`, `ColMaxHP`; its server gives a
 /// pet this much health, and the game's client reads the same column for
 /// a pet's bar).
@@ -205,7 +205,7 @@ impl fmt::Display for DataError {
 impl std::error::Error for DataError {}
 
 /// One row of the object table, or of the item table: the two share the
-/// columns read here (OpenSRO's `server/cmd/export-refdata/main.go` reads an
+/// columns read here (TrueSRO's `server/cmd/export-refdata/main.go` reads an
 /// item row's id, code name and type ids at the same positions).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectRow {
@@ -219,14 +219,14 @@ pub struct ObjectRow {
     pub name_key: String,
     /// The four type ids, in the table's order.
     pub type_ids: [u8; 4],
-    /// The rarity, column 15. For an item, in OpenSRO's server code
+    /// The rarity, column 15. For an item, in TrueSRO's server code
     /// (`refdata.Item.Rarity`): 0 normal, 2 a Seal item, 3 a set item, 6 a
     /// Seal set item. For a monster (`combat.Monster.Rarity`): 0 normal, 1
     /// champion, 3 and 8 unique, 4 giant, 5 titan, 6 elite. 0 when the row
     /// has no such column.
     pub rarity: u8,
     /// An item's class, column 61; for equipment its degree is
-    /// `(class - 1) / 3 + 1` (OpenSRO's `server/internal/session/switcher.go`,
+    /// `(class - 1) / 3 + 1` (TrueSRO's `server/internal/session/switcher.go`,
     /// `itemDegree`). 0 when the row has no such column, and in the object
     /// table, where the column is another's.
     pub class: u32,
@@ -429,7 +429,7 @@ impl Media {
     /// Opens the archive at `path` under the player's `packs`, each a
     /// `.pk3`, `.zip` or `.pk2`, or a folder of loose files: a file is
     /// read from the last of them that has it, and from the archive when
-    /// none has, as OpenSRO's client reads it. A pack that cannot be
+    /// none has, as TrueSRO's client reads it. A pack that cannot be
     /// opened is left out ([`Media::problems`]).
     pub fn open_with(path: &str, packs: &[String]) -> Result<Self, DataError> {
         Layers::open(path, packs).map(|layers| Media { layers })
@@ -505,10 +505,10 @@ impl Media {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opensro_native::core::pk2::{
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use truesro_native::core::pk2::{
         synth, BLOCK_SIZE, ENTRY_SIZE, ENTRY_TYPE_FILE, ENTRY_TYPE_FOLDER, HEADER_SIZE,
     };
-    use std::sync::atomic::{AtomicU32, Ordering};
 
     /// Text as the game's tables hold it: UTF-16, little endian, with a
     /// byte order mark.
@@ -804,7 +804,7 @@ mod tests {
 
     #[test]
     fn a_pack_goes_before_the_archive_and_a_later_pack_before_an_earlier() {
-        use opensro_native::core::pk3::synth::{build, Item};
+        use truesro_native::core::pk3::synth::{build, Item};
         let dir = std::env::temp_dir().join(format!("obot-data-test-{}-packs", std::process::id()));
         let loose = dir.join("custom/Server_dep/silkroad/TextData");
         std::fs::create_dir_all(&loose).unwrap();

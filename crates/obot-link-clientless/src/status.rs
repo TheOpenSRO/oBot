@@ -1,4 +1,4 @@
-//! An object's abnormal states and a pet's health: OpenSRO's
+//! An object's abnormal states and a pet's health: TrueSRO's
 //! `OpObjectStatus` (`server/internal/session/status.go`, `cosai.go`).
 //!
 //! ```text
@@ -10,7 +10,7 @@
 //! u32 mask       (flags 4: the abnormal states)
 //! ```
 //!
-//! OpenSRO sends the flags 1 and 4 alone, never together; a message with
+//! TrueSRO sends the flags 1 and 4 alone, never together; a message with
 //! other flags is not read.
 
 use crate::codec::{CodecError, Reader};

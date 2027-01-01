@@ -1,10 +1,10 @@
 //! From the frame the server names to the regions the wire addresses, and
 //! back.
 //!
-//! OpenSRO's server keeps a character at a point in a frame centred on one
+//! TrueSRO's server keeps a character at a point in a frame centred on one
 //! region, and names that region when the character enters the world. Its
 //! movement messages address a point the other way: a region id and
-//! coordinates local to that region. The conversion here is OpenSRO's own,
+//! coordinates local to that region. The conversion here is TrueSRO's own,
 //! from `server/internal/worldmap/worldmap.go` (`ToWorld`, `FromWorld`,
 //! `RegionID`, `RegionXY`, `ParseRegionLabel`); the heading arithmetic is
 //! from `server/internal/world/heading.go` and
@@ -25,7 +25,7 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// OpenSRO worldmap.DungeonZone uses the high bit and a decimal id.
+    /// TrueSRO worldmap.DungeonZone uses the high bit and a decimal id.
     pub fn dungeon(self) -> Option<u16> {
         (self.x >= 128).then(|| u16::from_be_bytes([self.x, self.y]))
     }

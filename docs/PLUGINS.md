@@ -28,7 +28,7 @@ A plugin is a library crate. Its `Cargo.toml`:
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-obot-plugin = { git = "https://github.com/TheOpenSRO/oBot" }
+obot-plugin = { git = "https://github.com/TrueSRO/oBot" }
 ```
 
 and its code:

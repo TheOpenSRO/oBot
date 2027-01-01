@@ -1,4 +1,4 @@
-//! The berserk gauge and the request to go berserk (OpenSRO's
+//! The berserk gauge and the request to go berserk (TrueSRO's
 //! `server/internal/session/combat.go`, `server/internal/charmsg`).
 //!
 //! The request carries the character's name. The answer is a u8 1 when the

@@ -9,7 +9,7 @@ use obot_core::{Goal, Orders};
 use crate::tables::Tables;
 
 /// The type ids of a monster in the object table, the fourth left out:
-/// OpenSRO's link reads a body of types 1, 2, 1 as a monster.
+/// TrueSRO's link reads a body of types 1, 2, 1 as a monster.
 const MONSTER: [u8; 3] = [1, 2, 1];
 
 /// How many kinds of monster an order names when it tells what it was
@@ -17,7 +17,7 @@ const MONSTER: [u8; 3] = [1, 2, 1];
 const NAMED: usize = 4;
 
 /// Parts of the code names of the NPCs that repair: a town's smith and its
-/// armour seller. OpenSRO gives the repair to the towns' NPCs of these names
+/// armour seller. TrueSRO gives the repair to the towns' NPCs of these names
 /// (`server/internal/npcspawn/interactions.go`), and to a fortress's smith,
 /// which is left out: it serves the fortress's owner.
 const REPAIRS: [&str; 2] = ["_SMITH", "_ARMOR"];

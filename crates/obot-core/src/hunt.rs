@@ -1,6 +1,6 @@
 //! Hunting: pick a monster, walk to it, attack it, pick the next.
 //!
-//! What this behaviour relies on, from OpenSRO's server code
+//! What this behaviour relies on, from TrueSRO's server code
 //! (`server/internal/session/combat.go`, `keepup.go`):
 //!
 //! - One attack request is the whole fight. The server repeats the swing by
@@ -27,7 +27,7 @@
 //! its own: the result does not name the skill.
 //!
 //! Imbues are given to it apart from the skills. An imbue is a short buff
-//! that adds damage to the character's own blows. From OpenSRO's server
+//! that adds damage to the character's own blows. From TrueSRO's server
 //! code (`skillimbue.go`, `skill.go`, `buffs.go`):
 //!
 //! - It works on plain swings and on skills, for as long as it lasts, and
@@ -163,7 +163,7 @@ const STOOD: f32 = 20.0;
 const REPLAN: f32 = 15.0;
 
 /// How long a target the server found too far, and that is walking, is let
-/// come before it is asked for again. OpenSRO's server refuses an attack
+/// come before it is asked for again. TrueSRO's server refuses an attack
 /// from out of reach and tells where it has the monster
 /// (`server/internal/session/combat.go`, `resyncMonster`); a monster
 /// walking to the character comes into reach by itself. oBot's own choice.
@@ -213,20 +213,20 @@ const WALK_PATIENCE: Duration = Duration::from_secs(2);
 /// cannot be paid for.
 pub const COOLING: Duration = Duration::from_secs(2);
 
-/// The refusals after which a skill is worth another try: OpenSRO's words
+/// The refusals after which a skill is worth another try: TrueSRO's words
 /// for a skill that is not ready and for a cost the character cannot pay.
 const WAIT_REFUSALS: [&str; 3] = ["skill on cooldown", "not enough mana", "not enough health"];
 
 /// How the server's refusal begins when a unique takes no blow from a
 /// character of this build, whose strength or intelligence is the lower
-/// (OpenSRO's `server/internal/session/uniquebuild.go`). It holds for as long
+/// (TrueSRO's `server/internal/session/uniquebuild.go`). It holds for as long
 /// as the monster lives, so the monster is left alone, whatever it does.
 const BARRED: &str = "This unique requires ";
 
 /// The refusals after which a skill is set aside: the character does not
 /// have it, or cannot use it as it is equipped or as it is asked. The
 /// first six are the server's words; the last three the client's, when the
-/// bot plays through it (OpenSRO's `docs/protocol/bot_bridge.md`, the
+/// bot plays through it (TrueSRO's `docs/protocol/bot_bridge.md`, the
 /// skill request's reason 3).
 pub(crate) const DROP_REFUSALS: [&str; 9] = [
     "skill not known",
@@ -241,7 +241,7 @@ pub(crate) const DROP_REFUSALS: [&str; 9] = [
 ];
 
 /// How long the client says a skill still re-uses: its refusal `the skill
-/// is re-using for <n> ms` (OpenSRO's `docs/protocol/bot_bridge.md`), when
+/// is re-using for <n> ms` (TrueSRO's `docs/protocol/bot_bridge.md`), when
 /// the bot plays through the client.
 pub(crate) fn reusing_for(reason: &str) -> Option<Duration> {
     let ms = reason
@@ -483,7 +483,7 @@ impl Hunt {
     /// and its own pets are not somebody else.
     ///
     /// A plain swing of another player's is told to the others only as the
-    /// monster's damage, without who struck (OpenSRO's `OpMonsterDamaged`),
+    /// monster's damage, without who struck (TrueSRO's `OpMonsterDamaged`),
     /// and the character's own pet and lasting states are told the same
     /// way: such a fight is seen once the monster strikes back.
     pub fn leaving_taken(mut self) -> Self {
@@ -556,7 +556,7 @@ impl Hunt {
     }
 
     /// Tells that added skills are levels of one skill, the highest first:
-    /// only the highest the character knows is used. (OpenSRO's server
+    /// only the highest the character knows is used. (TrueSRO's server
     /// keeps every level a character learned as known: `skill.Store`'s
     /// `Learn` adds the level and keeps the ones before it.)
     pub fn same_skill(mut self, levels: &[i64]) -> Self {

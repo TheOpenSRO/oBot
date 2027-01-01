@@ -2,7 +2,7 @@
 //!
 //! The engine knows nothing about sockets, windows or Godot. It sees the game
 //! through one seam, [`GameLink`]: events come in, actions go out. Three
-//! links are planned (docs/ARCHITECTURE.md): embedded in the OpenSRO client,
+//! links are planned (docs/ARCHITECTURE.md): embedded in the TrueSRO client,
 //! attached to a running client, and clientless. Every one of them drives
 //! this same engine, which is what keeps the built-in bot and the desktop bot
 //! from drifting apart.

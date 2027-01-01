@@ -1,10 +1,10 @@
 //! The spawn messages: the bodies that come into view and leave it.
 //!
-//! Written from OpenSRO's server code and documents:
+//! Written from TrueSRO's server code and documents:
 //! `server/internal/npcspawn/wire.go` (the messages, the group's framing and
 //! an NPC's record), `server/internal/pcspawn/pcspawn.go` (a player's
 //! record), `docs/protocol/pc_spawn.md` and `docs/protocol/npc_spawn.md`
-//! (which record a reference id means, and the item rules), and OpenSRO's
+//! (which record a reference id means, and the item rules), and TrueSRO's
 //! client, `client/scripts/net/user_spawn.gd` (how a reader applies those
 //! rules).
 //!
@@ -79,13 +79,13 @@ impl RecordClass {
     /// The record an object's type ids mean, for the kinds this module
     /// reads.
     ///
-    /// - 1/2/2/x is an NPC's: READ by OpenSRO from the game
+    /// - 1/2/2/x is an NPC's: READ by TrueSRO from the game
     ///   (`docs/protocol/npc_spawn.md`, "The class").
     /// - 1/1/x/x is a player's. The game makes the object from the
     ///   reference id's type ids (`docs/protocol/pc_spawn.md`, "Which class
     ///   a record is"), and a player's reference id is its body. That the
     ///   bodies are the 1/1 rows is MEASURED, not read: a real object table
-    ///   holds 52 rows of 1/1, the number of bodies OpenSRO's server says a
+    ///   holds 52 rows of 1/1, the number of bodies TrueSRO's server says a
     ///   character can be made from.
     pub fn of(type_ids: [u8; 4]) -> Option<RecordClass> {
         match type_ids {
@@ -110,7 +110,7 @@ pub enum SpawnError {
         /// Its type ids.
         type_ids: [u8; 4],
     },
-    /// The record carries a part OpenSRO's server does not write and whose
+    /// The record carries a part TrueSRO's server does not write and whose
     /// layout is therefore not known here.
     UnreadPart(&'static str),
 }
@@ -316,7 +316,7 @@ pub fn decode_record(r: &mut Reader<'_>, types: &dyn RefTypes) -> Result<Record,
 
 /// The object id, the position, the mover, the stance bytes and the speeds
 /// (`pcspawn.go` and `npcspawn/wire.go` write the same run of fields, from
-/// the same functions of the game), then the buff count, which OpenSRO
+/// the same functions of the game), then the buff count, which TrueSRO
 /// always writes as 0.
 fn decode_body(r: &mut Reader<'_>) -> Result<Body, SpawnError> {
     let uid = r.u32("the object id")?;
@@ -379,7 +379,7 @@ fn decode_body(r: &mut Reader<'_>) -> Result<Body, SpawnError> {
 }
 
 /// Whether a worn item is followed by its plus: an item of type 3/1, and an
-/// item the table does not know, which OpenSRO's server and client both
+/// item the table does not know, which TrueSRO's server and client both
 /// take as one (`docs/protocol/pc_spawn.md`, row 8).
 fn item_has_plus(types: &dyn RefTypes, ref_id: u32) -> bool {
     match types.item(ref_id) {
@@ -389,7 +389,7 @@ fn item_has_plus(types: &dyn RefTypes, ref_id: u32) -> bool {
 }
 
 /// Whether an avatar item is followed by its plus: an item of type 3/1/13
-/// or 3/1/14, and an item the table does not know (OpenSRO's client,
+/// or 3/1/14, and an item the table does not know (TrueSRO's client,
 /// `user_spawn.gd`, `avatar_has_plus`).
 fn avatar_has_plus(types: &dyn RefTypes, ref_id: u32) -> bool {
     match types.item(ref_id) {

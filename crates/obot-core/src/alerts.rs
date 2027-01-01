@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use crate::link::{ChatChannel, GameEvent};
 use crate::world::{EntityId, World};
 
-/// The ranks of a unique: in OpenSRO's server code (`combat.Monster.Rarity`)
+/// The ranks of a unique: in TrueSRO's server code (`combat.Monster.Rarity`)
 /// 3 and 8.
 const UNIQUE_RANKS: [u8; 2] = [3, 8];
 

@@ -4,7 +4,7 @@
 //! region, in the world's units, each region 1920 of them on a side. The
 //! minimap shows the same point otherwise: in tenths of those units,
 //! counted from one fixed region for the whole map, and Y grows as z
-//! falls. From OpenSRO's code:
+//! falls. From TrueSRO's code:
 //!
 //! - the frame: `server/internal/worldmap/worldmap.go`, `ToWorld`: in the
 //!   frame centred on region (fx, fy), a point at the local (lx, lz) of

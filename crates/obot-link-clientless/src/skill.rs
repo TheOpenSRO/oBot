@@ -1,7 +1,7 @@
 //! Skills: what the character knows, learning one, and using one on a
 //! monster.
 //!
-//! From OpenSRO's server code (`server/internal/session/skill.go`,
+//! From TrueSRO's server code (`server/internal/session/skill.go`,
 //! `combat.go`, `actionblock.go`):
 //!
 //! - The state request names the character; the answer has its level, its

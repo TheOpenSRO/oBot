@@ -1,6 +1,6 @@
-//! Monsters: OpenSRO's own messages about them.
+//! Monsters: TrueSRO's own messages about them.
 //!
-//! Everything here is from OpenSRO's server code (`server/internal/session`):
+//! Everything here is from TrueSRO's server code (`server/internal/session`):
 //! `combat.go` (the list record, the spawn push, damage, death),
 //! `monsterlist.go` (the request's capability byte and the paging),
 //! `monstermove.go` (a leg and the motion list) and `aoi.go` (who is sent
@@ -57,7 +57,7 @@ const RANK_PARTY_BIT: u32 = 0x100;
 /// Bit of the rank word that says its third byte is the body byte.
 const RANK_BODY_BIT: u32 = 0x200;
 
-/// The list request: the capability byte with all three bits, as OpenSRO's
+/// The list request: the capability byte with all three bits, as TrueSRO's
 /// own client sends it.
 pub fn list_request() -> Vec<u8> {
     vec![LIST_FLAG_PAGED | LIST_FLAG_PARTY | LIST_FLAG_BODY]
@@ -225,7 +225,7 @@ pub struct Motion {
 }
 
 /// Decodes an [`op::MOTION_LIST`]. A list cut short gives the whole entries
-/// before the cut together with the error, as OpenSRO's client reads it.
+/// before the cut together with the error, as TrueSRO's client reads it.
 pub fn decode_motion_list(data: &[u8]) -> (Vec<Motion>, Option<CodecError>) {
     let mut r = Reader::new(data);
     let mut entries = Vec::new();

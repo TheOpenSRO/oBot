@@ -1,10 +1,10 @@
-//! oBot inside an OpenSRO client's own process: the game's built-in bot.
+//! oBot inside an TrueSRO client's own process: the game's built-in bot.
 //!
 //! The game loads this library as a Godot extension. It holds the same
 //! engine, behaviours and link as the `obot` program; only the way the
 //! frames travel differs. The client hands the library every game frame it
 //! receives and carries out the requests the library gives back, exactly
-//! as its bot bridge does for a program beside it (OpenSRO's
+//! as its bot bridge does for a program beside it (TrueSRO's
 //! `docs/protocol/bot_bridge.md`), with no socket between the two.
 //!
 //! - [`host`]: the bot as bytes in and bytes out. No Godot in it, so it is

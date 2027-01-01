@@ -1,7 +1,7 @@
 //! Buffs and run speeds: the lasting effects of skills on the bodies in
 //! view, the character's own included.
 //!
-//! From OpenSRO's server code (`server/internal/session/buffs.go`,
+//! From TrueSRO's server code (`server/internal/session/buffs.go`,
 //! `cosride.go`):
 //!
 //! - A buff's start names its owner, the skill, a token that its end will
@@ -30,7 +30,7 @@ pub mod op {
 }
 
 /// A player character's run speed before any buff, in world units a
-/// second: `PlayerRunSpeed` in OpenSRO's `buffs.go`. The server tells a
+/// second: `PlayerRunSpeed` in TrueSRO's `buffs.go`. The server tells a
 /// character's speed only when something changes it.
 pub const BASE_RUN_SPEED: f32 = 50.0;
 

@@ -12,7 +12,7 @@
 //! and closes it when it is done. The game does not say beforehand which
 //! NPC has a store: the named one is asked first, then the nearest ones in
 //! view, until one opens. When none does it trades where it stands, which
-//! an OpenSRO server allowed before it asked for an open store.
+//! an TrueSRO server allowed before it asked for an open store.
 //!
 //! A repair needs an NPC that repairs, a smith as a rule. An NPC says whether
 //! it does when it comes into view ([`GameEvent::NpcOffers`]) and when its
@@ -21,7 +21,7 @@
 //! ([`Town::with_smiths_at`]), and without those the stores of the NPCs that
 //! did not say are opened to learn it. When none is found, or no worn item
 //! is known to need it, the repair is asked for where the character stands:
-//! an OpenSRO server up to 0.1.860 grants it anywhere, a later one refuses
+//! an TrueSRO server up to 0.1.860 grants it anywhere, a later one refuses
 //! it, and the visit goes on.
 //!
 //! What it needs to be told, because the game does not tell it: which
@@ -58,7 +58,7 @@ pub const NPC_PATIENCE: Duration = Duration::from_secs(15);
 pub const NPC_NEAR: f32 = 10.0;
 
 /// From how far an NPC is asked to open its store when it was not named:
-/// well inside the 300 units, height included, of OpenSRO's server
+/// well inside the 300 units, height included, of TrueSRO's server
 /// (`npcInteractRange` in `npctalk.go`).
 pub const NPC_REACH: f32 = 200.0;
 
@@ -1509,7 +1509,7 @@ mod tests {
         assert_eq!(town.decide(&world, secs(30.4)), None);
         assert_eq!(town.decide(&world, secs(44.9)), None);
         assert_eq!(town.decide(&world, secs(45.1)), Some(Action::RepairAll));
-        // An OpenSRO server after 0.1.860 says no; the visit goes on.
+        // An TrueSRO server after 0.1.860 says no; the visit goes on.
         tell(
             &mut world,
             &mut town,

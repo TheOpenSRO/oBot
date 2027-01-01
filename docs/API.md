@@ -21,7 +21,7 @@ One served bot is one character in one world.
 Buying, selling and the storage need an NPC near by that has its store or
 storage open: `open_npc` with the NPC's id and what to open (`obot ctl open
 ID`, or `open ID storage`), then the trade, then `close_npc` (`obot ctl
-close`). OpenSRO's server refuses the trade otherwise. One NPC is open at a
+close`). TrueSRO's server refuses the trade otherwise. One NPC is open at a
 time. The answers come as the events `npc_opened`, `npc_refused` and
 `npc_closed`.
 

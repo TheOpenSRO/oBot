@@ -1,5 +1,5 @@
 //! Walkable dungeon rooms. File layout, transforms and door pairing follow
-//! OpenSRO's DofReader, DungeonWorld and NavGraph._stitch_dungeon.
+//! TrueSRO's DofReader, DungeonWorld and NavGraph._stitch_dungeon.
 //! Coordinates here are world coordinates throughout (one Z reflection).
 use crate::{mesh_path, NoPath, ObjectMesh, Open};
 use std::collections::{BinaryHeap, HashMap};

@@ -1,6 +1,6 @@
 //! Finding a way over the game's own navigation meshes.
 //!
-//! The formats and the rule of a walk are OpenSRO's, from its server code
+//! The formats and the rule of a walk are TrueSRO's, from its server code
 //! (`server/internal/navmesh`, `server/internal/worldmap`): a region is
 //! 1920 units square; its file has the ground's edges that stop a walker
 //! and the objects that stand on it; an object's mesh has an outline that
@@ -234,7 +234,7 @@ impl WalkEnd {
 const WALK_STEP: f64 = 1.0;
 const REGION_EPS: f64 = 0.001;
 
-/// Walks straight from a point of a zone toward another, as OpenSRO's
+/// Walks straight from a point of a zone toward another, as TrueSRO's
 /// server walks a character, and says where the walk ends. `from` is x,
 /// height and z; a height that is not a number means "wherever something
 /// put there lands".
@@ -416,7 +416,7 @@ fn level(y: f64) -> i64 {
 }
 
 /// The whole-unit height to ask a walk to `(x, z)` of `frame` with, for the
-/// walker to stand on the surface at height `y` there. OpenSRO's walk
+/// walker to stand on the surface at height `y` there. TrueSRO's walk
 /// request carries its height in whole units (`server/internal/proto/
 /// movement.go`, `LocalY`, an int16), and the server stands a walker on the
 /// surface nearest the height it has (`server/internal/navmesh/graph.go`,
@@ -446,10 +446,10 @@ pub fn asked_height<R: Regions>(regions: &mut R, frame: Frame, x: f64, z: f64, y
 }
 
 /// The way, made to end where a walker can walk back from. The game's
-/// navigation meshes have edges a walker crosses one way only (OpenSRO's
+/// navigation meshes have edges a walker crosses one way only (TrueSRO's
 /// `docs/protocol/NAVMESH_MOVEMENT.md`, the object edges' two blocking
 /// bits), and a way that ends past one leaves the character where no walk
-/// gets it out, which OpenSRO's server was seen to do. So when the last leg
+/// gets it out, which TrueSRO's server was seen to do. So when the last leg
 /// cannot be walked back, the way ends on that leg where it can,
 /// [`BACK_MARGIN`] short of where the walk back is first stopped; when that
 /// is not within [`NEAR_GOAL`] of `to`, there is no way.
@@ -516,7 +516,7 @@ const SLACK: f64 = 0.75;
 /// How far short of a point of a way, on the leg it comes to the point by,
 /// a walker may turn onto the next leg: a trip asks the next leg when the
 /// character is within 1 unit of the point (`obot_core::route::
-/// FOUND_REACHED`), and against OpenSRO's server a character was seen to
+/// FOUND_REACHED`), and against TrueSRO's server a character was seen to
 /// ask it 1.1 units short, from where the server cut the leg at the end
 /// of a wall the leg from the point itself passed by. The margin over the
 /// 1.1 is oBot's own.
@@ -572,7 +572,7 @@ fn walks_from_around<R: Regions>(
 
 /// How far short of a point a walker is brought onto the line of the leg
 /// on from it, when that leg is walked only from the point itself and no
-/// other is found ([`lined_up`]). More than 5: OpenSRO's server refuses a
+/// other is found ([`lined_up`]). More than 5: TrueSRO's server refuses a
 /// walk to within 5 of the point a walker is still walking to
 /// (`server/internal/world/mover.go`, `NearDestination`), and a trip asks
 /// the next point before the walker stands at the one before. The margin
@@ -987,7 +987,7 @@ pub fn find_path<R: Regions>(
         return Err(NoPath::UnknownRegion);
     };
     // The walker stands on the surface nearest the height it was told,
-    // which is where OpenSRO's server stands an arrival; a height told
+    // which is where TrueSRO's server stands an arrival; a height told
     // from elsewhere, such as a return point's, need not be a surface.
     let stands = match height {
         Some(told) => region.surface_at(lx, lz, f64::from(told)).0,

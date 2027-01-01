@@ -4,7 +4,7 @@
 //! game's item table, which the engine does not read. Its caller gives it
 //! the ids of the items of each [`Kind`].
 //!
-//! What each kind does, as OpenSRO's server code has it:
+//! What each kind does, as TrueSRO's server code has it:
 //!
 //! - A health potion, a mana potion and a vigor potion (both gauges)
 //!   restore the character (`server/internal/session/useitem.go`). Each
@@ -27,7 +27,7 @@
 //! before asking for that kind again, whatever the answer was: the server
 //! refuses an item used too soon and keeps it, so asking early costs
 //! nothing but a refusal. A Purification pill waits
-//! [`PURIFICATION_RETRY`], the reuse time of its rows in OpenSRO's notes
+//! [`PURIFICATION_RETRY`], the reuse time of its rows in TrueSRO's notes
 //! (`docs/protocol/cure_pills.md`), and the same dead pet's item is not
 //! revived again within [`REVIVAL_RETRY`]. The other waits are this
 //! behaviour's own choice.

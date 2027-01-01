@@ -9,11 +9,11 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-# OpenSRO's own archive and text-table readers (MIT, the same project), so
+# TrueSRO's own archive and text-table readers (MIT, the same project), so
 # oBot reads a player's files exactly as the game does. Only the plain-Rust
 # core is used: the Godot binding is a default feature and is turned off.
-# Pinned to a commit of OpenSRO's dev branch.
-opensro_native = { git = "https://github.com/TheOpenSRO/OpenSRO.git", rev = "f136de4038732e1a72c85317ad186c9b54c33604", default-features = false }
+# Pinned to a commit of TrueSRO's dev branch.
+truesro_native = { git = "https://github.com/TrueSRO/TrueSRO.git", rev = "e322c0a6a9aeb0a6669aa39b08cf3dacba5987b9", default-features = false }
 
 [lints]
 workspace = true

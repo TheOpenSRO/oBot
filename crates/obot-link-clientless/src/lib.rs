@@ -1,8 +1,8 @@
-//! oBot's clientless link: a character played over OpenSRO's wire, with no
+//! oBot's clientless link: a character played over TrueSRO's wire, with no
 //! game client.
 //!
 //! - [`messages`]: the payloads of the messages this link speaks, each
-//!   written from OpenSRO's server code (`server/internal/session`), which
+//!   written from TrueSRO's server code (`server/internal/session`), which
 //!   is named beside every layout.
 //! - [`Session`]: a connection up to the character list: register, log in,
 //!   list characters, enter the world.
@@ -34,7 +34,7 @@
 //! On entering the world it tells the server at once that it is ready to
 //! play, which is when the server puts the character in view of others.
 //!
-//! What a walk does not tell it: OpenSRO's server says nothing when a walk
+//! What a walk does not tell it: TrueSRO's server says nothing when a walk
 //! arrives, and this link does not know the character's speed yet, so it
 //! cannot say when the character is there. A stop request makes the server
 //! say where it has the character.

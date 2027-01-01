@@ -108,7 +108,7 @@ fn toml_of(value: &serde_json::Value) -> Result<Option<toml::Value>, String> {
     }))
 }
 
-/// The address a profile without one connects to: OpenSRO's default.
+/// The address a profile without one connects to: TrueSRO's default.
 pub const DEFAULT_ADDR: &str = "127.0.0.1:15779";
 
 fn default_addr() -> String {
@@ -156,12 +156,12 @@ pub struct Profile {
     /// Plugins, in the order they are added to the bot.
     #[serde(default, rename = "plugin")]
     pub plugins: Vec<PluginProfile>,
-    /// Playing through a running OpenSRO client's bot bridge; absent for
+    /// Playing through a running TrueSRO client's bot bridge; absent for
     /// playing with no client.
     pub bridge: Option<BridgeProfile>,
 }
 
-/// The bot bridge of a running OpenSRO client on this machine.
+/// The bot bridge of a running TrueSRO client on this machine.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BridgeProfile {
@@ -207,7 +207,7 @@ pub struct Game {
     /// the list inside `Data.pk2` is used.
     pub map: Option<String>,
     /// The packs that lie over them, of which a later one goes before an
-    /// earlier one, as in OpenSRO's client: each a `.pk3`, `.zip` or
+    /// earlier one, as in TrueSRO's client: each a `.pk3`, `.zip` or
     /// `.pk2`, or a folder of loose files.
     #[serde(default)]
     pub packs: Vec<String>,
@@ -380,7 +380,7 @@ pub(crate) fn target_ranks(name: &str) -> Option<&'static [u8]> {
     }
 }
 
-/// The ranks a name in a skill list stands for, as OpenSRO's server
+/// The ranks a name in a skill list stands for, as TrueSRO's server
 /// numbers them (`combat.Monster.Rarity`).
 pub fn rank_numbers(name: &str) -> Option<&'static [u8]> {
     match name {

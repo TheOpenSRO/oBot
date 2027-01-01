@@ -83,7 +83,7 @@ token = "/path/to/bot_bridge.token"
 addr = "127.0.0.1:15795"   # the default
 ```
 
-With `[bridge]` oBot does not log in. It attaches to an OpenSRO client that
+With `[bridge]` oBot does not log in. It attaches to an TrueSRO client that
 runs on the same machine and plays its character through it: the client
 walks, fights and picks up as if you had clicked, and you can still play by
 hand. `server.user`, `server.addr` and `server.device` are not used, and no
@@ -92,9 +92,9 @@ password is asked for.
 - Turn the bridge on in the client first: Escape, System, Option, Extra
   Settings, "Let a bot program on this PC attach (bot bridge)". It is off by
   default. The client then writes `bot_bridge.token` in its user folder
-  (`%APPDATA%\Godot\app_userdata\OpenSRO\` on Windows,
-  `~/.local/share/godot/app_userdata/OpenSRO/` on Linux,
-  `~/Library/Application Support/Godot/app_userdata/OpenSRO/` on macOS):
+  (`%APPDATA%\Godot\app_userdata\TrueSRO\` on Windows,
+  `~/.local/share/godot/app_userdata/TrueSRO/` on Linux,
+  `~/Library/Application Support/Godot/app_userdata/TrueSRO/` on macOS):
   `bridge.token` is that file's path. oBot only reads it.
 - The character must be in the world. `server.character` must be the
   character the client plays; with another, oBot lets go at once.
@@ -108,11 +108,11 @@ password is asked for.
 - Not yet through a client: a skill cast at a point on the ground, and
   items whose use opens a box in the client.
 
-All of it is OpenSRO's `docs/protocol/bot_bridge.md`.
+All of it is TrueSRO's `docs/protocol/bot_bridge.md`.
 
 ## Inside the game
 
-From OpenSRO v0.1.681 the game can run oBot in its own process, with no
+From TrueSRO v0.1.681 the game can run oBot in its own process, with no
 second program:
 
 - Put oBot's library (`libobot_godot.so`, `obot_godot.dll` or
@@ -134,7 +134,7 @@ second program:
 Shown inside a client on Linux x86_64 only: it hunted with the plain attack
 and picked up. Windows, macOS, ARM and an exported game are not shown yet.
 
-oBot always tells the server that it is a bot, before it logs in (OpenSRO's
+oBot always tells the server that it is a bot, before it logs in (TrueSRO's
 `docs/protocol/bot_hello.md`). There is no setting to turn that off. A server
 whose operator allows no bots, or only the game's built-in one, refuses the
 login and oBot says so; a server that predates the declaration does not
@@ -144,10 +144,10 @@ answer it, and oBot says that too and plays.
 |---|---|
 | `server.addr` | The server. |
 | `server.user`, `server.character` | The account and the character to enter the world as. |
-| `server.device` | A file that holds this installation's device token. oBot makes it, with a random token, when it does not exist, and tells the server the device id the token gives, as OpenSRO's own client does (OpenSRO's `docs/protocol/device_id.md`). An operator can limit the accounts logged in from one device, ban a device, or require an id: without this key oBot sends none, and a server that requires one refuses the login. Keep the file: a new token is a new device. Bots that share the file are one device to the server. The token is 64 characters of `0-9a-f`; it is never printed, only the first twelve characters of the id it gives. |
+| `server.device` | A file that holds this installation's device token. oBot makes it, with a random token, when it does not exist, and tells the server the device id the token gives, as TrueSRO's own client does (TrueSRO's `docs/protocol/device_id.md`). An operator can limit the accounts logged in from one device, ban a device, or require an id: without this key oBot sends none, and a server that requires one refuses the login. Keep the file: a new token is a new device. Bots that share the file are one device to the server. The token is 64 characters of `0-9a-f`; it is never printed, only the first twelve characters of the id it gives. |
 | `game.media` | The `Media.pk2` of your own game files. With it oBot reads a skill's reuse time and mana cost, and which items are potions. oBot ships no game data. |
-| `game.packs` | The packs that lie over your game files, as in OpenSRO's client: each a `.pk3`, `.zip` or `.pk2`, or a folder of loose files, a later one over an earlier one. A file is read from the last that has it. Inside the game the game's own packs are used when the profile names none. |
-| `game.data` | Their `Data.pk2`, which holds the map. With it the character finds its ways: back to `hunt.area`, and to `town.npc`. Each walk of a found way is one OpenSRO's server lets through, by its own rule, around what stands on the map and over what is walked on. |
+| `game.packs` | The packs that lie over your game files, as in TrueSRO's client: each a `.pk3`, `.zip` or `.pk2`, or a folder of loose files, a later one over an earlier one. A file is read from the last that has it. Inside the game the game's own packs are used when the profile names none. |
+| `game.data` | Their `Data.pk2`, which holds the map. With it the character finds its ways: back to `hunt.area`, and to `town.npc`. Each walk of a found way is one TrueSRO's server lets through, by its own rule, around what stands on the map and over what is walked on. |
 | `game.map` | Their `Map.pk2`, for its list of the map's objects. Without it the list inside `Data.pk2` is used. Needs `game.data`. |
 | `hunt.monsters` | One name, several separated by commas, or `any`. A recent attacker takes precedence over an unengaged target regardless of its name or position. This requires the server to send monster strikes. |
 | `hunt.skip` | Names of monsters to leave alone. One that strikes the character is still fought. |
@@ -163,7 +163,7 @@ answer it, and oBot says that too and plays.
 | `hunt.areas[].use_polygon` | Defaults to true when points are present. Set it to false to use the radius without losing the polygon. The centre remains the travel destination. The attack boundary includes its edges. A monster that leaves while being chased is released. The bot can still defend itself or finish a fight. Pickup distances remain independent. |
 | `hunt.area` | Fight only inside this circle, and walk back to its centre when it is empty. Either as the game's minimap shows it, `{ x = 6452.0, y = 786.0, radius = 50.0 }`: the centre's X and Y, and the radius in the same units, a tenth of the map's; it is placed in the zone the character is in, and nothing is inside it in a dungeon, where the minimap shows no X and Y. Or in the map's own units, `{ x = 200.0, z = 2700.0, radius = 500.0 }`, in the frame the server names, as `obot nav` takes them. |
 | `hunt.area.dungeon` | For a dungeon circle use local world coordinates and the full region id, for example `{ dungeon = 32773, x = 200, z = -450, radius = 300 }`. The radius is in world units (300 is 30 metres). The hunt waits outside that region. The in-game map sets these values together. |
-| `hunt.skills` | Skills to use on the monster, the preferred first: each `{ id = 3 }`, its id in the game's skill table, or `{ name = "Strike Smash" }`, its name as the game shows it or its code name (`SKILL_...`), in any case. A name stands for every level of the skill, and the highest the character knows is used: OpenSRO's server keeps every level a character learned. A name needs `game.media`, which holds the names; oBot tells at the start how many levels it found. `reuse_seconds` goes before the reuse time in the game files. |
+| `hunt.skills` | Skills to use on the monster, the preferred first: each `{ id = 3 }`, its id in the game's skill table, or `{ name = "Strike Smash" }`, its name as the game shows it or its code name (`SKILL_...`), in any case. A name stands for every level of the skill, and the highest the character knows is used: TrueSRO's server keeps every level a character learned. A name needs `game.media`, which holds the names; oBot tells at the start how many levels it found. `reuse_seconds` goes before the reuse time in the game files. |
 | `hunt.skills[].rank` | Give a skill a dedicated list with `rank = "champion"`, `"giant"`, `"unique"`, `"titan"` or `"elite"`. For example, `skills = [{id = 3}, {id = 7, rank = "giant"}]` uses 7 for giants and 3 otherwise. A rank without its own list uses the general list. Skills shared across lists keep one cooldown, using the first entry's reuse time. |
 | `buffs.skills` | Skills whose buff is kept on the character, each an id (`113`) or a name (`"Castle Shield"`), as for `hunt.skills`. |
 | An imbue in either list | An imbue (such as `"Ice River Force"`) is told by the game files, and is no buff to keep up and no attack: the hunt casts it at a monster it fights or that is within 100 units, before the blow, and again when it has ended. One imbue runs at a time: with several, the first that is ready is cast. It needs `[hunt]`; with a `rank`, it is cast for monsters of that rank only. |
@@ -190,7 +190,7 @@ answer it, and oBot says that too and plays.
 
 | `town.stock` | Items to keep: with fewer than `at_least` the character uses a return scroll, and in town buys up to `up_to`. Put the return scroll itself in the stock, or the character has none for the next visit. Needs `game.media`, which says which items are return scrolls. |
 | `town.sell` | Item ids to sell at each visit. |
-| `town.repair` | Have everything worn and carried repaired at each visit, at an NPC that repairs: one in view, or the nearest smith or armour seller your game files put in that town (up to 300 of the minimap's units away). When none is reached, or nothing worn has lost durability, it asks where it stands, which OpenSRO servers up to 0.1.860 allow. Items in the bag are repaired too, but only the worn ones decide whether it goes to a smith. A worn item with no durability left starts a visit. |
+| `town.repair` | Have everything worn and carried repaired at each visit, at an NPC that repairs: one in view, or the nearest smith or armour seller your game files put in that town (up to 300 of the minimap's units away). When none is reached, or nothing worn has lost durability, it asks where it stands, which TrueSRO servers up to 0.1.860 allow. Items in the bag are repaired too, but only the worn ones decide whether it goes to a smith. A worn item with no durability left starts a visit. |
 | `town.worn_below` | Also go to town when an item the character wears has less than this percentage of its durability left, as the game tells it. With `town.repair` the visit has it repaired. |
 | `town.max_stacks` | Also go to town when the bag holds this many stacks. |
 | `town.npc` | Walk to this NPC before trading. An NPC of the server's own is told by the key of its kind in your game files, such as `NPC_CH_SMITH`, which needs `game.media`. It must be in view where the return scroll puts the character. With `game.data` the walk goes by a found way, otherwise straight, and a wall on the straight line ends it: name an NPC you can walk to in a line, or give `game.data`. |
@@ -209,11 +209,11 @@ answer it, and oBot says that too and plays.
 | `[[plugin]]` | Once for each plugin: `wasm` is the file of a plugin compiled to WebAssembly ([PLUGINS.md](PLUGINS.md)), read from where the program is run unless the path is whole. `name` gives its behaviour another name than its own, `priority` another priority. Plugins are added after oBot's own behaviours, in the profile's order. A plugin that cannot be loaded stops the program before it logs in. Or `run` instead of `wasm`: a plugin that is a program of its own, given as the program and its arguments. `obot serve` starts it when the API is served and ends it with the bot; `name` is what it is called in the bot's lines. |
 
 In town the character has an NPC open its store before it sells or buys,
-and closes it when it is done: OpenSRO's server sells and buys only at an
+and closes it when it is done: TrueSRO's server sells and buys only at an
 open store. It asks `town.npc` first. When that one is not named, does not
 show within 15 seconds, is not reached or has no store, it asks the
 nearest NPCs in view, up to six in one visit. When none opens a store it
-trades where it stands, which only OpenSRO 0.1.857 and older allow.
+trades where it stands, which only TrueSRO 0.1.857 and older allow.
 
 A character goes to town only by return scroll. With `game.data` it finds
 its way back to `hunt.area` by itself; a way is looked for again after a

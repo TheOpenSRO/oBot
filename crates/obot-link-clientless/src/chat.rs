@@ -1,7 +1,7 @@
 //! The chat: saying a line, the lines that arrive, and the server's answer
 //! to a line said.
 //!
-//! From OpenSRO's server code (`server/internal/session/chat.go`).
+//! From TrueSRO's server code (`server/internal/session/chat.go`).
 //!
 //! - A line said names its channel by a number, carries a number of the
 //!   sender's own choosing, the receiver's name (empty unless it is a

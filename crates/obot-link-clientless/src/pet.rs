@@ -1,7 +1,7 @@
 //! The character's pets and transports: what the server tells their owner
 //! of them, and the orders an owner gives.
 //!
-//! From OpenSRO's server code (`server/internal/cos/wire.go`,
+//! From TrueSRO's server code (`server/internal/cos/wire.go`,
 //! `server/internal/cos/cos.go`, `server/internal/cos/rules.go`,
 //! `server/internal/session/coscommand.go`,
 //! `server/internal/session/cossummon.go` and
@@ -220,7 +220,7 @@ pub fn decode_removed(data: &[u8]) -> Result<Option<u32>, CodecError> {
     Ok((r.u8("the update's kind")? == UPDATE_REMOVED).then_some(uid))
 }
 
-/// What a [`op::UPDATE`] says, as far as it is read (OpenSRO's
+/// What a [`op::UPDATE`] says, as far as it is read (TrueSRO's
 /// `server/internal/cos/wire.go`, the update's kinds).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Update {

@@ -1,7 +1,7 @@
 //! Pets: call them out, have the fighting pet attack what the character
 //! attacks, and have the picking pet fetch what lies on the ground.
 //!
-//! The rules it follows are read in OpenSRO's server code
+//! The rules it follows are read in TrueSRO's server code
 //! (`server/internal/session/cossummon.go`, `coscommand.go`, `cosai.go`):
 //!
 //! - A pet comes out when its item is used, and goes back in when the item

@@ -5,7 +5,7 @@
 //! acting. Where the character goes after it is back is theirs: a hunt
 //! that was given an area walks back to it.
 //!
-//! It can read a resurrection scroll first, once a death: OpenSRO's server
+//! It can read a resurrection scroll first, once a death: TrueSRO's server
 //! lets the dead use that item alone, and it revives where the character
 //! lies (`server/internal/session/resurrectfill.go`). When that is refused
 //! or there is none, it asks as above. It can also wait a while before

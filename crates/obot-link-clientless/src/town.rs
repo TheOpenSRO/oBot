@@ -1,7 +1,7 @@
 //! What a character does in town, and coming back from death: buying and
 //! selling at a shop, repairing, the storage, and reviving.
 //!
-//! From OpenSRO's server code (`server/internal/session`): `shop.go`,
+//! From TrueSRO's server code (`server/internal/session`): `shop.go`,
 //! `repair.go`, `storage.go` and `deadstate.go`.
 //!
 //! - Buying names the item by its id in the item table; selling, and the
@@ -16,7 +16,7 @@
 //!   lies. The request carries no name.
 //! - A sale, a buy and the storage's moves need the NPC's store or storage
 //!   open and the NPC within 300 units: the server refuses them otherwise
-//!   (`storageInteractionRefusal` in `npctalk.go`). Up to OpenSRO 0.1.857
+//!   (`storageInteractionRefusal` in `npctalk.go`). Up to TrueSRO 0.1.857
 //!   none of these requests was tied to an NPC. A repair is not up to
 //!   0.1.860; after it, it needs an open NPC that offers it (4), and is
 //!   refused with 5 without one and 4 out of reach.
@@ -27,7 +27,7 @@
 //! server keeps one open for a character, and drops it without a word when
 //! the character changes zone.
 //!
-//! An OpenSRO client's own shop and storage windows sell and deposit with
+//! An TrueSRO client's own shop and storage windows sell and deposit with
 //! another message, the game's item operation (`itemop.go`), and that is
 //! the one a client's bot bridge takes (`docs/protocol/bot_bridge.md`):
 //!

@@ -7,7 +7,7 @@
 //! [`GRACE`] is set aside, and so is one the game says the character cannot
 //! use. One the game refuses for now (not ready, not enough mana) is tried
 //! again after [`COOLING`]. The waiting times are this behaviour's own
-//! choices; the refusals it knows are OpenSRO's words
+//! choices; the refusals it knows are TrueSRO's words
 //! (`server/internal/session/skill.go`).
 //!
 //! It works in the body lane, ahead of hunting and looting: a cast is an
@@ -79,7 +79,7 @@ impl Buffs {
     }
 
     /// Tells that added skills are levels of one skill, the highest first:
-    /// only the highest the character knows is cast. (OpenSRO's server
+    /// only the highest the character knows is cast. (TrueSRO's server
     /// keeps every level a character learned as known: `skill.Store`'s
     /// `Learn` adds the level and keeps the ones before it.)
     pub fn same_skill(mut self, levels: &[i64]) -> Self {

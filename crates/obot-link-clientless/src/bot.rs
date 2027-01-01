@@ -1,7 +1,7 @@
 //! The bot's declaration: a bot says to the server that it is one, and the
 //! server answers with its operator's policy.
 //!
-//! The layouts are from OpenSRO's `docs/protocol/bot_hello.md`. What that
+//! The layouts are from TrueSRO's `docs/protocol/bot_hello.md`. What that
 //! page says and this link relies on:
 //!
 //! - The declaration is the server's only way of knowing: it is whatever
@@ -29,7 +29,7 @@ pub mod op {
 pub const VERSION: u8 = 1;
 
 /// The device hello, which goes before the declaration: an opaque id for
-/// the installation the session comes from. From OpenSRO's
+/// the installation the session comes from. From TrueSRO's
 /// `docs/protocol/device_id.md`: client to server, on the connection that
 /// logs in and before the login; `u8 version` (1), then the id's 32 bytes;
 /// no answer. The id is made outside the link.

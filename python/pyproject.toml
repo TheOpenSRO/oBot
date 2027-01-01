@@ -17,7 +17,7 @@ dynamic = ["dependencies"]
 
 [project.urls]
 Homepage = "https://opensro.org"
-Repository = "https://github.com/TheOpenSRO/oBot"
+Repository = "https://github.com/TrueSRO/oBot"
 
 [tool.setuptools]
 packages = ["obot", "obot.v1"]

@@ -1,6 +1,6 @@
 //! One of the player's archives with the packs that lie over it.
 //!
-//! OpenSRO's client reads a file from the highest layer that has it
+//! TrueSRO's client reads a file from the highest layer that has it
 //! (`docs/protocol/asset_packs.md`, "Rules"; `assets/asset_archives.gd`):
 //! its folder of loose files, then the packs, the later one before the
 //! earlier, then the game's own archive. A bot that read the archive alone
@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use opensro_native::core::{pk2::path_segments, pk2::Archive, pk3::Pk3, pk3::MAX_ENTRY_BYTES};
+use truesro_native::core::{pk2::path_segments, pk2::Archive, pk3::Pk3, pk3::MAX_ENTRY_BYTES};
 
 use crate::DataError;
 

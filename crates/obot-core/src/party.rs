@@ -1,7 +1,7 @@
 //! Party keeping: answer invitations and invite the players it was told
 //! to.
 //!
-//! The rules it follows are read in OpenSRO's server code
+//! The rules it follows are read in TrueSRO's server code
 //! (`server/internal/party`, `server/internal/session/party.go`):
 //!
 //! - An invitation is answered yes or no; the server drops one left

@@ -1,7 +1,7 @@
-//! OpenSRO's client-server frame codec.
+//! TrueSRO's client-server frame codec.
 //!
-//! This is the framing OpenSRO's own game connection uses, as written in
-//! OpenSRO's `docs/protocol/PACKET_FORMAT.md` and implemented by its server
+//! This is the framing TrueSRO's own game connection uses, as written in
+//! TrueSRO's `docs/protocol/PACKET_FORMAT.md` and implemented by its server
 //! (`server/internal/proto`) and client (`client/scripts/net/packet.gd`).
 //! oBot's clientless link speaks it directly.
 //!
@@ -14,10 +14,10 @@
 //! | 4 | 1 | rolling byte |
 //! | 5 | 1 | checksum byte |
 //!
-//! OpenSRO's own connection carries no session security yet: its client
+//! TrueSRO's own connection carries no session security yet: its client
 //! writes zero for the rolling and checksum bytes and ignores them when it
 //! reads, and so does this codec. A frame whose length field has the top bit
-//! set is refused ([`WireError::Encrypted`]), as OpenSRO's server refuses it.
+//! set is refused ([`WireError::Encrypted`]), as TrueSRO's server refuses it.
 //!
 //! The codec is sans-I/O: [`Frame::encode`] returns bytes and
 //! [`FrameReader`] is fed bytes. The caller owns the socket, so the same code
@@ -103,7 +103,7 @@ impl Frame {
         // The check above makes this cast lossless: len <= 0x7FFF.
         out.extend_from_slice(&(len as u16).to_le_bytes());
         out.extend_from_slice(&self.opcode.to_le_bytes());
-        // Rolling byte and checksum byte: OpenSRO's own connection has no
+        // Rolling byte and checksum byte: TrueSRO's own connection has no
         // session security, and both ends write zero.
         out.extend_from_slice(&[0, 0]);
         out.extend_from_slice(&self.data);
@@ -165,7 +165,7 @@ impl FrameReader {
             return Ok(None);
         }
         // Bytes 4 and 5 (rolling byte, checksum byte) are not checked, as
-        // OpenSRO's own client does not check them.
+        // TrueSRO's own client does not check them.
         let data = pending[HEADER_SIZE..total].to_vec();
         self.start += total;
         Ok(Some(Frame { opcode, data }))
@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn refuses_the_encrypted_flag_and_stays_refused() {
-        // The same bytes OpenSRO's server test uses: length 0x8000.
+        // The same bytes TrueSRO's server test uses: length 0x8000.
         let mut reader = FrameReader::new();
         reader.push(&[0x00, 0x80, 0x30, 0x01, 0x00, 0x00]);
         let refused = Err(WireError::Encrypted { opcode: 0x0130 });

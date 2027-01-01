@@ -1,6 +1,6 @@
 # Working on oBot
 
-oBot is the automation plugin for OpenSRO: a Rust workspace holding one bot
+oBot is the automation plugin for TrueSRO: a Rust workspace holding one bot
 engine and the programs that host it. This file is what a contributor or an
 agent needs before changing anything. Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 next.
@@ -15,8 +15,8 @@ next.
   disassembled or copied from another bot's program or source goes into this
   repository, and neither does any AGPL or GPL code or data: oBot is MIT.
 - **Never present a guess as a fact.** An opcode, a field layout, a timing or
-  a formula goes in only when it was taken from OpenSRO's code or documents
-  or measured against a running OpenSRO server. Say which. If it is neither,
+  a formula goes in only when it was taken from TrueSRO's code or documents
+  or measured against a running TrueSRO server. Say which. If it is neither,
   leave it out.
 - **The engine stays free of I/O.** `obot-core` has no sockets, no clock, no
   threads and no dependencies on a link, a UI or Godot. Time is passed in.
@@ -42,10 +42,10 @@ of them.
 | Path | What |
 |---|---|
 | `crates/obot-core` | The engine: world model, behaviours, the `GameLink` seam. |
-| `crates/obot-wire` | OpenSRO's frame codec, sans-I/O. |
+| `crates/obot-wire` | TrueSRO's frame codec, sans-I/O. |
 | `crates/obot-link-clientless` | The clientless link: login, world entry, movement over the wire. |
 | `crates/obot-data` | The game's tables, read at run time from the player's own archive. |
-| `crates/obot-link-clientless` | The link that speaks OpenSRO's wire itself. |
+| `crates/obot-link-clientless` | The link that speaks TrueSRO's wire itself. |
 | `crates/obot-data` | Reads the game's tables from the player's own files. |
 | `crates/obot-nav` | Path finding over the game's own map, sans-I/O. |
 | `crates/obot-app` | Profiles, and setting a bot up from one. |
@@ -64,7 +64,7 @@ of them.
 The version is the workspace's (`Cargo.toml`, `[workspace.package]`): the
 programs print it (`obot version`) and the game's library tells it to the
 game (`OBotEmbedded.version()`), so the game shows the library's own. Every
-commit OpenSRO ships (its `native/obot.pin`) is a release:
+commit TrueSRO ships (its `native/obot.pin`) is a release:
 
 1. Raise the version in `Cargo.toml` and let `cargo build` write it into
    `Cargo.lock`.
@@ -75,8 +75,8 @@ commit OpenSRO ships (its `native/obot.pin`) is a release:
    `obot-gui` and the library for the six targets, and publishes them with
    the notes and their checksums.
 
-## Changes that belong in OpenSRO
+## Changes that belong in TrueSRO
 
 When the bot needs something from the game (an event the client does not
-expose, a server rule), the change is made in OpenSRO, by OpenSRO's own
+expose, a server rule), the change is made in TrueSRO, by TrueSRO's own
 procedure, and oBot uses the result. oBot does not work around the game.

@@ -1,6 +1,6 @@
-//! Items on the ground: OpenSRO's own messages about them.
+//! Items on the ground: TrueSRO's own messages about them.
 //!
-//! From OpenSRO's server code (`server/internal/session/grounditem.go`,
+//! From TrueSRO's server code (`server/internal/session/grounditem.go`,
 //! `server/internal/grounditem/grounditem.go`):
 //!
 //! - A client asks for what lies in its zone with [`op::LIST_REQUEST`],

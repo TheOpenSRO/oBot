@@ -1,7 +1,7 @@
 //! Parties: forming one, inviting, answering an invitation, leaving, and
 //! what the server tells of a party's members.
 //!
-//! From OpenSRO's server code (`server/internal/party/wire.go`,
+//! From TrueSRO's server code (`server/internal/party/wire.go`,
 //! `server/internal/party/party.go` and `server/internal/session/party.go`).
 //!
 //! - A player is named by the same number their body in view has.

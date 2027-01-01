@@ -1,6 +1,6 @@
 //! The character's own state: its stats, its bag, and using an item.
 //!
-//! From OpenSRO's server code (`server/internal/session`): `stats.go` (the
+//! From TrueSRO's server code (`server/internal/session`): `stats.go` (the
 //! stats exchange), `inventory.go` (the bag's list) and `useitem.go` (using
 //! an item).
 //!
@@ -61,7 +61,7 @@ pub fn use_item_request(character: &str, slot: u8) -> Result<Vec<u8>, CodecError
 }
 
 /// The use request's option for an item used on a pet: a u32 target
-/// follows (OpenSRO's `server/internal/session/cosuse.go`,
+/// follows (TrueSRO's `server/internal/session/cosuse.go`,
 /// `UseOptionCOSTarget`). The target is the pet's id, or for a revival
 /// potion the inventory slot of the dead pet's item.
 pub const USE_ON_PET: u8 = 0xc5;

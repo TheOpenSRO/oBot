@@ -1,7 +1,7 @@
 //! Using a teleport: a town's gate, a ferry, an airship.
 //!
-//! The pair is OpenSRO's own (`server/internal/session/teleport.go` and
-//! `docs/protocol/teleport_network.md`, "OpenSRO wire: OpTeleportUse /
+//! The pair is TrueSRO's own (`server/internal/session/teleport.go` and
+//! `docs/protocol/teleport_network.md`, "TrueSRO wire: OpTeleportUse /
 //! OpTeleportResult"). The request names two points of the game's
 //! `teleportdata.txt` by id: the one the character is at, and the one it
 //! goes to. The answer says whether it was taken; when it was, the zone

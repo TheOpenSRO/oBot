@@ -1,6 +1,6 @@
 //! Going berserk: when the gauge is full and the character is fighting.
 //!
-//! As OpenSRO's server has it (`server/internal/berserk/berserk.go`,
+//! As TrueSRO's server has it (`server/internal/berserk/berserk.go`,
 //! `server/internal/session/combat.go`): five orbs fill the gauge, kills
 //! light them, and a request with fewer than five, or while berserk, starts
 //! nothing and keeps them. The server tells each change of the count, and

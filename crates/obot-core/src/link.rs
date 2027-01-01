@@ -22,9 +22,9 @@ use crate::world::{
 /// How a link reaches the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkKind {
-    /// Inside the OpenSRO client's process: the built-in bot.
+    /// Inside the TrueSRO client's process: the built-in bot.
     Embedded,
-    /// A separate program attached to a running OpenSRO client through the
+    /// A separate program attached to a running TrueSRO client through the
     /// client's own bot bridge.
     Bridge,
     /// No client: the link speaks the game's wire itself.
@@ -35,7 +35,7 @@ pub enum LinkKind {
 
 impl LinkKind {
     /// Whether the game walks the character into reach of a monster it is
-    /// told to attack, as a player's click does. OpenSRO's client does: the
+    /// told to attack, as a player's click does. TrueSRO's client does: the
     /// bridge carries an attack out with the click's own function
     /// (`client/scripts/bot/bot_actions.gd`, `attack`, which calls
     /// `World3D._attack_monster`), and that plans the walk into reach and
@@ -104,7 +104,7 @@ pub enum GameEvent {
         /// Its hunger gauge, 0 to 10,000.
         hunger: Option<u16>,
     },
-    /// The character's abnormal states, as a mask with the bits OpenSRO
+    /// The character's abnormal states, as a mask with the bits TrueSRO
     /// numbers them by (`docs/protocol/status_effects.md`: 0 freeze, 1
     /// frostbite, 2 shock, 3 burn, 4 poison, 5 zombie, 6 sleep, ...). 0 for
     /// none.
@@ -422,7 +422,7 @@ pub enum GameEvent {
     EntityRank {
         /// The monster.
         id: EntityId,
-        /// Its rank: in OpenSRO's server code (`combat.Monster.Rarity`) 0
+        /// Its rank: in TrueSRO's server code (`combat.Monster.Rarity`) 0
         /// normal, 1 champion, 3 and 8 unique, 4 giant, 5 titan, 6 elite.
         rank: u8,
         /// Whether this is a party monster, independent of rank.

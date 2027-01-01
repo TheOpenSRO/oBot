@@ -41,7 +41,7 @@ pub const MORE_WAYS: u32 = 3;
 const REPLAN: f32 = 30.0;
 
 /// How near the place to stand at a teleport the character must be to ask
-/// it: well inside the reach OpenSRO's server takes a teleport from, 300
+/// it: well inside the reach TrueSRO's server takes a teleport from, 300
 /// from an NPC and 800 from a gate's building (`teleport.Reach`).
 pub const GATE_NEAR: f32 = 30.0;
 
@@ -51,7 +51,7 @@ pub const TELEPORT_WAIT: Duration = Duration::from_secs(30);
 
 /// How many times a teleport may be refused before its link is left out:
 /// a refusal can be for the moment only, as a client's while it shows a
-/// loading screen (OpenSRO's `docs/protocol/bot_bridge.md`). oBot's own
+/// loading screen (TrueSRO's `docs/protocol/bot_bridge.md`). oBot's own
 /// choice.
 pub const TELEPORT_REFUSALS: u32 = 3;
 

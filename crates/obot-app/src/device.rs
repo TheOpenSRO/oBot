@@ -1,5 +1,5 @@
 //! The device id: an opaque, stable id for the installation, which a
-//! current OpenSRO client sends the server just before it logs in.
+//! current TrueSRO client sends the server just before it logs in.
 //!
 //! A server's operator can limit how many accounts log in from one device,
 //! ban a device, or refuse a client that sends no id. A bot that sends one
@@ -7,7 +7,7 @@
 //! machine; a bot that sends none is turned away by a server that requires
 //! one.
 //!
-//! How the id is made is from OpenSRO's `docs/protocol/device_id.md`: the
+//! How the id is made is from TrueSRO's `docs/protocol/device_id.md`: the
 //! client keeps a random token for each server, 32 bytes as 64 lower-case
 //! hex characters, and the id is
 //!
@@ -19,7 +19,7 @@
 //!
 //! oBot keeps its token in the file the profile names (`server.device`),
 //! and makes one there when the file does not exist. That is oBot's own
-//! choice: OpenSRO's client keeps its tokens in its own settings, which
+//! choice: TrueSRO's client keeps its tokens in its own settings, which
 //! oBot does not read, so a bot and a client on one machine are two
 //! devices to the server unless the file holds the client's token.
 
@@ -42,7 +42,7 @@ pub fn id_from_token(token: &str) -> [u8; 32] {
     hash.finalize().into()
 }
 
-/// The first twelve hex characters of an id: what OpenSRO's server logs
+/// The first twelve hex characters of an id: what TrueSRO's server logs
 /// and shows of it.
 pub fn tag(id: &[u8; 32]) -> String {
     id[..6].iter().map(|b| format!("{b:02x}")).collect()
@@ -113,8 +113,8 @@ mod tests {
     }
 
     #[test]
-    fn makes_the_id_opensro_makes() {
-        // The test vector of OpenSRO's docs/protocol/device_id.md.
+    fn makes_the_id_truesro_makes() {
+        // The test vector of TrueSRO's docs/protocol/device_id.md.
         let id = id_from_token("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
         assert_eq!(
             hex(&id),

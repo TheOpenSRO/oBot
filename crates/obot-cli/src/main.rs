@@ -1,6 +1,6 @@
 //! `obot`: oBot's command-line program.
 //!
-//! It can log in to an OpenSRO server without a game client, list an
+//! It can log in to an TrueSRO server without a game client, list an
 //! account's characters, put one in the world and walk it. That is all the
 //! character does there yet; docs/ARCHITECTURE.md has the order of work.
 
@@ -108,7 +108,7 @@ fn usage() -> String {
         "{}\n\n\
          usage: obot <command>\n\n\
          commands:\n  \
-         login     log in to an OpenSRO server without a game client\n  \
+         login     log in to an TrueSRO server without a game client\n  \
          run       run a bot from a profile file\n  \
          serve     run a bot from a profile file and serve its API\n  \
          ctl       ask something of a bot that serve runs\n  \
@@ -184,7 +184,7 @@ fn usage() -> String {
          --frame      the zone's frame, as obot login prints it at the arrival\n  \
          --height     the height the character stands at, when you know it\n  \
          --straight   only say where a straight walk between the two ends\n  \
-         Each walk from a point of the way to the next is one OpenSRO's server\n  \
+         Each walk from a point of the way to the next is one TrueSRO's server\n  \
          lets through, by its own rule.\n\n\
          obot data --media PATH\n\n  \
          --media      the Media.pk2 of your own game files. oBot ships no game\n               \

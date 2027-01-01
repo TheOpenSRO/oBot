@@ -1,7 +1,7 @@
 //! The client's bot bridge: the messages by which a program beside a
-//! running OpenSRO client attaches to it.
+//! running TrueSRO client attaches to it.
 //!
-//! Everything here is from OpenSRO's `docs/protocol/bot_bridge.md`. In
+//! Everything here is from TrueSRO's `docs/protocol/bot_bridge.md`. In
 //! short: the client listens on the loopback only; a program proves it can
 //! read the client's token file and is let in when the server takes the bot;
 //! from then on it is handed every game frame the client receives, and asks
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn proves_the_token_as_the_page_says() {
-        // The test vector of OpenSRO's docs/protocol/bot_bridge.md.
+        // The test vector of TrueSRO's docs/protocol/bot_bridge.md.
         assert_eq!(
             hex(&proof(TOKEN)),
             "bef8992b646be958100c7de48167a1821e5199d816c73ea1aba0b8c97b9ab89a"
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn reads_an_arrival() {
-        // The test vector of OpenSRO's docs/protocol/bot_bridge.md.
+        // The test vector of TrueSRO's docs/protocol/bot_bridge.md.
         let bytes = [
             0x04, 0x00, 0x41, 0x73, 0x68, 0x61, 0x92, 0x10, 0x00, 0x00, 0x05, 0x00, 0x66, 0x69,
             0x65, 0x6c, 0x64, 0x06, 0x00, 0x39, 0x37, 0x2f, 0x31, 0x36, 0x38, 0x00, 0x00, 0xc0,

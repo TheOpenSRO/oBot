@@ -57,20 +57,20 @@ together with the link code that produces or performs it.
 
 | Link | For | How it reaches the game | State |
 |---|---|---|---|
-| Clientless | bot farms, weak machines, servers | speaks OpenSRO's wire itself (`obot-wire`) | BUILT as far as walking and seeing players: log in, character list, start, the arrival, ready-to-play, the character's id, a walk to a point, a stop, the spawn messages for players and NPCs (which need the tables of `obot-data`), OpenSRO's own monster messages (list, spawn, leg, leaving, damage, death), the plain attack and its results, a relocation (the return after a death), the items on the ground with their pick-up, the character's own stats and bag with the use of an item, its skills (which it knows, learning one, using one on a monster or on itself), and the buffs and run speeds of the bodies in view. No other action; pets and the character's own speed are not read yet |
-| Bridge | the desktop app beside a visible client | a local connection to the client's bot bridge | BUILT: `[bridge]` in a profile attaches to a running client (OpenSRO v0.1.680 or later, its bot bridge turned on in its options). The client hands the link every game frame it receives, so the world is read by the same code as with no client; the link asks for actions with the requests a client sends, which the client carries out itself as if the player had clicked (it walks into reach, keeps its cooldowns and its selection) and never forwards. It is the clientless link's code with a different first step (`Session::attach`) and the few requests that differ. Hunting, picking up, skills, potions, buying, selling, repair, depositing, withdrawing, chat, parties and pets go through; a sale and a deposit are asked with the client's own item operation, which is what its shop and storage windows send |
-| Embedded | the built-in bot | in the client's process, as a GDExtension | BUILT: `crates/obot-godot` is the library, and an OpenSRO client from v0.1.681 loads it when its file lies in the game's `native_bin` folder ([PROFILE.md](PROFILE.md), "Inside the game"). It is the bridge link's code over memory in place of a socket (`ClientlessLink::embedded`), behind one class the game's scripts call (`OBotEmbedded`: frames in, requests out, a step per frame, the lines for a window). The client hosts it as its bridge hosts a program, declares it to the server as the built-in kind, and shows its window. Run inside a client on Linux x86_64 only; the library is not shipped with the game yet |
+| Clientless | bot farms, weak machines, servers | speaks TrueSRO's wire itself (`obot-wire`) | BUILT as far as walking and seeing players: log in, character list, start, the arrival, ready-to-play, the character's id, a walk to a point, a stop, the spawn messages for players and NPCs (which need the tables of `obot-data`), TrueSRO's own monster messages (list, spawn, leg, leaving, damage, death), the plain attack and its results, a relocation (the return after a death), the items on the ground with their pick-up, the character's own stats and bag with the use of an item, its skills (which it knows, learning one, using one on a monster or on itself), and the buffs and run speeds of the bodies in view. No other action; pets and the character's own speed are not read yet |
+| Bridge | the desktop app beside a visible client | a local connection to the client's bot bridge | BUILT: `[bridge]` in a profile attaches to a running client (TrueSRO v0.1.680 or later, its bot bridge turned on in its options). The client hands the link every game frame it receives, so the world is read by the same code as with no client; the link asks for actions with the requests a client sends, which the client carries out itself as if the player had clicked (it walks into reach, keeps its cooldowns and its selection) and never forwards. It is the clientless link's code with a different first step (`Session::attach`) and the few requests that differ. Hunting, picking up, skills, potions, buying, selling, repair, depositing, withdrawing, chat, parties and pets go through; a sale and a deposit are asked with the client's own item operation, which is what its shop and storage windows send |
+| Embedded | the built-in bot | in the client's process, as a GDExtension | BUILT: `crates/obot-godot` is the library, and an TrueSRO client from v0.1.681 loads it when its file lies in the game's `native_bin` folder ([PROFILE.md](PROFILE.md), "Inside the game"). It is the bridge link's code over memory in place of a socket (`ClientlessLink::embedded`), behind one class the game's scripts call (`OBotEmbedded`: frames in, requests out, a step per frame, the lines for a window). The client hosts it as its bridge hosts a program, declares it to the server as the built-in kind, and shows its window. Run inside a client on Linux x86_64 only; the library is not shipped with the game yet |
 
 Order of work: clientless first (it needs nothing from the client and is
 testable against a local server from day one), then the bridge, then
 embedded.
 
-### What OpenSRO adds for the bot (DECIDED, built in OpenSRO's repository)
+### What TrueSRO adds for the bot (DECIDED, built in TrueSRO's repository)
 
 - **A bot bridge in the client.** Off by default. When on, the client
   hands an attached program the game frames it receives and accepts actions
   through the same code paths its own windows use. No injection and no
-  packet proxy. BUILT in OpenSRO (`docs/protocol/bot_bridge.md` there): a
+  packet proxy. BUILT in TrueSRO (`docs/protocol/bot_bridge.md` there): a
   listener on the loopback only, a token file only a local user can read,
   one program at a time, "Bot attached" on the screen for as long as one
   is, and the server told (the client declares the bot, as a program beside
@@ -83,22 +83,22 @@ embedded.
   server, and the server's operator sets the policy: allowed, built-in only,
   or refused, with a limit on the bots playing from one address. Honest
   declaration plus an operator switch replaces the detect-and-evade cycle.
-  BUILT: OpenSRO's server has it (`docs/protocol/bot_hello.md` there; the
+  BUILT: TrueSRO's server has it (`docs/protocol/bot_hello.md` there; the
   server's `-bot-policy` and `-max-bots-per-ip`), and the clientless link
   declares itself before every login, as a bot with no client. It cannot be
   turned off. The declaration is what the program says: it is not a
   detector, and it is not meant as one. The link also sends the device id
-  OpenSRO's client sends, when the profile names a file to keep its token
+  TrueSRO's client sends, when the profile names a file to keep its token
   in, so an operator's limits and bans by device hold for a bot too.
 - **Shared data readers.** oBot reads the player's own archives for item,
-  skill and monster tables and for the navmesh. OpenSRO's Rust readers
+  skill and monster tables and for the navmesh. TrueSRO's Rust readers
   (`native/src/core`) already do this, and oBot uses them rather than a
-  second copy. BUILT: `obot-data` depends on OpenSRO's `opensro_native`
-  crate straight from OpenSRO's repository, pinned to a commit, with the
+  second copy. BUILT: `obot-data` depends on TrueSRO's `truesro_native`
+  crate straight from TrueSRO's repository, pinned to a commit, with the
   Godot binding turned off, and reads the object table through its archive
   reader and its text-table decoder. OPEN: that crate is the client's whole
-  native library; a small crate of only the readers, in OpenSRO's repository
-  or published, would make the dependency lighter and is OpenSRO's change
+  native library; a small crate of only the readers, in TrueSRO's repository
+  or published, would make the dependency lighter and is TrueSRO's change
   to make.
 
 ## The API (gRPC; BUILT in part)
@@ -111,7 +111,7 @@ what the bot last knew and carries requests to it. The rest of this section
 is DECIDED and not built: the local socket, TLS, gRPC-Web, the check for
 breaking changes, and settings over the API.
 
-- One schema, written as Protocol Buffers and served over gRPC, as OpenSRO's
+- One schema, written as Protocol Buffers and served over gRPC, as TrueSRO's
   own protocol decision already plans for its bot API. Versioned by package
   (`obot.v1`); CI rejects breaking changes.
 - Local use: a local socket, or loopback with a token. Remote use: TLS.
@@ -145,7 +145,7 @@ Because the app is only an API client, a fully native front end for one
 system can be added later without touching the engine. OPEN: whether that is
 ever worth doing.
 
-The in-game windows are not this app. They are Godot windows in the OpenSRO
+The in-game windows are not this app. They are Godot windows in the TrueSRO
 client's own style, talking to the embedded engine through the same API.
 
 ## Plugins (BUILT)
@@ -180,12 +180,12 @@ client's own style, talking to the embedded engine through the same API.
 
 Path finding is built on the game's own navmesh, read from the player's
 archives: region meshes, object meshes, and the edges between them, the same
-data OpenSRO's client walks on.
+data TrueSRO's client walks on.
 
 BUILT, in `obot-nav`, which does no I/O:
 
 - The region file and the object mesh file are read whole, by the layouts
-  in OpenSRO's server code (`server/internal/navmesh`).
+  in TrueSRO's server code (`server/internal/navmesh`).
 - `walk` is that code's rule for a character's walk, followed step for
   step with its own distances: the ground's edges that stop a walker, an
   object's outline that stops it or lets it on, the cells it walks on, the
@@ -222,7 +222,7 @@ Dungeon frames use the server's `dungeon/<id>` label. The link mirrors Z once
 between the world and the region and sends the wide destination form.
 The map worker reads the enabled DOF from the data archive, places each
 room's collision mesh and joins marked edges of listed neighbours within
-five units in 3D, following OpenSRO's NavGraph. The search walks a corridor
+five units in 3D, following TrueSRO's NavGraph. The search walks a corridor
 of triangles and skips turns when a line crosses the intervening edges in
 order. Free same-region walk-ins come from the event, object and teleport
 tables. The route stops at the first trigger and continues after arrival.
@@ -254,6 +254,6 @@ that.
 | `obot-nav` | navmesh path finding | BUILT within one zone's regions: see Navigation |
 | `obot-gui` | desktop app | BUILT in part: see The desktop app |
 | `obot-plugin-host` | runs WebAssembly plugins as behaviours | BUILT: see Plugins |
-| `obot-godot` | the library an OpenSRO client loads: the built-in bot | BUILT: see the Embedded link |
+| `obot-godot` | the library an TrueSRO client loads: the built-in bot | BUILT: see the Embedded link |
 | `obot-plugin` | what a plugin in Rust is written against | BUILT |
 | `obot-plugin-example` | an example plugin | BUILT |

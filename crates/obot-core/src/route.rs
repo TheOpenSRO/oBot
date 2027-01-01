@@ -32,7 +32,7 @@ pub const REACHED: f32 = 8.0;
 
 /// How far from the point asked the destination the server walks to may
 /// be: the wire carries a destination's coordinates as whole units,
-/// truncated, and OpenSRO's server walks to that (`server/internal/
+/// truncated, and TrueSRO's server walks to that (`server/internal/
 /// session/destmove.go`: up to 1.42 away).
 pub const SENT_OFF: f32 = 1.5;
 
@@ -43,7 +43,7 @@ pub const SENT_OFF: f32 = 1.5;
 pub const FOUND_REACHED: f32 = SENT_OFF;
 
 /// How near a point a character that stopped short of it, and comes no
-/// nearer in five seconds, counts as there: OpenSRO's server takes no new
+/// nearer in five seconds, counts as there: TrueSRO's server takes no new
 /// destination this near the one being walked to
 /// (`server/internal/world/mover.go`, `NearDestination`), and a character
 /// it stopped this near is as near as asking again brings it.
@@ -51,14 +51,14 @@ pub const STOPPED_SHORT: f32 = 5.0;
 
 /// The longest walk asked at once; a longer one is asked in parts. The
 /// server takes a walk only to a point in the character's own region or
-/// one of the eight around it (OpenSRO's `server/internal/session/destmove.go`,
+/// one of the eight around it (TrueSRO's `server/internal/session/destmove.go`,
 /// `regionsAdjacent`, as the game's client checks it), and a region is
 /// 1920 units wide: a walk shorter than that crosses at most one region's
 /// edge on either axis. The margin under 1920 is oBot's own.
 pub const LONGEST_WALK: f32 = 1500.0;
 
 /// How far above or below the height the server last had from the client a
-/// walk may be asked, plus the ground distance from where it had it: OpenSRO's
+/// walk may be asked, plus the ground distance from where it had it: TrueSRO's
 /// server refuses any other walk (`server/internal/session/destmove.go`,
 /// `claimHeight`; `server/internal/world/claim.go`, `HeightAllows`). It keeps
 /// that height at the point a walk it took was asked to, even when the walk
@@ -107,7 +107,7 @@ pub struct Waypoint {
     /// Its z.
     pub z: f32,
     /// The height of the surface a walk reaches it on, when a way-finder
-    /// knows it. A walk to the point is asked at this height: OpenSRO's
+    /// knows it. A walk to the point is asked at this height: TrueSRO's
     /// server ends a walk it does not stop at the height asked
     /// (`server/internal/world/mover.go`, `Mover.At`) and starts the next
     /// one from there, so a walk onto a bridge asked at the height of the
@@ -219,7 +219,7 @@ pub(crate) struct Trip {
     /// point when the walk there is longer than [`LONGEST_WALK`]) and the
     /// height it was first asked with. The server keeps an asked
     /// destination's height as the client's own there and bounds the next
-    /// one from it (OpenSRO's `server/internal/world/mover.go` and
+    /// one from it (TrueSRO's `server/internal/world/mover.go` and
     /// `claim.go`, `HeightAllows`): asked again, the walk is asked with the
     /// same height, or it is refused.
     part: Option<(usize, Waypoint, f32)>,

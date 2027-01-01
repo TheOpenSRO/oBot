@@ -2,7 +2,7 @@
 //! between them, and the gate buildings.
 //!
 //! The three tables are text tables in `Media.pk2`'s text folder. Their
-//! columns are the ones OpenSRO's server reads, as its export documents
+//! columns are the ones TrueSRO's server reads, as its export documents
 //! them (`server/cmd/export-refdata/main.go`, the `tp*`, `tl*` and `tb*`
 //! constants, and `docs/protocol/teleport_network.md`): column 0 of
 //! `teleportdata.txt` and `teleportlink.txt` is a service flag, and a row
@@ -20,7 +20,7 @@ pub const TELEPORT_LINKS: &str = "teleportlink.txt";
 pub const TELEPORT_BUILDINGS: &str = "teleportbuilding.txt";
 
 /// The world every open-world point is in (`teleportdata.txt` column 12,
-/// OpenSRO's `teleport.MainWorld`).
+/// TrueSRO's `teleport.MainWorld`).
 pub const MAIN_WORLD: u32 = 1;
 
 /// One point of `teleportdata.txt`.
@@ -148,7 +148,7 @@ pub struct WalkIn {
 
 impl TeleportTable {
     /// Join the event's zone name to the object placement and its first
-    /// parameter to a point, as OpenSRO export-refdata/walkin.go does.
+    /// parameter to a point, as TrueSRO export-refdata/walkin.go does.
     pub fn walk_ins(&self, events: &[u8], objects: &[u8]) -> Result<Vec<WalkIn>, DataError> {
         let mut result = Vec::new();
         let zones = rows("eventzonedata.txt", events)?

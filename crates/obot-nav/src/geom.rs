@@ -1,4 +1,4 @@
-//! Plane geometry for the walk. The tolerances are the ones OpenSRO's
+//! Plane geometry for the walk. The tolerances are the ones TrueSRO's
 //! server code uses, so that a walk judged here ends where the server ends
 //! it.
 

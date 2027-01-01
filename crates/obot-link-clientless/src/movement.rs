@@ -1,10 +1,10 @@
 //! The movement messages.
 //!
-//! Written from OpenSRO's server code: `server/internal/session/destmove.go`
+//! Written from TrueSRO's server code: `server/internal/session/destmove.go`
 //! (the request's handling, the echo and the stop) and
 //! `server/internal/proto/movement.go` (the movement body).
 //!
-//! How a walk goes on OpenSRO, from `destmove.go`: the client asks once,
+//! How a walk goes on TrueSRO, from `destmove.go`: the client asks once,
 //! with a destination. A request the server takes is echoed to everyone
 //! near, the mover included; a request it does not take is answered with
 //! nothing. The server then walks the character itself and says nothing on
@@ -127,7 +127,7 @@ pub struct MoveEcho {
     pub uid: u32,
     /// What it was told to do.
     pub movement: Movement,
-    /// Where it started, when the flag byte was 1. OpenSRO's server always
+    /// Where it started, when the flag byte was 1. TrueSRO's server always
     /// sends it.
     pub source: Option<Source>,
 }

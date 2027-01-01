@@ -1,6 +1,6 @@
 //! Looting: walk to what lies on the ground and pick it up.
 //!
-//! What this behaviour relies on, from OpenSRO's server code
+//! What this behaviour relies on, from TrueSRO's server code
 //! (`server/internal/grounditem`, `server/internal/session/grounditem.go`):
 //!
 //! - A drop is reserved for its owner for a time, and then anyone may pick
@@ -30,7 +30,7 @@ use crate::world::{Entity, EntityId, EntityKind, PetKind, Position, World};
 pub const RETRY: Duration = Duration::from_secs(1);
 
 /// How near the item the character must be, on the ground, before the
-/// pick-up is asked: inside the 10 units OpenSRO's server allows
+/// pick-up is asked: inside the 10 units TrueSRO's server allows
 /// (`grounditem.PickRange`), which it measures with the height as well.
 pub const REACH: f32 = 8.0;
 
@@ -166,9 +166,9 @@ impl Loot {
     }
 }
 
-// The ground list covers a whole zone (OpenSRO GroundItemHandler),
+// The ground list covers a whole zone (TrueSRO GroundItemHandler),
 // sometimes several towns. Holding the body lane for one remote drop
-// starves Hunt. Use the same 3 x 3 view as monster selection (OpenSRO
+// starves Hunt. Use the same 3 x 3 view as monster selection (TrueSRO
 // combat.CellOf, world.InView and GameCursor.in_view_window). Check again
 // every step so walking away relinquishes the lane without blacklisting.
 fn in_view(here: Position, item: Position) -> bool {

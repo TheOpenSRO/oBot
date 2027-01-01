@@ -1,7 +1,7 @@
 //! The game's map, read from the player's own archives for finding a
 //! way: the regions' navigation meshes and the objects' meshes.
 //!
-//! Where the files are is OpenSRO's, from its exporter of the same data
+//! Where the files are is TrueSRO's, from its exporter of the same data
 //! (`server/cmd/export-navmesh`): a region's mesh is `navmesh\nv_` and
 //! the region's id as four hexadecimal digits in `Data.pk2`; the list of
 //! object kinds is `object.ifo` in `Map.pk2`, or `navmesh\object.ifo` in

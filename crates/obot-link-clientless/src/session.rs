@@ -157,7 +157,7 @@ fn codec(opcode: u16) -> impl Fn(CodecError) -> ClientError {
 
 /// A connection that has not entered the world yet.
 ///
-/// The steps are the ones OpenSRO's own client takes: log in, ask the lobby
+/// The steps are the ones TrueSRO's own client takes: log in, ask the lobby
 /// for the characters, start one. Each waits for its answer for at most the
 /// session's timeout.
 pub struct Session {
@@ -173,7 +173,7 @@ pub struct Session {
 }
 
 impl Session {
-    /// Connects to an OpenSRO server. `timeout` bounds the connection
+    /// Connects to an TrueSRO server. `timeout` bounds the connection
     /// attempt and every later wait for an answer.
     pub fn connect(addr: impl ToSocketAddrs, timeout: Duration) -> Result<Self, ClientError> {
         let mut last = None;
@@ -258,7 +258,7 @@ impl Session {
         }
     }
 
-    /// Creates an account. OpenSRO's own servers allow this from the login
+    /// Creates an account. TrueSRO's own servers allow this from the login
     /// screen.
     pub fn register(&mut self, username: &str, password: &str) -> Result<(), ClientError> {
         self.declare()?;
@@ -406,7 +406,7 @@ impl Session {
         self.into_link(entered, character, None)
     }
 
-    /// Attaches to the bot bridge of a running OpenSRO client
+    /// Attaches to the bot bridge of a running TrueSRO client
     /// ([`crate::bridge`]), which this session is connected to, and gives
     /// the link that plays the client's character through it. `token` is
     /// the text of the client's token file. `character`, when given, is the
@@ -504,7 +504,7 @@ impl Pipe for TcpStream {
 }
 
 impl ClientlessLink {
-    /// The link of the bot inside an OpenSRO client's own process: the
+    /// The link of the bot inside an TrueSRO client's own process: the
     /// client hands it the frames it receives and takes its requests, as
     /// its bridge does for a program beside it ([`crate::bridge`]), with no
     /// socket between them. `arrival` is the character as the client has
@@ -634,12 +634,12 @@ fn non_negative(v: i32) -> u32 {
 }
 
 /// How often the link tells the server that it is there, as the game's
-/// client does (OpenSRO's `heartbeat.gd`). A proxy may close a connection
+/// client does (TrueSRO's `heartbeat.gd`). A proxy may close a connection
 /// that sends nothing: OpenFilter does after 15 minutes, and a character that
 /// stands still has nothing else to send.
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
 
-/// A character in the world over OpenSRO's wire, with no game client.
+/// A character in the world over TrueSRO's wire, with no game client.
 pub struct ClientlessLink {
     stream: Box<dyn Pipe + Send>,
     reader: FrameReader,
@@ -716,7 +716,7 @@ pub struct ClientlessLink {
     /// height asked, as its echo names it: the server bounds the next walk's
     /// height from it ([`obot_core::route::HEIGHT_BOUND`]). None after the
     /// server put the character somewhere, as the server then forgets it
-    /// (OpenSRO's `server/internal/world/mover.go`).
+    /// (TrueSRO's `server/internal/world/mover.go`).
     height_from: Option<Position>,
     entered: messages::Entered,
 }
@@ -1032,7 +1032,7 @@ impl ClientlessLink {
     }
 
     /// The requests that are not, through a client's bridge, what the link
-    /// sends a server (OpenSRO's docs/protocol/bot_bridge.md). `None`: this
+    /// sends a server (TrueSRO's docs/protocol/bot_bridge.md). `None`: this
     /// one is the same.
     fn act_through_bridge(&mut self, action: &Action) -> Option<Result<(), LinkError>> {
         let open_npc = self.npc_talk.as_ref().map_or(0, |talk| talk.npc);
@@ -2505,7 +2505,7 @@ impl ClientlessLink {
     }
 
     /// Whether an object id on the wire is the character's own. A player's
-    /// object id is the low 32 bits of its character id (OpenSRO's
+    /// object id is the low 32 bits of its character id (TrueSRO's
     /// `party.go`, `JIDOf`). Before the server has sent the character's id
     /// nothing is the character's own.
     fn is_me(&self, uid: u32) -> bool {
@@ -2592,7 +2592,7 @@ impl ClientlessLink {
     fn send_destination(&mut self, frame: WorldFrame, to: Position) -> Result<(), LinkError> {
         let (region, x, z) = frame.to_region_local(f64::from(to.x), f64::from(to.z));
         // The wire carries whole units, truncated, as the game's own client
-        // sends them (OpenSRO's destmove.go).
+        // sends them (TrueSRO's destmove.go).
         let payload = if frame.dungeon().is_some() {
             movement::dungeon_request(region, x as i32, to.y as i32, z as i32)
         } else {
@@ -4123,7 +4123,7 @@ mod tests {
     fn a_server_that_allows_no_bots_refuses_the_login() {
         use crate::bot;
         // The server answers, reads the request that was already on its way
-        // without acting on it, and hangs up: what OpenSRO's server does
+        // without acting on it, and hangs up: what TrueSRO's server does
         // (its docs/protocol/bot_hello.md), so that the answer is not lost
         // to a connection reset.
         for script in [
@@ -5629,7 +5629,7 @@ mod tests {
     fn plays_through_a_clients_bridge() {
         use crate::bridge;
         const TOKEN: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-        // The arrival of OpenSRO's docs/protocol/bot_bridge.md: Asha, id
+        // The arrival of TrueSRO's docs/protocol/bot_bridge.md: Asha, id
         // 4242, zone field, frame 97/168, at 1.5, -2.5, 3.25, 180 of 200.
         let arrival = vec![
             0x04, 0x00, 0x41, 0x73, 0x68, 0x61, 0x92, 0x10, 0x00, 0x00, 0x05, 0x00, 0x66, 0x69,

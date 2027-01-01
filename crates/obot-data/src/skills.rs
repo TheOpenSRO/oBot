@@ -1,12 +1,12 @@
 //! The skill table.
 //!
-//! The columns read here are the ones OpenSRO's own exporter reads
+//! The columns read here are the ones TrueSRO's own exporter reads
 //! (`server/cmd/export-refdata/main.go`, the `sk…` column constants), at
 //! the same positions, counted from 0 in a tab-split row.
 
 use std::collections::BTreeMap;
 
-use opensro_native::core::tables;
+use truesro_native::core::tables;
 
 use crate::{rows, DataError};
 
@@ -26,7 +26,7 @@ const COL_MASTERY_LEVEL: usize = 36;
 const COL_LEARN_SP: usize = 46;
 const COL_CONSUME_MP: usize = 53;
 /// The skill's name, as a key of the skill-name table (`UI_SkillName`, an
-/// `SN_SKILL_*` key: OpenSRO's client, `ui/hud/hud_panels.gd`).
+/// `SN_SKILL_*` key: TrueSRO's client, `ui/hud/hud_panels.gd`).
 const COL_NAME: usize = 62;
 /// The kind of action, just before the row's parameter words
 /// (`skillparam.ParamBlockColumn`).
@@ -67,7 +67,7 @@ pub struct SkillRow {
     /// The mana a use costs.
     pub mana: u32,
     /// Whether the skill is an imbue: it leaves a buff that adds damage to
-    /// the character's own blows for a while. OpenSRO's server takes a row
+    /// the character's own blows for a while. TrueSRO's server takes a row
     /// for one when it is of action kind 3, of activity 1, and has the
     /// parameter of a blow's damage (`server/internal/session/skillimbue.go`,
     /// `isImbueRow`).

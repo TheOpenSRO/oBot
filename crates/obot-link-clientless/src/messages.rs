@@ -1,6 +1,6 @@
 //! The payloads this link speaks.
 //!
-//! Every layout here is written from OpenSRO's server code, in
+//! Every layout here is written from TrueSRO's server code, in
 //! `server/internal/session`; the file is named beside each. Nothing is
 //! inferred: a field this module does not read is said to be unread.
 
@@ -338,7 +338,7 @@ impl LobbyResult {
 }
 
 /// What the server means by a lobby or start refusal code, for the codes
-/// whose meaning OpenSRO's server states (`lobby.go`). `None` for the rest.
+/// whose meaning TrueSRO's server states (`lobby.go`). `None` for the rest.
 pub fn lobby_code_text(code: u16) -> Option<&'static str> {
     Some(match code {
         0x402 => "refused",
@@ -442,7 +442,7 @@ pub struct Entered {
     pub hp: i32,
     /// Maximum health.
     pub max_hp: i32,
-    /// The players the result lists. OpenSRO's server of today lists none:
+    /// The players the result lists. TrueSRO's server of today lists none:
     /// it sends the players in view after the result, as group spawns
     /// (`world.go`), which this link does not read yet. The field is still
     /// on the wire and is read as it is laid out.

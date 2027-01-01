@@ -17,7 +17,7 @@
 //! nowhere. With no walk to the goal, the next teleport must land
 //! closer to the goal. Only that hop is taken before planning again.
 //!
-//! Which links a character may use follows OpenSRO's server
+//! Which links a character may use follows TrueSRO's server
 //! (`server/internal/teleport/rules.go`): a level range is checked; below
 //! level [`FEE_FROM_LEVEL`] nothing is charged, from it the fee must be in
 //! hand; a link that asks for an item or a job state (rule types 4, 5 and
@@ -46,7 +46,7 @@ pub const MIN_SAVING: f32 = 30.0;
 const ROUND_TRIPS: usize = 16;
 
 /// The level from which a link's fee is charged: below it, none
-/// (OpenSRO's `teleport.FeeWaiverLevel`).
+/// (TrueSRO's `teleport.FeeWaiverLevel`).
 pub const FEE_FROM_LEVEL: u32 = 21;
 
 /// A point of the network, in the minimap's X and Y.

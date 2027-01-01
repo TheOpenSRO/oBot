@@ -45,10 +45,10 @@ const NPC_FAR: f32 = 2000.0;
 /// the open world's points and the links between them a character may be
 /// let through. Where to stand to use a point: at the NPC that serves it,
 /// such as a ferry's, by the places NPCs are put at; at the point itself
-/// for a gate building, which OpenSRO's server takes a teleport from up
+/// for a gate building, which TrueSRO's server takes a teleport from up
 /// to 800 away (`server/internal/teleport`, `Reach`). A link is left out
 /// when its point to leave from has no place to stand, or when it has a
-/// rule other than a level range or a trade cart's, which OpenSRO's server
+/// rule other than a level range or a trade cart's, which TrueSRO's server
 /// refuses (`server/internal/teleport/rules.go`).
 pub fn gates_of(table: &TeleportTable, places: &[SpawnPlace]) -> (Vec<GatePoint>, Vec<GateLink>) {
     let mut points = Vec::new();
@@ -247,7 +247,7 @@ impl Tables {
             .collect()
     }
 
-    /// The ids of the return scrolls. OpenSRO's server reads an item typed
+    /// The ids of the return scrolls. TrueSRO's server reads an item typed
     /// 3, 3, 3, 1 as a return scroll only after it has picked out its
     /// service scrolls by code name (`session/useitem.go`, then
     /// `servicescroll.go`), and a game's item table types a skill reset, a
@@ -268,7 +268,7 @@ impl Tables {
     }
 }
 
-/// What kind an item is, for a loot filter, by its type ids as OpenSRO's
+/// What kind an item is, for a loot filter, by its type ids as TrueSRO's
 /// server sorts them: equipment is 3/1 (`session/pcrecord.go`), a potion
 /// 3/3/1 (`useitem.go`), a return scroll 3/3/3/1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,7 +307,7 @@ impl ItemKind {
     }
 }
 
-/// The items the potion behaviour uses, by their type ids as OpenSRO's
+/// The items the potion behaviour uses, by their type ids as TrueSRO's
 /// server reads them.
 pub mod potion_types {
     /// A health potion (`session/useitem.go`, `restoresUserPool`).

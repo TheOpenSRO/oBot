@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::link::{GameEvent, LinkKind, PetItemState};
 
-/// Which of the game's number spaces an id is from. OpenSRO's server numbers
+/// Which of the game's number spaces an id is from. TrueSRO's server numbers
 /// its monsters apart from everything else, so a monster and a character can
 /// carry the same number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -60,7 +60,7 @@ impl EntityId {
 
 /// A point in the world's current frame.
 ///
-/// OpenSRO places a character by a zone and three coordinates relative to
+/// TrueSRO places a character by a zone and three coordinates relative to
 /// the frame the server names when the character enters the world
 /// ([`World::frame`]). A position means nothing without that frame, and two
 /// positions compare only inside the same one.
@@ -83,7 +83,7 @@ impl Position {
 }
 
 /// The kind of a party. The three settings and the two sizes are as
-/// OpenSRO's server code has them (`server/internal/party`).
+/// TrueSRO's server code has them (`server/internal/party`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PartyFlags {
     /// Experience is shared among the members. Such a party holds 8, one
@@ -191,7 +191,7 @@ pub struct Pet {
     /// Its most health, from the game's tables, when they say it.
     pub max_health: Option<u32>,
     /// Its hunger gauge, for a pet that grows: 0 to 10,000, full at
-    /// 10,000 (OpenSRO's `server/internal/cos/rules.go`, `HGPFull`).
+    /// 10,000 (TrueSRO's `server/internal/cos/rules.go`, `HGPFull`).
     pub hunger: Option<u16>,
     /// Its level, for a pet that grows.
     pub level: Option<u32>,
@@ -375,7 +375,7 @@ pub struct World {
     berserk_orbs: Option<u8>,
 }
 
-/// No NPC farther than this stays in view: the corner of OpenSRO's window,
+/// No NPC farther than this stays in view: the corner of TrueSRO's window,
 /// three cells by three of 320 units (`npcworld.go`).
 const NPC_VIEW: f32 = 1000.0;
 
@@ -437,7 +437,7 @@ impl World {
     ///
     /// It is set when a walk starts and cleared when the game reports the
     /// character standing somewhere. A game that says nothing when a walk
-    /// arrives, as OpenSRO's server does, leaves it set after the arrival:
+    /// arrives, as TrueSRO's server does, leaves it set after the arrival:
     /// `Some` means "a walk there was started and nothing has been heard
     /// since", not "still on the way".
     pub fn destination(&self) -> Option<Position> {

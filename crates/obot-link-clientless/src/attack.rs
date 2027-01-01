@@ -1,6 +1,6 @@
-//! Attacking a monster: OpenSRO's own request and its result.
+//! Attacking a monster: TrueSRO's own request and its result.
 //!
-//! From OpenSRO's server code (`server/internal/session/combat.go`,
+//! From TrueSRO's server code (`server/internal/session/combat.go`,
 //! `keepup.go`):
 //!
 //! - The request is the character's name and the monster's id. A trailing
@@ -33,7 +33,7 @@ pub mod op {
     /// Server to everyone in view: a monster's blow at a character.
     pub const MONSTER_ATTACKED: u16 = 0x007d;
     /// Server to everyone in the caster's zone but the caster: another's
-    /// skill, as it starts and as it acts (OpenSRO's `OpSkillCast`,
+    /// skill, as it starts and as it acts (TrueSRO's `OpSkillCast`,
     /// `server/internal/session/friendlycast.go`).
     pub const SKILL_CAST: u16 = 0x00fa;
 }

@@ -1,5 +1,5 @@
 //! The meshes of the objects that stand on the map: what a walker is
-//! stopped by, and what it walks on. The layouts are OpenSRO's, from its
+//! stopped by, and what it walks on. The layouts are TrueSRO's, from its
 //! server code (`server/internal/navmesh`, `server/internal/objidx`).
 
 use crate::NavError;
