@@ -77,7 +77,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Publish
+    name: Draft
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -89,9 +89,11 @@ jobs:
           path: dist
           merge-multiple: true
       - run: cd dist && sha256sum obot-* > SHA256SUMS && cat SHA256SUMS
+      # Left as a draft: tools/sign_release.sh signs and publishes it, where the
+      # private key is. Nobody who can change a release here can sign one.
       - name: The release, with the notes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
             --title "oBot ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md"

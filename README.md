@@ -55,6 +55,18 @@ To check your inventory and map before starting, use the [desktop app](docs/GUI.
 
 Closing the app leaves `obot serve` running.
 
+## Check a download
+
+Every release from v0.2.19 on has `SHA3-384SUMS`, the hash of each package, and
+`SHA3-384SUMS.asc`, its signature with the TrueSRO key
+(`EBE6 DBA1 9FFA 2E65 DFCA BEE6 8137 272D 52E3 BB04`), which is in `keys/`:
+
+```sh
+gpg --import keys/truesro.asc
+gpg --verify SHA3-384SUMS.asc SHA3-384SUMS
+openssl dgst -sha3-384 obot-v0.2.19-x86_64-unknown-linux-gnu.tar.gz      # has to be the hash in SHA3-384SUMS
+```
+
 ## Extend oBot
 
 - [Write a plugin](docs/PLUGINS.md) in Rust for the WebAssembly sandbox or in
