@@ -16,7 +16,7 @@ license = { text = "MIT" }
 dynamic = ["dependencies"]
 
 [project.urls]
-Homepage = "https://opensro.org"
+Homepage = "https://truesro.com"
 Repository = "https://github.com/TrueSRO/oBot"
 
 [tool.setuptools]
