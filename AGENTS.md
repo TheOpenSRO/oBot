@@ -72,8 +72,10 @@ commit TrueSRO ships (its `native/obot.pin`) is a release:
 3. Commit, run the gates, push `dev`, and wait for CI on all six targets.
 4. `git tag -s vX.Y.Z -m "oBot X.Y.Z"` on that commit and push the tag. The
    Release workflow checks that the tag is the version, builds `obot`,
-   `obot-gui` and the library for the six targets, and leaves a draft with
-   the notes and their checksums.
+   `obot-gui` and the library for the six targets, puts the notices of what
+   they are built from with them (`tools/notices.sh`; a licence outside
+   `tools/about.toml` stops it), and leaves a draft with the notes and the
+   packages' checksums.
 5. `tools/sign_release.sh vX.Y.Z` where the private key is, never on a build
    machine: it compares the packages with the draft, adds their signed hashes
    and publishes. Nothing is public before that.
